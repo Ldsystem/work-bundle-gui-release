@@ -1,0 +1,19 @@
+Required Notice: Copyright (c) 2026 Shenglong Liu (Ldsystem) (https://github.com/Ldsystem/work-bundle-gui-release)
+
+WorkBundle GUI is licensed under the PolyForm Noncommercial License 1.0.0
+(https://polyformproject.org/licenses/noncommercial/1.0.0).
+For commercial licensing inquiries, please contact the copyright holder via the
+repository above.
+
+University, Educational, and Research Use:
+- Under the "Noncommercial Organizations" and "Personal Uses" provisions of PolyForm Noncommercial
+  License 1.0.0, universities, schools, educational institutions, public research organizations,
+  faculty, and students are expressly permitted to use and internally distribute WorkBundle GUI
+  free of charge for teaching, study, and research (regardless of funding source), provided that
+  distributed copies retain LICENSE and the "Required Notice:" line above.
+- Institutions that require a written educational license confirmation for internal IT or
+  procurement compliance may contact the copyright holder via the repository above.
+
+Third-Party Software Notices:
+- Unmodified third-party JavaScript/TypeScript packages retain their respective upstream licenses,
+  including elkjs under the Eclipse Public License 2.0 (EPL-2.0) and DOMPurify under Apache-2.0.
