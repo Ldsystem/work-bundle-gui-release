@@ -1,0 +1,84 @@
+import type { Note, Snapshot } from '../shared/contracts.ts';
+
+export type Operation = 'overview' | 'specifications' | 'knowledge' | 'rules' | 'credentials';
+export interface Selection { view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string }
+export const initialSelection:Selection={view:'dashboard',workspaceId:'',operation:'overview',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:''};
+const operations:Operation[]=['overview','specifications','knowledge','rules','credentials'];
+export function readSelection(hash:string):Selection {
+ const [route,query='']=hash.replace(/^#/,'').split('?');const p=new URLSearchParams(query);
+ return {...initialSelection,view:route==='/workspace'?'workspace':'dashboard',workspaceId:p.get('workspace')??'',operation:operations.includes(p.get('op') as Operation)?p.get('op') as Operation:'overview',specificationId:p.get('spec')??'',taskId:p.get('task')??'',category:p.get('category')??'',itemRef:p.get('item')??'',noteId:p.get('note')??'',knowledgeView:p.get('kview')==='tags'?'tags':'notes',knowledgeTag:p.get('tag')??''};
+}
+export function selectionHash(s:Selection):string {
+ const p=new URLSearchParams();for(const [key,value] of Object.entries({workspace:s.workspaceId,op:s.operation==='overview'?'':s.operation,spec:s.specificationId,task:s.taskId,category:s.category,item:s.itemRef,note:s.noteId,kview:s.knowledgeView==='notes'?'':s.knowledgeView,tag:s.knowledgeTag}))if(value)p.set(key,value);
+ return '#/'+s.view+(p.size?'?'+p:'');
+}
+// Preserve equal branches at every depth so polling cannot remount viewers or reset a scene.
+function share(old:unknown,next:unknown):unknown {
+ if(Object.is(old,next))return old;
+ if(!old||!next||typeof old!=='object'||typeof next!=='object'||Array.isArray(old)!==Array.isArray(next))return next;
+ const a=old as Record<string,unknown>,b=next as Record<string,unknown>;
+ const keys=Object.keys(b);let equal=keys.length===Object.keys(a).length;
+ const out:Array<unknown>|Record<string,unknown>=Array.isArray(next)?[]:{};
+ for(const key of keys){const value=share(a[key],b[key]);(out as Record<string,unknown>)[key]=value;if(!Object.is(value,a[key]))equal=false;}
+ return equal?old:out;
+}
+export function reconcileSnapshot(old:Snapshot|null,next:Snapshot):Snapshot { return share(old,next) as Snapshot; }
+export interface RefreshOptions<T> { load:(signal:AbortSignal)=>Promise<T>; commit:(data:T)=>void; fail:(error:unknown)=>void; schedule:(work:()=>void)=>unknown; cancel:(timer:unknown)=>void }
+export class RefreshLoop<T> {
+ private active=false;private disposed=false;private controller:AbortController|null=null;private timer:unknown=null;private generation=0;
+ constructor(private options:RefreshOptions<T>){}
+ setActive(active:boolean):void {if(this.disposed||this.active===active)return;this.active=active;this.cancel();if(active)this.refresh();}
+ private cancel(){this.generation++;this.controller?.abort();if(this.timer!==null){this.options.cancel(this.timer);this.timer=null;}}
+ refresh():void {
+  if(!this.active||this.disposed)return;this.cancel();const generation=this.generation;const controller=new AbortController();this.controller=controller;
+  void this.options.load(controller.signal).then(data=>{if(this.active&&!this.disposed&&generation===this.generation)this.options.commit(data);},error=>{if(this.active&&!this.disposed&&generation===this.generation&&!controller.signal.aborted)this.options.fail(error);}).finally(()=>{if(this.active&&!this.disposed&&generation===this.generation)this.timer=this.options.schedule(()=>{this.timer=null;this.refresh();});});
+ }
+ dispose():void {this.disposed=true;this.active=false;this.cancel();}
+}
+
+export type KnowledgeMode='notes'|'tags';
+export interface Point3 { x:number; y:number; z:number }
+export interface KnowledgeLayout {
+ notes:{id:string;position:Point3}[];
+ tags:{id:string;count:number;radius:number;spread:number;position:Point3}[];
+ edges:{source:string;target:string}[];
+ unresolved:{source:string;target:string}[];
+}
+const order=(a:string,b:string)=>a<b?-1:a>b?1:0;
+function randomPoint(seed:string):Point3 {
+ let value=2166136261;for(const char of seed)value=Math.imul(value^char.charCodeAt(0),16777619);
+ const random=()=>{value+=0x6D2B79F5;let n=value;n=Math.imul(n^(n>>>15),n|1);n^=n+Math.imul(n^(n>>>7),n|61);return ((n^(n>>>14))>>>0)/4294967296;};
+ return {x:random()*2-1,y:random()*2-1,z:random()*2-1};
+}
+export function buildKnowledgeLayout(input:Note[],mode:KnowledgeMode,tag=''):KnowledgeLayout {
+ const notes=[...input].sort((a,b)=>order(a.id,b.id));const result:KnowledgeLayout={notes:[],tags:[],edges:[],unresolved:[]};
+ if(mode==='tags'){
+  const buckets=new Map<string,Note[]>();for(const note of notes)for(const name of new Set(note.tags.length?note.tags:['Untagged']))buckets.set(name,[...(buckets.get(name)??[]),note]);
+  result.tags=[...buckets].sort(([a],[b])=>order(a,b)).map(([id,members])=>{const p=randomPoint('tag:'+id);return {id,count:members.length,radius:.85+Math.cbrt(members.length)*.65,spread:3+Math.sqrt(members.length)*1.4,position:{x:p.x*34,y:p.y*26,z:p.z*34}};});
+  const center=result.tags.find(t=>t.id===tag);if(center)result.notes=(buckets.get(tag)??[]).map(note=>{const p=randomPoint(tag+'\0'+note.id);return {id:note.id,position:{x:center.position.x+p.x*center.spread,y:center.position.y+p.y*center.spread,z:center.position.z+p.z*center.spread}};});
+  return result;
+ }
+ const aliases=new Map<string,string|null>();for(const note of notes)for(const key of [note.id,note.path,note.path.startsWith('.work-bundle/knowledge/')?note.path.slice('.work-bundle/knowledge/'.length):'']){if(!key)continue;aliases.set(key,aliases.has(key)&&aliases.get(key)!==note.id?null:note.id);}
+ const edgeKeys=new Set<string>();const unavailable=new Set<string>();for(const note of notes)for(const relation of note.relations){if(relation.type!=='related_notes')continue;const target=aliases.get(relation.target);const key=note.id+'\0'+(target??relation.target);if(target){if(!edgeKeys.has(key)){result.edges.push({source:note.id,target});edgeKeys.add(key);}}else if(!unavailable.has(key)){result.unresolved.push({source:note.id,target:relation.target});unavailable.add(key);}}
+ result.edges.sort((a,b)=>order(a.source,b.source)||order(a.target,b.target));result.unresolved.sort((a,b)=>order(a.source,b.source)||order(a.target,b.target));
+ // Undirected connectedness organizes space; rendered arrows retain declared direction.
+ const adjacent=new Map(notes.map(n=>[n.id,new Set<string>()]));for(const edge of result.edges){adjacent.get(edge.source)?.add(edge.target);adjacent.get(edge.target)?.add(edge.source);}
+ const visited=new Set<string>();const components:string[][]=[];for(const note of notes){if(visited.has(note.id))continue;const members:string[]=[],queue=[note.id];while(queue.length){const id=queue.pop()!;if(visited.has(id))continue;visited.add(id);members.push(id);queue.push(...(adjacent.get(id)??[]));}components.push(members.sort(order));}
+ components.sort((a,b)=>b.length-a.length||order(a[0],b[0]));
+ const lattice:Point3[]=[];const side=Math.ceil(Math.cbrt(components.length));for(let x=-side;x<=side;x++)for(let y=-side;y<=side;y++)for(let z=-side;z<=side;z++)lattice.push({x,y,z});lattice.sort((a,b)=>(a.x*a.x+a.y*a.y+a.z*a.z)-(b.x*b.x+b.y*b.y+b.z*b.z)||a.y-b.y||a.z-b.z||a.x-b.x);
+ const spacing=Math.max(18,Math.sqrt(components[0]?.length??1)*4+10);const positions=new Map<string,Point3>();
+ components.forEach((members,componentIndex)=>{
+  const root=[...members].sort((a,b)=>(adjacent.get(b)?.size??0)-(adjacent.get(a)?.size??0)||order(a,b))[0];const depth=new Map([[root,0]]);const queue=[root];while(queue.length){const id=queue.shift()!;for(const next of [...(adjacent.get(id)??[])].sort(order))if(!depth.has(next)){depth.set(next,depth.get(id)!+1);queue.push(next);}}
+  const layers=new Map<number,string[]>();for(const id of members){const d=depth.get(id)??0;layers.set(d,[...(layers.get(d)??[]),id]);}
+  const scaffold=new Map<string,Point3>();for(const [d,ids] of layers)ids.forEach((id,index)=>{const angle=index/ids.length*Math.PI*2+d*.48;const radius=d?Math.max(3,Math.sqrt(ids.length)*2.2):0;scaffold.set(id,{x:Math.cos(angle)*radius,y:d*3.8,z:Math.sin(angle)*radius+(ids.length===1&&d?d*1.4:0)});});
+  const local=new Map([...scaffold].map(([id,p])=>[id,{...p}]));const links=result.edges.filter(e=>depth.has(e.source)&&depth.has(e.target));
+  // Bounded relaxation keeps connected notes near each other and preserves depth tiers.
+  if(members.length<=180)for(let iteration=0;iteration<48;iteration++){
+   const forces=new Map(members.map(id=>[id,{x:0,y:0,z:0}]));for(let a=0;a<members.length;a++)for(let b=a+1;b<members.length;b++){const p=local.get(members[a])!,q=local.get(members[b])!;let dx=p.x-q.x,dy=p.y-q.y,dz=p.z-q.z;if(Math.abs(dx)+Math.abs(dy)+Math.abs(dz)<.01){dx=.1;dz=.1;}const distance=Math.max(.8,Math.hypot(dx,dy,dz)),weight=5/(distance*distance);for(const [id,sign] of [[members[a],1],[members[b],-1]] as const){const f=forces.get(id)!;f.x+=sign*dx/distance*weight;f.y+=sign*dy/distance*weight;f.z+=sign*dz/distance*weight;}}
+   for(const link of links){const p=local.get(link.source)!,q=local.get(link.target)!,distance=Math.max(.1,Math.hypot(q.x-p.x,q.y-p.y,q.z-p.z)),weight=(distance-4)*.09;for(const [id,sign] of [[link.source,1],[link.target,-1]] as const){const f=forces.get(id)!;f.x+=sign*(q.x-p.x)/distance*weight;f.y+=sign*(q.y-p.y)/distance*weight;f.z+=sign*(q.z-p.z)/distance*weight;}}
+   for(const id of members){const p=local.get(id)!,base=scaffold.get(id)!,f=forces.get(id)!;p.x+=Math.max(-1,Math.min(1,f.x+(base.x-p.x)*.1))*.28;p.y+=Math.max(-1,Math.min(1,f.y+(base.y-p.y)*.3))*.2;p.z+=Math.max(-1,Math.min(1,f.z+(base.z-p.z)*.1))*.28;}
+  }
+  const center=lattice[componentIndex];for(const [id,p] of local)positions.set(id,{x:p.x+center.x*spacing,y:p.y+center.y*spacing,z:p.z+center.z*spacing});
+ });
+ result.notes=notes.map(note=>({id:note.id,position:positions.get(note.id)!}));return result;
+}
