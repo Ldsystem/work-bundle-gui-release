@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { utcTimestamp } from './credentials.ts';
 import { safeRead, frontmatter, ContentStore, safeDirectory } from './safe-read.ts';
 import type { Artifact, Relationship, Unresolved, Diagnostic, Reference } from '../shared/contracts.ts';
 interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]}}
@@ -100,8 +101,12 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
     }
     for(const category of categories){const seen=new Set<string>();category.items=category.items.filter(i=>{const key=i.type+'\0'+i.path;if(seen.has(key))return false;seen.add(key);return true});}
     const metadata=[recordedTimestamp(task.data.date_created,'date_created','Task creation date',task.path),recordedTimestamp(task.data.last_updated,'last_updated','Task metadata update date',task.path)].filter((t):t is RecordedTimestamp=>t!==null);
-    return {id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose:String(task.data.goal??(task.data.truth_basis as Record<string,unknown>|undefined)?.purpose??''),status:task.status,order:Number(task.data.order),timing:aggregateTaskTiming(task.id,plan.id,[],metadata),categories};
+    return {id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose:String(task.data.goal??(task.data.truth_basis as Record<string,unknown>|undefined)?.purpose??''),status:task.status,order:Number(task.data.order),timing:aggregateTaskTiming(task.id,plan.id,[],metadata),elapsedEstimate:taskElapsedEstimate(task,artifacts,relationships),categories};
    })}));
   return [{id:plan.id,path:plan.path,specificationId:specification.id,title:plan.title,status:plan.status,ordering:'canonical' as const,phases}];
  });
+}
+
+export function taskElapsedEstimate(task:Artifact,artifacts:Artifact[],relationships:Relationship[]):import('../shared/contracts.ts').ElapsedEstimate {
+ const basis='Elapsed wall-clock estimate from recorded start to acceptance; not active work time';const candidates=artifacts.filter(a=>a.family==='accepted-task-result'&&a.data.plan_id===task.data.plan_id&&a.data.task_id===task.id&&relationships.some(r=>r.source===a.path&&r.target===task.path&&r.field==='task_id'));const unavailable=(reason:string)=>({state:'unavailable' as const,totalMs:null,endpoints:null,basis,sources:candidates.map(a=>a.path),reason});if(candidates.length!==1)return unavailable('Exact accepted task association absent or ambiguous');const a=candidates[0],start=a.data.started_at,end=a.data.accepted_at;if(a.schemaVersion!==3||!utcTimestamp(start)||!utcTimestamp(end)||Date.parse(end)<Date.parse(start))return unavailable('UTC start and acceptance endpoints absent, invalid, or reversed');return {state:'available',totalMs:Date.parse(end)-Date.parse(start),endpoints:{startedAt:start,acceptedAt:end},basis,sources:[a.path]};
 }

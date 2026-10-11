@@ -31,6 +31,7 @@ export class ContentStore {
  register(root:string,path:string,kind:Content['kind'],title:string,repositoryId?:string):string|undefined {try{if(kind==='note')noteMetadata(root,path);else assertSafeFile(root,path);const id=createHash('sha256').update(root+'\0'+path+'\0'+kind+'\0'+(repositoryId??'')).digest('hex').slice(0,32);this.refs.set(id,{root,path,kind,title,repositoryId});return id;}catch{return undefined}}
  async get(id:string):Promise<Content>{const item=this.refs.get(id);if(!item)throw new SafeReadError();return {title:item.title,kind:item.kind,path:item.path,...(item.repositoryId?{repositoryId:item.repositoryId,historyAvailable:true}:{}),text:await safeRead(item.root,item.path,item.kind)}}
  project(id:string):ProjectFile {const item=this.refs.get(id);if(!item||item.kind!=='project-file'||!item.repositoryId)throw new SafeReadError();assertSafeFile(item.root,item.path);return {root:item.root,path:item.path,repositoryId:item.repositoryId}}
+ location(id:string):{root:string;path:string}|undefined {const item=this.refs.get(id);return item?{root:item.root,path:item.path}:undefined}
  clear(){this.refs.clear()}
 }
 

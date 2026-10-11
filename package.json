@@ -13,10 +13,19 @@
     "typecheck": "tsc --noEmit",
     "test:server": "tsx --test tests/server-*.test.ts",
     "test:security": "tsx --test tests/server-auth.test.ts tests/server-safe-read.test.ts tests/server-git.test.ts",
-    "account": "tsx server/account.ts",
-    "test:frontend": "tsx --test tests/frontend-state.test.ts"
+    "account": "node lib/server/account.js",
+    "test:frontend": "tsx --test tests/frontend-state.test.ts",
+    "mcp": "node lib/server/mcp.js",
+    "build:mcp": "tsx scripts/compile-mcp.ts",
+    "test:mcp": "tsx --test tests/mcp-tools.test.ts tests/mcp-grant.test.ts",
+    "start": "node lib/server/index.js",
+    "account:source": "tsx server/account.ts",
+    "build:package": "tsx scripts/build-package.ts",
+    "install:skill": "node lib/scripts/install-skill.js",
+    "test:package": "tsx --test tests/package.test.ts tests/skill-installer.test.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.3.1",
     "@monaco-editor/react": "^4.7.0",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
@@ -27,14 +36,17 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "three": "^0.186.1",
-    "yaml": "^2.6.1"
+    "yaml": "^2.6.1",
+    "zod": "4.6.5"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.3.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "0.28.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^7.0.0"

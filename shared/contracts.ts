@@ -1,16 +1,16 @@
 export type Availability = 'available' | 'unavailable';
 export interface Diagnostic { code: string; message: string; source?: string }
-export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule'; path?: string; repositoryId?: string; historyAvailable?: boolean }
+export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule'; path?: string; repositoryId?: string; historyAvailable?: boolean; links?: ContentLink[] }
 export interface Reference { label: string; kind: string; sourceScope?:string; contentRef?: string; reason?: string }
 export interface Artifact { id: string; family: string; artifactType: string; title: string; schemaVersion: number; status: string | null; lifecycle: string; path: string; contentRef?: string; data: Record<string,unknown>; references: Reference[] }
 export interface Relationship { source: string; target: string; field: string; stageId?: string }
 export interface Unresolved { source: string; field: string; targetId: string; reason: string }
 export interface Rule { id:string;scope:'toolkit'|'global'|'workspace';workspaceId?:string;path:string;status:string|null;appliesWhen:unknown;metadata:Record<string,unknown>;contentRef?:string;diagnostics:string[] }
-export interface Defect { id:string;status:string|null;lifecycle?:string;severity:string|null;deviation:string|null;action:string|null }
+export interface Defect { id:string;status:string|null;lifecycle?:string;severity:string|null;deviation:string|null;action:string|null;path?:string;contentRef?:string }
 export interface Note { id:string;title:string;path:string;status:string|null;tags:string[];relations:{target:string;type:string}[];contentRef?:string;metadata:Record<string,unknown> }
 export interface Repository { id:string;available:boolean;reason?:string;branch?:string;head?:string;dirty?:boolean;latestCommit?:{id:string;date:string;subject:string;repositoryId:string} }
 export interface SpecificationCounts { active:number;archived:number;superseded:number;total:number }
-export interface Workspace { id:string;slug:string;available:boolean;reason?:string;metadata:Record<string,unknown>;repositories:Repository[];specifications:Artifact[];artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];timelines:TimelinePlan[];notes:Note[];rules:Rule[];counts:{specifications:number|null;notes:number|null;rules:number|null;credentials:number|null};specificationCounts:SpecificationCounts|null;latestSpec:Artifact|null;latestCommit:Repository['latestCommit']|null;activity:{date:string;count:number}[];credentials:{state:Availability;reason:string;entries:Record<string,unknown>[]};diagnostics:Diagnostic[] }
+export interface Workspace { id:string;slug:string;available:boolean;reason?:string;metadata:Record<string,unknown>;repositories:Repository[];specifications:Artifact[];artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];timelines:TimelinePlan[];notes:Note[];rules:Rule[];counts:{specifications:number|null;notes:number|null;rules:number|null;credentials:number|null};specificationCounts:SpecificationCounts|null;latestSpec:Artifact|null;latestCommit:Repository['latestCommit']|null;activity:{date:string;count:number}[];credentials:{state:Availability;reason:string;entries:Record<string,unknown>[];generatedAt?:string};diagnostics:Diagnostic[] }
 export interface Invocations { state:Availability;reason?:string;window:{from:string|null;to:string|null};frequency:{surface:string;command:string;count:number}[];latency:{command:string;samples:number;meanMs:number|null}[];failures:{surface:string;command:string;time:string;code:string|null;message:string|null}[];aggregation:string }
 export interface Snapshot { revision:string;capturedAt:string;workspaces:Workspace[];rules:Rule[];defects:Defect[];invocations:Invocations;contracts:{catalog:string;families:{family:string;schema:string}[]};diagnostics:Diagnostic[] }
 export interface Session { authenticated:boolean;username?:string;setupRequired:boolean }
@@ -20,10 +20,16 @@ export interface ExecutionInterval { taskId:string; planId:string; source:string
 export interface TaskTiming { state:'available'|'partial'|'unavailable'; totalMs:number|null; basis:string; intervals:ExecutionInterval[]; timestamps:RecordedTimestamp[]; sources:string[] }
 export interface TaskItem { id:string; label:string; type:string; sourceScope:string; path:string; availability:Availability; contentRef?:string; reason?:string }
 export interface TaskCategory { kind:'artifacts'|'knowledge'|'project-files'; items:TaskItem[] }
-export interface TimelineTask { id:string; path:string; planId:string; phaseId:string; title:string; purpose:string; status:string|null; order:number; timing:TaskTiming; categories:TaskCategory[] }
+export interface TimelineTask { id:string; path:string; planId:string; phaseId:string; title:string; purpose:string; status:string|null; order:number; timing:TaskTiming;elapsedEstimate?:ElapsedEstimate; categories:TaskCategory[] }
 export interface TimelinePhase { id:string; path:string; title:string; status:string|null; order:number; tasks:TimelineTask[] }
 export interface TimelinePlan { id:string; path:string; specificationId:string; title:string; status:string|null; ordering:'canonical'; phases:TimelinePhase[] }
 export interface GitCommit { id:string; date:string; subject:string }
 export interface GitHistory { state:Availability; reason?:string; repositoryId:string; path:string; commits:GitCommit[] }
 export interface GitRevision { state:Availability; reason?:string; repositoryId:string; path:string; commit:string|null; text:string|null }
 export interface GitDiff { state:Availability; reason?:string; repositoryId:string; path:string; from:string|null; to:string|null; original:string|null; modified:string|null }
+
+export interface ContentLink {label:string;workspaceId:string;contentRef?:string;recordKey?:string;reason?:string}
+export interface ElapsedEstimate {state:Availability;totalMs:number|null;endpoints:{startedAt:string;acceptedAt:string}|null;basis:string;sources:string[];reason?:string}
+export interface Observation<T> {state:Availability|'empty';provenance:Record<string,unknown>;reason?:string;data:T}
+export interface BoundedPage {limit?:number;cursor?:string}
+export type RecordCollection = 'specifications'|'artifacts'|'notes'|'rules'|'defects'|'credentials';

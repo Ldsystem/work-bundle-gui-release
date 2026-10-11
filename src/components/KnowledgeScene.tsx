@@ -10,6 +10,19 @@ interface SceneHandle { focus:(id:string)=>void; reset:()=>void; render:()=>void
 interface Pose { tag:string; position:THREE.Vector3; target:THREE.Vector3 }
 const point=(p:Point3)=>new THREE.Vector3(p.x,p.y,p.z);
 const hasTag=(note:Note,tag:string)=>(note.tags.length?note.tags:['Untagged']).includes(tag);
+const labelPixelsPerWorldUnit=24;
+export interface BillboardProjection {x:number;y:number;scale:number;left:number;top:number;width:number;height:number;visible:boolean;transform:string}
+export function projectSceneLabel(position:THREE.Vector3,camera:THREE.PerspectiveCamera,viewport:{width:number;height:number},size:{width:number;height:number}):BillboardProjection|null {
+ const view=position.clone().applyMatrix4(camera.matrixWorldInverse),depth=-view.z;
+ const projectionY=camera.projectionMatrix.elements[5],p=position.clone().project(camera);
+ if(depth<=0||p.z<=-1||p.z>=1||![depth,p.x,p.y,p.z,projectionY,viewport.width,viewport.height,size.width,size.height].every(Number.isFinite)||projectionY<=0||viewport.width<=0||viewport.height<=0||size.width<=0||size.height<=0)return null;
+ // Each unscaled CSS pixel represents a fixed fraction of a world unit.
+ // Camera-space depth (rather than radial distance) governs perspective size.
+ const scale=viewport.height*projectionY/(2*depth*labelPixelsPerWorldUnit),width=size.width*scale,height=size.height*scale,x=(p.x+1)*viewport.width/2,y=(-p.y+1)*viewport.height/2,left=x-width/2,top=y-height*1.4;
+ if(![scale,width,height,x,y,left,top].every(Number.isFinite))return null;
+ return {x,y,scale,left,top,width,height,visible:left>12&&left+width<viewport.width-12&&top>12&&top+height<viewport.height-18,transform:'translate(-50%, -100%) scale('+scale+')'};
+}
+export function sceneLabelsOverlap(a:BillboardProjection,b:BillboardProjection):boolean {return a.left<b.left+b.width+10&&a.left+a.width+10>b.left&&a.top<b.top+b.height+7&&a.top+a.height+7>b.top;}
 
 export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics,navigate}:{notes:Note[];noteId:string;mode:KnowledgeMode;focusedTag:string;diagnostics:Diagnostic[];navigate:(patch:Partial<Selection>)=>void}){
  const host=useRef<HTMLDivElement>(null),popup=useRef<HTMLDivElement>(null),handle=useRef<SceneHandle|null>(null);
@@ -35,7 +48,7 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
   scene.add(new THREE.HemisphereLight(0xe7faff,0x192b47,1.6));const light=new THREE.DirectionalLight(0xffffff,2.4);light.position.set(35,70,45);scene.add(light);
   const positions=new Map(layout.notes.map(n=>[n.id,point(n.position)]));const groups=new Map(layout.tags.map(t=>[t.id,point(t.position)]));
   const nodes:THREE.Mesh[]=[];const disposables:{dispose:()=>void}[]=[];
-  const labels:{element:HTMLButtonElement;position:THREE.Vector3;id:string;kind:'note'|'tag'}[]=[];
+  const labels:{element:HTMLButtonElement;position:THREE.Vector3;id:string;kind:'note'|'tag';size:{width:number;height:number}}[]=[];
   const edges:{source:string;target:string;material:THREE.LineBasicMaterial}[]=[];
   const sphere=new THREE.SphereGeometry(.65,20,16),noteSphere=mode==='notes'?new THREE.SphereGeometry(1,20,16):sphere;disposables.push(sphere);if(noteSphere!==sphere)disposables.push(noteSphere);
   const noteMaterial=new THREE.MeshStandardMaterial({color:0x79d8df,roughness:.35,metalness:.18});
@@ -48,7 +61,7 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
    button.setAttribute('aria-label',kind==='tag'?'Focus tag '+title:'Open note '+title);button.dataset.kind=kind;button.dataset.nodeId=id;
    button.dataset.x=String(p.x);button.dataset.y=String(p.y);button.dataset.z=String(p.z);
    button.onclick=()=>kind==='tag'?actions.current.focusTag(id):actions.current.openNote(id);
-   element.append(button);labels.push({element:button,position:p,id,kind});return button;
+   element.append(button);const bounds=button.getBoundingClientRect();button.style.transformOrigin='50% 100%';labels.push({element:button,position:p,id,kind,size:{width:bounds.width,height:bounds.height}});return button;
   };
   for(const group of layout.tags.filter(group=>!tag||group.id===tag)){const p=groups.get(group.id)!;const mesh=new THREE.Mesh(sphere,tagMaterial);mesh.position.copy(p);mesh.scale.setScalar(group.radius/.65);mesh.userData={kind:'tag',id:group.id};scene.add(mesh);nodes.push(mesh);const button=label(group.id,group.id+' · '+group.count,p,'tag');button.dataset.count=String(group.count);button.dataset.radius=String(group.radius);button.dataset.spread=String(group.spread);}
   for(const node of layout.notes){const p=positions.get(node.id)!,note=notes.find(n=>n.id===node.id)!;const mesh=new THREE.Mesh(noteSphere,noteMaterial);mesh.position.copy(p);mesh.userData={kind:'note',id:node.id};scene.add(mesh);nodes.push(mesh);label(node.id,note.title,p,'note');}
@@ -64,9 +77,10 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
   const fit=()=>{const focused=layout.tags.find(t=>t.id===tag);const target=focused?point(focused.position):center;const radius=focused?Math.max(8,focused.spread*1.5):size;const aspect=element.clientWidth/Math.max(1,element.clientHeight);const distance=radius/(Math.tan(48*Math.PI/360)*Math.min(1,aspect))*1.15;controls.target.copy(target);camera.position.copy(target).add(new THREE.Vector3(distance*.3,distance*.52,distance));controls.update();};
   const saved=poses.current.get(mode+':'+tag);if(saved&&saved.tag===tag){camera.position.copy(saved.position);controls.target.copy(saved.target);controls.update();}else fit();
   const render=()=>{
+   camera.updateMatrixWorld();
    const rect=element.getBoundingClientRect();const neighbors=new Set(layout.edges.filter(e=>e.source===selectedRef.current||e.target===selectedRef.current).flatMap(e=>[e.source,e.target]));
    const ranked=labels.map(item=>{const p=item.position.clone().project(camera);const priority=item.id===selectedRef.current||(item.kind==='tag'&&item.id===tag)?0:neighbors.has(item.id)?1:2;return {item,p,priority};}).sort((a,b)=>a.priority-b.priority||(a.p.x*a.p.x+a.p.y*a.p.y)-(b.p.x*b.p.x+b.p.y*b.p.y));
-   const occupied:{x:number;y:number;width:number}[]=[];let shown=0;for(const {item,p,priority} of ranked){const x=(p.x+1)*rect.width/2,y=(-p.y+1)*rect.height/2;const width=Math.min(190,Math.max(65,(item.element.textContent?.length??8)*6));const visible=p.z>-1&&p.z<1&&x>12&&x<rect.width-12&&y>35&&y<rect.height-18;const overlap=occupied.some(o=>Math.abs(o.x-x)<(o.width+width)/2+10&&Math.abs(o.y-y)<37);const show=visible&&(priority===0||shown<(mode==='notes'?10:8)&&!overlap);item.element.style.left=x+'px';item.element.style.top=y+'px';item.element.style.display=show?'':'none';if(show){occupied.push({x,y,width});shown++;}}
+   const occupied:BillboardProjection[]=[];let shown=0;for(const {item,priority} of ranked){const projection=projectSceneLabel(item.position,camera,rect,item.size);if(!projection){item.element.style.display='none';continue;}const overlap=occupied.some(o=>sceneLabelsOverlap(o,projection));const show=projection.visible&&(priority===0||shown<(mode==='notes'?10:8)&&!overlap);item.element.style.left=projection.x+'px';item.element.style.top=(projection.y-projection.height*.4)+'px';item.element.style.transform=projection.transform;item.element.style.display=show?'':'none';if(show){occupied.push(projection);shown++;}}
    for(const node of nodes)node.material=node.userData.kind==='note'?(node.userData.id===selectedRef.current?selectedMaterial:noteMaterial):(node.userData.id===tag?focusedTagMaterial:tagMaterial);
    for(const edge of edges)edge.material.opacity=selectedRef.current?(edge.source===selectedRef.current||edge.target===selectedRef.current?1:.18):.6;
    const p=positions.get(selectedRef.current);if(p&&popup.current){const v=p.clone().project(camera),width=popup.current.offsetWidth||460;const height=Math.min(480,Math.max(160,Math.min(rect.height-24,window.innerHeight-20-Math.max(20,rect.top+12))));popup.current.style.height=height+'px';const x=Math.max(12,Math.min(rect.width-width-12,(v.x+1)*rect.width/2+18));const minY=Math.max(12,20-rect.top),maxY=Math.min(rect.height-height-12,window.innerHeight-20-rect.top-height);popup.current.style.left=x+'px';popup.current.style.top=Math.max(minY,Math.min(maxY,(-v.y+1)*rect.height/2-40))+'px';popup.current.dataset.anchor=selectedRef.current;}

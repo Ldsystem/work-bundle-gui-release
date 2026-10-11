@@ -12,3 +12,6 @@
 @media(max-width:640px){.knowledge-view-controls p{flex-basis:100%;margin:4px 0 0}.scene-toolbar select{width:100%}}
 
 .scene-label{display:block;text-align:left}
+
+.context-breadcrumbs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}.context-breadcrumbs button{flex-direction:column;align-items:flex-start;max-width:100%;text-align:left;overflow-wrap:anywhere}.context-breadcrumbs small{color:var(--muted)}.context-breadcrumbs [aria-current=page]{border-color:var(--accent)}.typed-detail{margin:0 0 18px}.typed-detail pre,.record-row pre{white-space:pre-wrap;overflow-wrap:anywhere}.record-row .grow,.specification-row .grow,.task-name strong{min-width:0;overflow-wrap:anywhere}.record-row{flex-wrap:wrap}.record-row>.grow{flex-basis:220px}.task-card{overflow:auto}.task-name>svg{flex-shrink:0}.task-facts{flex-wrap:wrap}.admitted-links{margin-top:18px}.link-status{min-height:32px;margin:0 0 12px}
+@media(max-width:640px){.record-row{gap:8px}.context-breadcrumbs button{font-size:12px}.task-card .task-name{font-size:16px}}
