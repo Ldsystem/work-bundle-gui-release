@@ -23,7 +23,7 @@ export interface RuntimeToolClient {
 }
 export interface PresentationToolOptions {granted:boolean;publish?:(input:PresentationInput,destination:Observation<PresentDestination>,deadline:number,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<Observation<PresentationData>>}
 export interface StartupToolOptions {granted:boolean}
-/** SDK schema validation precedes handlers; facade enforces exact grants and refs again. */
+/** SDK schema validation precedes handlers; facade enforces current bindings and exact refs again. */
 export function registerMcpTools(server:McpServer,facade:ObservationFacade,runtime:RuntimeToolClient,presentation:PresentationToolOptions={granted:false},startup:StartupToolOptions={granted:false}):void{
  function add<S extends z.ZodType>(name:string,description:string,inputSchema:S,read:(args:z.output<S>,context:ServerContext)=>Promise<unknown>,hints=annotations){
   const handler=async(args:z.output<S>,context:ServerContext)=>{
@@ -32,7 +32,7 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
   };
   server.registerTool(name,{description,inputSchema,annotations:hints},handler as ToolCallback<S>);
  }
- add('wb_gui_list_workspaces','List only launch-granted registered workspaces; bounded page.',z.strictObject(page,{error}),args=>facade.listWorkspaces(args));
+ add('wb_gui_list_workspaces','List current device-bound registered workspaces in the trusted local configuration; bounded page.',z.strictObject(page,{error}),args=>facade.listWorkspaces(args));
  add('wb_gui_list_records','List scoped records including public credential metadata; family filter only for artifacts.',z.strictObject({workspaceId,collection:z.enum(['specifications','artifacts','notes','rules','defects','credentials'],{error}),family:z.enum(families,{error}).optional(),...page},{error}).refine(a=>a.family===undefined||a.collection==='artifacts',{error}),({workspaceId,collection,...page})=>facade.listRecords(workspaceId,collection,page));
  add('wb_gui_get_record','Read one exact admitted record and bounded linked details.',z.strictObject({workspaceId,recordKey},{error}),args=>facade.getRecord(args.workspaceId,args.recordKey));
  add('wb_gui_get_invocations','Read selected-workspace retained rows only, scoped before aggregation or failure selection.',z.strictObject({workspaceId,section:z.enum(['frequency','latency','failures'],{error}),...page},{error}),({workspaceId,section,...page})=>facade.getInvocations(workspaceId,section,page));

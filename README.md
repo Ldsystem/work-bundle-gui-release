@@ -1,6 +1,6 @@
 # WorkBundle GUI
 
-A local authenticated console for registered WorkBundle observations, with optional workspace-granted stdio MCP reads and live page presentation. Dashboard and Workspace are the primary views; workspace operations share context. Canonical records own meaning, while indexes and UI projections report observed facts. Presentation changes page selection only. The console does not author records, dispatch, qualify or accept work, repair indexes or export credentials.
+A local authenticated console for registered WorkBundle observations, with optional explicitly granted stdio MCP reads and live page presentation. Dashboard and Workspace are the primary views; workspace operations share context. Canonical records own meaning, while indexes and UI projections report observed facts. Presentation changes page selection only. The console does not author records, dispatch, qualify or accept work, repair indexes or export credentials.
 
 Requires Node.js24 or newer (including built-in SQLite) and pnpm. Build from this source checkout:
 
@@ -49,32 +49,36 @@ Public credential observations consume only an explicitly generated optional `.w
 
 ## Optional MCP
 
-Launch with the OS owner's explicit local read grant and exact registered workspace IDs (at least one, up to64):
+Launch with the OS owner's explicit local read grant. One registration serves the currently eligible device-bound workspaces in its trusted local WorkBundle configuration:
 
 ```sh
-node lib/server/mcp.js --grant-local-read --workspace EXACT-REGISTERED-ID
+node lib/server/mcp.js --grant-local-read
 ```
 
-Unknown/missing read grant refuses before workspace reads. Browser login/cookies do not authorize MCP; MCP does not instantiate GUI Auth/account/session state. Existing read tools keep their original grants. The separate startup and presentation grants authorize different effects:
+This local stdio adapter has no client username/password or API key. Authorization comes from the OS owner's process launch configuration; it is not a remote HTTP MCP service. Unknown/missing read grant refuses before workspace reads. Browser login/cookies do not authorize MCP; MCP does not instantiate GUI Auth/account/session state. The separate startup and presentation grants authorize different effects:
 
 ```sh
-node lib/server/mcp.js --grant-local-read --grant-local-start --grant-local-present --workspace EXACT-REGISTERED-ID
+node lib/server/mcp.js --grant-local-read --grant-local-start --grant-local-present
 ```
 
 `wb_gui_ensure_runtime({})` is a closed, effect-bearing tool. It requires `--grant-local-start` before any spawn or handle mutation; read/presentation grants alone do not authorize startup. Success is `{status:"started"|"reused",origin,pid,instance_id}`; failure is `{status:"unavailable",reason}`. Unlike the compiled command, the tool returns the success fields directly. Follow ensure → returned/current origin → ordinary sign-in if needed → `wb_gui_present`. The authenticated GUI page must be open at that instance for live presentation. The runtime manages its matching private publisher capability internally with owner-only permissions; agents never read, copy or pass its value.
 
-For a one-time installed-client update, the workspace owner changes its existing `wb_gui` stdio registration to the compiled entry and adds only the grants it authorizes. For a Codex TOML registration, replace the literal paths and ID with the selected installed package and exact registered workspace:
+For a one-time installed-client update, the workspace owner changes its existing `wb_gui` stdio registration to the compiled entry and adds only the grants it authorizes. For a Codex TOML registration, replace the literal paths with the selected installed package and configuration root:
 
 ```toml
 [mcp_servers.wb_gui]
 command = "/absolute/node24"
-args = ["/absolute/package-directory/lib/server/mcp.js", "--grant-local-read", "--grant-local-start", "--grant-local-present", "--workspace", "EXACT-REGISTERED-ID"]
+args = ["/absolute/package-directory/lib/server/mcp.js", "--grant-local-read", "--grant-local-start", "--grant-local-present"]
 
 [mcp_servers.wb_gui.env]
 WB_GUI_CONFIG_ROOT = "/absolute/trusted-config-root"
 ```
 
-Use the GUI's same trusted configuration root, or omit the env block in both processes to use `~/.work-bundle`. Repeat `--workspace` for additional explicitly granted IDs. Reconnect the client after updating its launch configuration. Source changes, archive creation and runtime ensure do not refresh existing installations or register clients. These are owner instructions; building/running the package does not perform the update.
+Use the GUI's same trusted configuration root, or omit the env block in both processes to use `~/.work-bundle`. The retired launch-time `--workspace` flag is rejected; remove it when upgrading. Reconnect the client after updating its launch configuration. Source changes, archive creation and runtime ensure do not refresh existing installations or register clients. These are owner instructions; building/running the package does not perform the update.
+
+Select the target at call time with the exact `workspaceId` returned by `wb_gui_list_workspaces({})`, for example `wb_gui_list_records({workspaceId:"wb-example",collection:"specifications"})`. Every workspace-scoped tool requires this field. Enumeration and `wb_gui_ensure_runtime({})` are global and need no workspace selector. The server checks current registered device bindings and matching metadata-v4 identity for each operation; removing or rebinding a workspace takes effect without re-registering the client. Unbound portable locators, missing/invalid/ambiguous targets and foreign record/content references are refused. No call selects a workspace from the current directory, latest activity or a default, and no call accepts a filesystem root or another account's configuration. Workspace selection does not grant startup or presentation permission.
+
+Opaque record keys now include the registered workspace root so an old reference cannot silently resolve the same path in a rebound checkout. Rediscover record targets after upgrading; links saved with earlier record keys become unavailable. Current browser and MCP consumers use the same keys.
 
 This source server exposes nine closed tools: `wb_gui_ensure_runtime`, `wb_gui_present`, and the existing `wb_gui_list_workspaces`, `wb_gui_list_records`, `wb_gui_get_record`, `wb_gui_get_invocations`, `wb_gui_get_content`, `wb_gui_git`, `wb_gui_deep_link`. Older installed servers may expose seven or eight; inspect actual discovery before calling a tool. The companion skill describes exact inputs. All requests reject unknown properties; there are no path/root/glob/shell/write/admin tools. List default25/max100, history default20/max50, cursor max512; text default16384/max65536 characters with safe nonnegative offset. Use nextCursor/nextOffset and exact opaque recordKey/contentRef. Record key64/content ref32/commit40 use lowercase hex. Availability envelopes distinguish available/empty/unavailable and retain provenance/safe reason. MCP invocations are filtered by the admitted device-bound workspace before aggregates/failure selection; browser defaults describe global retained rows. Retained count/window/means are not complete-history claims.
 
@@ -82,17 +86,17 @@ This source server exposes nine closed tools: `wb_gui_ensure_runtime`, `wb_gui_p
 
 The response distinguishes page-reported `applied` and `rejected`, `not_delivered` (no command sent), and `unknown` (sent without a reliable application result). An acknowledgment does not establish user evaluation or workflow acceptance. An admitted URL is a fallback after known non-delivery; an unknown result does not justify an automatic retry or second delivery. `wb_gui_deep_link` keeps its exact-target link behavior and does not route a workspace/view alone.
 
-For a session-only Codex configuration, use its installed supported CLI overrides rather than persistent registration. Replace the literal absolute paths and registered ID below; keep `HOME` and `CODEX_HOME` unchanged:
+For a session-only Codex configuration, use its installed supported CLI overrides rather than persistent registration. Replace the literal absolute paths below; keep `HOME` and `CODEX_HOME` unchanged:
 
 ```sh
 codex exec --ephemeral --ignore-user-config --sandbox read-only \
   -c 'mcp_servers.wb_gui.command="/absolute/node24"' \
-  -c 'mcp_servers.wb_gui.args=["/absolute/package-directory/lib/server/mcp.js","--grant-local-read","--workspace","EXACT-REGISTERED-ID"]' \
+  -c 'mcp_servers.wb_gui.args=["/absolute/package-directory/lib/server/mcp.js","--grant-local-read"]' \
   -c 'mcp_servers.wb_gui.env={WB_GUI_CONFIG_ROOT="/absolute/synthetic-config"}' \
   'Inspect bounded admitted observations using the wb_gui tools.'
 ```
 
-Ignoring user config still uses existing Codex authorization. Tested current client boundary: Codex0.153.2, maintained serverSDK2.3.1, Node24.21.0, negotiated protocol2025-06-18, synthetic scoped records/content/Git/deep links and denied ungranted workspace/content. This is scoped evidence, not a promise for every client/model/platform; setup/model failures need explicit diagnosis, not a fabricated compatibility claim.
+Ignoring user config still uses existing Codex authorization. Earlier fixed-scope client observations used Codex0.153.2, maintained serverSDK2.3.1, Node24.21.0 and negotiated protocol2025-06-18 for synthetic records/content/Git/deep links. They do not establish an installed client's upgrade to runtime workspace selection. Inspect actual tool discovery and the installed launch contract; setup/model failures need explicit diagnosis, not a fabricated compatibility claim.
 
 ## Companion and presentation-rule installation
 

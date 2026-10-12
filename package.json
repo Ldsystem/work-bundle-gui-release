@@ -17,7 +17,7 @@
     "test:frontend": "tsx --test tests/frontend-state.test.ts",
     "mcp": "node lib/server/mcp.js",
     "build:mcp": "tsx scripts/compile-mcp.ts",
-    "test:mcp": "tsx --test tests/mcp-tools.test.ts tests/mcp-grant.test.ts",
+    "test:mcp": "tsx --test tests/mcp-tools.test.ts tests/mcp-grant.test.ts tests/mcp-workspaces.test.ts",
     "start": "node lib/server/index.js",
     "ensure:runtime": "node lib/server/runtime-cli.js",
     "account:source": "tsx server/account.ts",
