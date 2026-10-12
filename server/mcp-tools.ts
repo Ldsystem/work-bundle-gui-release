@@ -1,6 +1,10 @@
-import { McpServer, type ToolCallback } from '@modelcontextprotocol/server';
+import { McpServer, type ToolCallback,type ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { ObservationFacade } from './facade.ts';
+import { presentationInputSchema,type PresentationInput,type PresentationData,type PresentDestination } from '../shared/presentation.ts';
+import { admitPresentation } from './presentation.ts';
+import type { Observation } from '../shared/contracts.ts';
+import type { RuntimeHandle } from '../shared/runtime.ts';
 
 const error='INVALID_ARGUMENTS';
 const workspaceId=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[^\u0000-\u001f\u007f/\\]+$/,{error});
@@ -12,15 +16,21 @@ const page={cursor:z.string({error}).max(512,{error}).optional(),limit:integer(1
 const text={offset:integer(Number.MAX_SAFE_INTEGER,0).optional(),maxChars:integer(65536).optional()};
 const families=['outline-specification','specification','root-plan','phase','task','executor-result','implementation-review','accepted-task-result','final-workflow-review'] as const;
 const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
-const safeCodes=new Set(['WORKSPACE_UNAVAILABLE','RECORD_UNAVAILABLE','CONTENT_UNAVAILABLE','CONTENT_EXCLUDED','NOTE_EXCLUDED','CURSOR_UNAVAILABLE','COLLECTION_UNAVAILABLE','FAMILY_UNAVAILABLE','SECTION_UNAVAILABLE','INVALID_BOUND','INVALID_GIT_QUERY','TARGET_UNAVAILABLE','ORIGIN_UNAVAILABLE','HISTORY_UNAVAILABLE']);
+const safeCodes=new Set(['WORKSPACE_UNAVAILABLE','RECORD_UNAVAILABLE','CONTENT_UNAVAILABLE','CONTENT_EXCLUDED','NOTE_EXCLUDED','CURSOR_UNAVAILABLE','COLLECTION_UNAVAILABLE','FAMILY_UNAVAILABLE','SECTION_UNAVAILABLE','INVALID_BOUND','INVALID_GIT_QUERY','TARGET_UNAVAILABLE','ORIGIN_UNAVAILABLE','HISTORY_UNAVAILABLE','VIEW_UNAVAILABLE','PRESENTATION_GRANT_REQUIRED','RUNTIME_START_GRANT_REQUIRED','RUNTIME_UNAVAILABLE','PRESENTATION_CANCELLED','PRESENTATION_EXPIRED']);
+export interface RuntimeToolClient {
+ discover(options?:{deadline?:number;signal?:AbortSignal}):Promise<{ok:true;handle:RuntimeHandle}|{ok:false;reason:string}>;
+ ensure():Promise<{ok:true;handle:RuntimeHandle;status:'started'|'reused'}|{ok:false;reason:string}>;
+}
+export interface PresentationToolOptions {granted:boolean;publish?:(input:PresentationInput,destination:Observation<PresentDestination>,deadline:number,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<Observation<PresentationData>>}
+export interface StartupToolOptions {granted:boolean}
 /** SDK schema validation precedes handlers; facade enforces exact grants and refs again. */
-export function registerMcpTools(server:McpServer,facade:ObservationFacade,origin='http://127.0.0.1:4311'):void{
- function add<S extends z.ZodType>(name:string,description:string,inputSchema:S,read:(args:z.output<S>)=>Promise<unknown>){
-  const handler=async(args:z.output<S>)=>{
-   try{const output=await read(args as z.output<S>);const state=(output as {state?:string}).state??'available';return {structuredContent:output as Record<string,unknown>,content:[{type:'text' as const,text:state}]}}
+export function registerMcpTools(server:McpServer,facade:ObservationFacade,runtime:RuntimeToolClient,presentation:PresentationToolOptions={granted:false},startup:StartupToolOptions={granted:false}):void{
+ function add<S extends z.ZodType>(name:string,description:string,inputSchema:S,read:(args:z.output<S>,context:ServerContext)=>Promise<unknown>,hints=annotations){
+  const handler=async(args:z.output<S>,context:ServerContext)=>{
+   try{const output=await read(args as z.output<S>,context);const state=(output as {state?:string;status?:string}).state??(output as {status?:string}).status??'available';return {structuredContent:output as Record<string,unknown>,content:[{type:'text' as const,text:state}]}}
    catch(e){const code=e instanceof Error&&safeCodes.has(e.message)?e.message:'OBSERVATION_UNAVAILABLE';return {isError:true,content:[{type:'text' as const,text:code}]}}
   };
-  server.registerTool(name,{description,inputSchema,annotations},handler as ToolCallback<S>);
+  server.registerTool(name,{description,inputSchema,annotations:hints},handler as ToolCallback<S>);
  }
  add('wb_gui_list_workspaces','List only launch-granted registered workspaces; bounded page.',z.strictObject(page,{error}),args=>facade.listWorkspaces(args));
  add('wb_gui_list_records','List scoped records including public credential metadata; family filter only for artifacts.',z.strictObject({workspaceId,collection:z.enum(['specifications','artifacts','notes','rules','defects','credentials'],{error}),family:z.enum(families,{error}).optional(),...page},{error}).refine(a=>a.family===undefined||a.collection==='artifacts',{error}),({workspaceId,collection,...page})=>facade.listRecords(workspaceId,collection,page));
@@ -29,5 +39,8 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,origi
  add('wb_gui_get_content','Read an admitted content slice; default16384/max65536 chars with nextOffset.',z.strictObject({workspaceId,contentRef,...text},{error}),({workspaceId,contentRef,...page})=>facade.getContent(workspaceId,contentRef,page));
  const git=z.strictObject({workspaceId,contentRef,operation:z.enum(['history','revision','diff'],{error}),commit:commit.optional(),from:commit.optional(),to:commit.optional(),cursor:page.cursor,limit:integer(50).optional(),...text},{error}).refine(a=>a.operation==='history'?a.commit===undefined&&a.from===undefined&&a.to===undefined&&a.offset===undefined&&a.maxChars===undefined:a.cursor===undefined&&a.limit===undefined&&(a.operation==='revision'?a.commit!==undefined&&a.from===undefined&&a.to===undefined:a.from!==undefined&&a.to!==undefined&&a.commit===undefined),{error});
  add('wb_gui_git','Exact admitted member file Git: history(default20/max50), revision(commit), diff(from/to); full commit IDs only.',git,({workspaceId,contentRef,...query})=>facade.getGit(workspaceId,contentRef,query));
- add('wb_gui_deep_link','Link exactly one admitted record/content to the local GUI; browser authentication remains required.',z.strictObject({workspaceId,recordKey:recordKey.optional(),contentRef:contentRef.optional()},{error}).refine(a=>(a.recordKey!==undefined)!==(a.contentRef!==undefined),{error}),({workspaceId,...target})=>facade.deepLink(workspaceId,target,origin));
+ async function discover(deadline:number,signal?:AbortSignal){const result=await admitPresentation(()=>runtime.discover({deadline,signal}),deadline,signal);if(!result.ok)throw new Error('RUNTIME_UNAVAILABLE');return result.handle}
+ add('wb_gui_deep_link','Link exactly one admitted record/content to the discovered local GUI; browser authentication remains required.',z.strictObject({workspaceId,recordKey:recordKey.optional(),contentRef:contentRef.optional()},{error}).refine(a=>(a.recordKey!==undefined)!==(a.contentRef!==undefined),{error}),async({workspaceId,...target},context)=>{const deadline=Date.now()+5000,signal=context.mcpReq.signal;const handle=await discover(deadline,signal);return admitPresentation(()=>facade.deepLink(workspaceId,target,handle.origin),deadline,signal)});
+ add('wb_gui_ensure_runtime','Start or reuse the shared local GUI; requires the separate local-start launch grant and does not sign in or widen workspace access.',z.strictObject({},{error}),async()=>{if(!startup.granted)throw new Error('RUNTIME_START_GRANT_REQUIRED');const result=await runtime.ensure();return result.ok?{status:result.status,origin:result.handle.origin,pid:result.handle.pid,instance_id:result.handle.instance_id}:{status:'unavailable',reason:result.reason}},{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
+ add('wb_gui_present','Present one exact workspace view in an authenticated open page; requires the separate local-present launch grant.',presentationInputSchema,async (input,context)=>{if(!presentation.granted)throw new Error('PRESENTATION_GRANT_REQUIRED');const deadline=Date.now()+5000;const signal=context.mcpReq.signal;const handle=await discover(deadline,signal);const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef},handle.origin),deadline,signal);return presentation.publish?presentation.publish(input,destination,deadline,signal,handle):{...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PUBLISHER_UNAVAILABLE'}}}},{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
 }

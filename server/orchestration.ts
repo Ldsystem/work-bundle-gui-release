@@ -51,11 +51,14 @@ export async function readOrchestration(root:string,toolkit:string,loaded:{catal
    if(canonical){artifact.references.push({label:p,kind:canonical.family,sourceScope:'workspace',contentRef:canonical.contentRef,...(!canonical.contentRef?{reason:'Referenced artifact unavailable'}:{})});continue}
    if(kind==='note'||p.startsWith('.work-bundle/knowledge/notes/')){const ref=p.startsWith('.work-bundle/knowledge/notes/')?store.register(root,p,'note',p):undefined;artifact.references.push({label:p,kind:'note',sourceScope:'workspace',contentRef:ref,...(!ref?{reason:'Declared note unavailable or excluded'}:{})});continue}
    if(kind==='executor-result'||p.startsWith('.work-bundle/orchestration/')){artifact.references.push({label:p,kind:kind??'orchestration-artifact',sourceScope:'workspace',reason:'Declared artifact unavailable or unsupported'});continue}
-   const matches=members.filter(m=>!m.prefix||p.startsWith(m.prefix+'/'));
-   const member=matches.length===1?matches[0]:undefined;
-   let ref:string|undefined;if(member){const rel=relative(root,member.root);if(!rel.startsWith('..')&&!isAbsolute(rel)){try{safeDirectory(root,rel);ref=store.register(member.root,member.prefix?p.slice(member.prefix.length+1):p,'project-file',p,member.id)}catch{}}}
-   else if(!matches.length)ref=store.register(root,p,'project-file',p);
-   artifact.references.push({label:p,kind:'project-file',sourceScope:member?.id??'workspace',contentRef:ref,...(!ref?{reason:'Declared file unavailable, ambiguous, or excluded'}:{})});
+   const explicit=members.filter(m=>m.prefix&&p.startsWith(m.prefix+'/'));
+   const candidates:{ref:string;scope:string}[]=[];
+   if(!explicit.length&&!members.some(member=>member.root===root)){const ref=store.register(root,p,'project-file',p);if(ref)candidates.push({ref,scope:'workspace'});}
+   // Historical declarations may be repository-relative. Resolve an admitted
+   // exact file uniquely; an explicit member prefix never falls back elsewhere.
+   for(const member of explicit.length?explicit:members){const rel=relative(root,member.root);if(rel.startsWith('..')||isAbsolute(rel))continue;try{safeDirectory(root,rel);const path=explicit.length?p.slice(member.prefix.length+1):p;const ref=store.register(member.root,path,'project-file',p,member.id);if(ref&&!candidates.some(candidate=>candidate.ref===ref))candidates.push({ref,scope:member.id});}catch{}}
+   const selected=candidates.length===1?candidates[0]:undefined;
+   artifact.references.push({label:p,kind:'project-file',sourceScope:selected?.scope??(explicit.length===1?explicit[0].id:'workspace'),contentRef:selected?.ref,...(!selected?{reason:'Declared file unavailable, ambiguous, or excluded'}:{})});
   }
  }
  return {artifacts:unique,...buildRelationships(unique,loaded.catalog),diagnostics};

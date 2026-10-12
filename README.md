@@ -1,6 +1,6 @@
 # WorkBundle GUI
 
-A local authenticated console for registered WorkBundle observations, with an optional workspace-granted read-only stdio MCP entry and companion skill. Dashboard and Workspace are the primary views; workspace operations share context. Canonical records own meaning, while indexes and UI projections report observed facts. The console does not author records, dispatch, qualify or accept work, repair indexes or export credentials.
+A local authenticated console for registered WorkBundle observations, with optional workspace-granted stdio MCP reads and live page presentation. Dashboard and Workspace are the primary views; workspace operations share context. Canonical records own meaning, while indexes and UI projections report observed facts. Presentation changes page selection only. The console does not author records, dispatch, qualify or accept work, repair indexes or export credentials.
 
 Requires Node.js24 or newer (including built-in SQLite) and pnpm. Build from this source checkout:
 
@@ -9,20 +9,35 @@ pnpm install --frozen-lockfile
 pnpm run build:package
 ```
 
-The local archive is `artifacts/work-bundle-gui.tar.gz`. Extract it into a new directory and prepare its declared locked runtime dependencies:
+The local archive is `artifacts/work-bundle-gui.tar.gz`. Extract it into a new, owner-controlled directory and prepare its declared locked runtime dependencies:
 
 ```sh
 mkdir -p /absolute/package-directory
 tar -xzf artifacts/work-bundle-gui.tar.gz -C /absolute/package-directory
 cd /absolute/package-directory
 pnpm install --prod --frozen-lockfile
-node lib/server/account.js
-node lib/server/index.js
+node lib/server/runtime-cli.js --grant-local-start
+# Equivalent package operation:
+pnpm run ensure:runtime --grant-local-start
 ```
 
-The compiled entries run without the development source tree. Node entries bundle internal TypeScript modules; declared locked runtime packages resolve from top-level `node_modules`. Browser assets are in `lib/dist`; account/server state is package-local `lib/.local/gui.sqlite3`, created only through explicit account/runtime operation. Accounts have no defaults: the account CLI reads the chosen username/password from terminal or two-line stdin without echoing a piped password, stores salted hashes, and browser sessions expire after eight hours. Use an owner-controlled disposable package/account for testing; do not copy an existing account or session database into the package. Sign in at http://127.0.0.1:4311; `WB_GUI_PORT` changes the loopback port.
+The command prints JSON `{ok:true,status: started|reused,handle:{schema_version,pid,instance_id,origin,installation_root,config_root}}` after the loopback listener and identity probe are ready. Failure is `{ok:false,reason}` with a safe literal reason and exit status 1. Open the returned `handle.origin` and use ordinary browser sign-in, then present the requested view. Ensure does not create an account or log in a browser. If account creation is explicitly requested, run `node lib/server/account.js`: it reads the chosen username/password from terminal or two-line stdin without echoing a piped password, stores salted hashes, and has no defaults. Browser sessions expire after eight hours. Use an owner-controlled disposable package/account for testing; do not copy an existing account or session database.
 
-`WB_GUI_CONFIG_ROOT` optionally selects a trusted local WorkBundle bootstrap/registry configuration root at process launch; the default is `~/.work-bundle`. Registered metadata-v4 device bindings still determine source roots. This setting is useful for disposable synthetic fixtures; it does not add arbitrary filesystem tools or change any global registry. Package startup does not initialize/migrate WorkBundle or install a skill/MCP configuration.
+The compiled entries run outside the development source tree. Internal TypeScript modules are bundled; declared locked runtime packages resolve from top-level `node_modules`. In particular, `fs-native-extensions@1.5.1` remains external and uses its installed native prebuilds. Browser assets are in `lib/dist`; private account/session state remains package-local `lib/.local/gui.sqlite3` and is separate from public runtime discovery.
+
+## Shared runtime and lifetime
+
+One default GUI runtime belongs to the OS user and is shared across workspaces and MCP clients. Its canonical runtime directory is `~/Library/Application Support/work-bundle-gui/runtime` on macOS and `~/.local/state/work-bundle-gui/runtime` on Linux. The owner-only directory contains a permanent owner-only `owner.lock` and an atomically published `runtime.json`. The public handle has exactly six fields: `schema_version`, `pid`, `instance_id`, `origin`, `installation_root`, and `config_root`. These are non-secret discovery/context metadata; private publisher capabilities and account/session data are never put in this handle. Never edit or delete the lock/handle to force takeover.
+
+Default startup uses an OS-assigned IPv4-loopback port. `WB_GUI_PORT` can explicitly request a port at process launch; an occupied requested port refuses without replacing its owner or silently choosing another port. Normal ensure, link and presentation operations ignore inherited `WB_GUI_ORIGIN`; no diagnostic origin override is retained. Use the returned/current validated origin, not a remembered port. Installation and configuration roots must match the running instance; a context mismatch is unavailable and does not replace it.
+
+`node lib/server/index.js --grant-local-start` and source `pnpm run dev --grant-local-start` use the same ownership coordination as ensure. Direct entry runs the owner in the foreground; if a ready owner already exists it reuses that owner and exits. It cannot bypass the startup grant or create a competing default instance. A GUI launched through ensure is detached and outlives its invoking process/MCP client; closing an adapter does not stop it. Ordinary MCP initialization and observation reads never launch it. Each link/presentation operation rediscovers the ready instance, so an adapter started before the GUI or before a restart can use the current origin.
+
+Normal close and supported termination clean only the matching instance's handle and release ownership. SIGKILL, crashes or power loss can leave residue. A later ensure recovers only when kernel lock ownership mechanically proves the old owner is gone. A failed HTTP probe, elapsed timeout or PID existence alone never permits takeover: live unresponsive, ambiguous, unsafe or mismatched state is unavailable. There is no OS service, supervisor, heartbeat or automatic restart/client registration.
+
+The runtime supports macOS and Linux using the native kernel lock; Linux requires a local filesystem with open-file-description (OFD) locking. Windows fails closed pending equivalent ACL and file-descriptor validation. Report the platform actually tested; macOS observations do not establish Linux portability.
+
+`WB_GUI_CONFIG_ROOT` optionally selects a trusted local WorkBundle bootstrap/registry configuration root at process launch; the default is `~/.work-bundle`. Registered metadata-v4 device bindings still determine source roots. GUI and MCP must use the same extracted package and configuration root. Trusted isolated fixtures must use separate runtime/configuration state and cannot join the normal user's singleton. Package startup does not initialize/migrate WorkBundle or install a skill/MCP configuration.
 
 ## Explore observations
 
@@ -34,15 +49,38 @@ Public credential observations consume only an explicitly generated optional `.w
 
 ## Optional MCP
 
-Launch only with the OS owner's explicit local read grant and exact registered workspace IDs (at least one, up to64):
+Launch with the OS owner's explicit local read grant and exact registered workspace IDs (at least one, up to64):
 
 ```sh
 node lib/server/mcp.js --grant-local-read --workspace EXACT-REGISTERED-ID
 ```
 
-Unknown/missing grant refuses before workspace reads. Browser login/cookies do not authorize MCP; MCP does not instantiate GUI Auth/account/session state. `WB_GUI_ORIGIN` optionally selects a validated loopback HTTP origin for deep links, default http://127.0.0.1:4311; following a link still requires browser authentication.
+Unknown/missing read grant refuses before workspace reads. Browser login/cookies do not authorize MCP; MCP does not instantiate GUI Auth/account/session state. Existing read tools keep their original grants. The separate startup and presentation grants authorize different effects:
 
-Seven closed tools are available: `wb_gui_list_workspaces`, `wb_gui_list_records`, `wb_gui_get_record`, `wb_gui_get_invocations`, `wb_gui_get_content`, `wb_gui_git`, `wb_gui_deep_link`. The companion skill describes exact inputs. All requests reject unknown properties; there are no path/root/glob/shell/write/admin tools. List default25/max100, history default20/max50, cursor max512; text default16384/max65536 characters with safe nonnegative offset. Use nextCursor/nextOffset and exact opaque recordKey/contentRef. Record key64/content ref32/commit40 use lowercase hex. Availability envelopes distinguish available/empty/unavailable and retain provenance/safe reason. MCP invocations are filtered by the admitted device-bound workspace before aggregates/failure selection; browser defaults describe global retained rows. Retained count/window/means are not complete-history claims.
+```sh
+node lib/server/mcp.js --grant-local-read --grant-local-start --grant-local-present --workspace EXACT-REGISTERED-ID
+```
+
+`wb_gui_ensure_runtime({})` is a closed, effect-bearing tool. It requires `--grant-local-start` before any spawn or handle mutation; read/presentation grants alone do not authorize startup. Success is `{status:"started"|"reused",origin,pid,instance_id}`; failure is `{status:"unavailable",reason}`. Unlike the compiled command, the tool returns the success fields directly. Follow ensure → returned/current origin → ordinary sign-in if needed → `wb_gui_present`. The authenticated GUI page must be open at that instance for live presentation. The runtime manages its matching private publisher capability internally with owner-only permissions; agents never read, copy or pass its value.
+
+For a one-time installed-client update, the workspace owner changes its existing `wb_gui` stdio registration to the compiled entry and adds only the grants it authorizes. For a Codex TOML registration, replace the literal paths and ID with the selected installed package and exact registered workspace:
+
+```toml
+[mcp_servers.wb_gui]
+command = "/absolute/node24"
+args = ["/absolute/package-directory/lib/server/mcp.js", "--grant-local-read", "--grant-local-start", "--grant-local-present", "--workspace", "EXACT-REGISTERED-ID"]
+
+[mcp_servers.wb_gui.env]
+WB_GUI_CONFIG_ROOT = "/absolute/trusted-config-root"
+```
+
+Use the GUI's same trusted configuration root, or omit the env block in both processes to use `~/.work-bundle`. Repeat `--workspace` for additional explicitly granted IDs. Reconnect the client after updating its launch configuration. Source changes, archive creation and runtime ensure do not refresh existing installations or register clients. These are owner instructions; building/running the package does not perform the update.
+
+This source server exposes nine closed tools: `wb_gui_ensure_runtime`, `wb_gui_present`, and the existing `wb_gui_list_workspaces`, `wb_gui_list_records`, `wb_gui_get_record`, `wb_gui_get_invocations`, `wb_gui_get_content`, `wb_gui_git`, `wb_gui_deep_link`. Older installed servers may expose seven or eight; inspect actual discovery before calling a tool. The companion skill describes exact inputs. All requests reject unknown properties; there are no path/root/glob/shell/write/admin tools. List default25/max100, history default20/max50, cursor max512; text default16384/max65536 characters with safe nonnegative offset. Use nextCursor/nextOffset and exact opaque recordKey/contentRef. Record key64/content ref32/commit40 use lowercase hex. Availability envelopes distinguish available/empty/unavailable and retain provenance/safe reason. MCP invocations are filtered by the admitted device-bound workspace before aggregates/failure selection; browser defaults describe global retained rows. Retained count/window/means are not complete-history claims.
+
+`wb_gui_present({workspaceId,view,recordKey?,contentRef?,clientId?})` selects `overview`, `specifications`, `knowledge`, `rules`, or `credentials`. Workspace/view alone needs no record/statistics lookup; an optional exact target uses its server-issued key/ref. The only eligible authenticated page is selected automatically. Multiple pages return bounded summaries without applying anything; choose a returned `clientId` for a subsequent call. A Dashboard page may truthfully report an empty current `workspaceId` in its summary. Invalid/ungranted destinations issue no usable URL or command. Calls expire within five seconds and are never broadcast, queued or replayed on reconnect.
+
+The response distinguishes page-reported `applied` and `rejected`, `not_delivered` (no command sent), and `unknown` (sent without a reliable application result). An acknowledgment does not establish user evaluation or workflow acceptance. An admitted URL is a fallback after known non-delivery; an unknown result does not justify an automatic retry or second delivery. `wb_gui_deep_link` keeps its exact-target link behavior and does not route a workspace/view alone.
 
 For a session-only Codex configuration, use its installed supported CLI overrides rather than persistent registration. Replace the literal absolute paths and registered ID below; keep `HOME` and `CODEX_HOME` unchanged:
 
@@ -56,7 +94,7 @@ codex exec --ephemeral --ignore-user-config --sandbox read-only \
 
 Ignoring user config still uses existing Codex authorization. Tested current client boundary: Codex0.153.2, maintained serverSDK2.3.1, Node24.21.0, negotiated protocol2025-06-18, synthetic scoped records/content/Git/deep links and denied ungranted workspace/content. This is scoped evidence, not a promise for every client/model/platform; setup/model failures need explicit diagnosis, not a fabricated compatibility claim.
 
-## Companion placement
+## Companion and presentation-rule installation
 
 The archive ships `lib/skills/work-bundle-gui/SKILL.md`. Install only on explicit user request:
 
@@ -67,6 +105,22 @@ node lib/scripts/install-skill.js --registry /another/skills-directory --mode li
 
 Copy is the default mode; explicit invocation without `--registry` uses `~/.agents/skills`. The helper checks source identity, link safety and destination conflict before mutation, preserves unrelated skills, and refuses an existing `work-bundle-gui` destination. Link mode points at the shipped skill directory, so retain the extracted package. Test only in a disposable registry. No real global installation is part of building or running this package.
 
-The archive allowlist contains compiled `lib/server/{index,account,mcp}.js`, `lib/scripts/install-skill.js`, `lib/dist`, `lib/skills/work-bundle-gui/SKILL.md`, package/lock and this README. It excludes development sources, `.local`, credentials/public live index, runtime evidence, node_modules and Git metadata.
+The package also owns `rules/work-bundle-gui-presentation.md` and its source index, shipped under `lib/rules/`. This conditional rule reminds agents to discover the GUI tools and companion when preparing requested visual workspace/artifact content. It is installed in the global user rule store, not a member's project rules or the toolkit:
 
-Focused source checks: `pnpm run test:frontend`, `pnpm run test:mcp`, `pnpm run test:package`, and `pnpm run typecheck`. Source development uses `pnpm run account:source`, `pnpm run dev`, and optionally `pnpm run dev:web` at4310 with the API at4311. Browser/MCP observations remain optional consumers of existing toolkit workflows; compilation and tests alone are not product acceptance.
+```sh
+node lib/scripts/install-skill.js --install-rule
+# An isolated or explicitly selected WorkBundle configuration root:
+node lib/scripts/install-skill.js --install-rule --config-root /absolute/config-root
+# Replace only this named rule when its existing body differs and replacement is authorized:
+node lib/scripts/install-skill.js --install-rule --replace-rule work-bundle-gui-presentation
+```
+
+Rule installation requires `uv` and the selected configuration root's existing `bootstrap.yaml`. It resolves the toolkit dispatcher from that bootstrap and uses native `create-rules`/`validate-rules` commands. The default destination is `~/.work-bundle/rules/work-bundle-gui-presentation.md`; `--config-root` selects the same `rules/` location beneath another trusted configuration root. Installation copies the packaged rule, preserves unrelated rules and configuration, and reports rule/index effects separately as JSON. An identical completed installation is a no-op. A differing target refuses without the exact named replacement option; an indexing failure is reported even if the rule file was already written. Rule and skill installation are separate explicit operations.
+
+The native staging check resolves dependencies within the selected rule store. Existing global rules that require toolkit-only rule IDs can therefore cause a refusal before writes; the installer does not rewrite those dependencies. A completed identical installation still validates through the selected store's supported native route.
+
+The rule does not register MCP servers, grant startup/read/presentation access, sign in, or change tools available to an existing client session. Ordinary text answers and headless WorkBundle workflows remain usable. Building, starting or refreshing the GUI never installs the rule automatically.
+
+The archive allowlist contains compiled `lib/server/{index,account,mcp,runtime-cli}.js`, `lib/scripts/install-skill.js`, `lib/dist`, `lib/skills/work-bundle-gui/SKILL.md`, `lib/rules/{index.yaml,work-bundle-gui-presentation.md}`, `lib/libraries/{browser-tool-dispatcher,live-page-bridge,socket-transport}.js`, [reusable library documentation](docs/live-page-libraries.md), package/lock and this README. It excludes development sources, `.local`, credentials/public live index, runtime evidence, node_modules and Git metadata. The libraries are directly importable ESM; packaging does not publish an npm package or implement an embedded agent harness.
+
+Focused source checks: `pnpm run test:frontend`, `pnpm run test:mcp`, `pnpm run test:package`, and `pnpm run typecheck`. Source development uses `pnpm run account:source` and `pnpm run dev --grant-local-start`. The optional Vite development page uses `pnpm run dev:web` at4310; explicitly request `WB_GUI_PORT=4311` when using its configured API proxy. Browser/MCP observations remain optional consumers of existing toolkit workflows; compilation and tests alone are not product acceptance.

@@ -13,10 +13,12 @@ export async function buildPackage(){
  await import('./compile-mcp.ts');
  await mkdir(join(root,'lib/skills/work-bundle-gui'),{recursive:true});
  await writeFile(join(root,'lib/skills/work-bundle-gui/SKILL.md'),await readFile(join(root,'skills/work-bundle-gui/SKILL.md')));
+ await mkdir(join(root,'lib/rules'),{recursive:true});
+ for(const name of ['work-bundle-gui-presentation.md','index.yaml'])await writeFile(join(root,'lib/rules',name),await readFile(join(root,'rules',name)));
  const stage=await mkdtemp(join(tmpdir(),'wb-gui-package-'));
  try{
-  await mkdir(join(stage,'lib/server'),{recursive:true});await mkdir(join(stage,'lib/scripts'),{recursive:true});await mkdir(join(stage,'lib/skills/work-bundle-gui'),{recursive:true});
-  for(const path of ['package.json','pnpm-lock.yaml','README.md','lib/server/index.js','lib/server/account.js','lib/server/mcp.js','lib/scripts/install-skill.js'])await writeFile(join(stage,path),await readFile(join(root,path)));
+  await mkdir(join(stage,'lib/server'),{recursive:true});await mkdir(join(stage,'lib/scripts'),{recursive:true});await mkdir(join(stage,'lib/skills/work-bundle-gui'),{recursive:true});await mkdir(join(stage,'lib/libraries'),{recursive:true});await mkdir(join(stage,'lib/rules'),{recursive:true});await mkdir(join(stage,'docs'),{recursive:true});
+  for(const path of ['package.json','pnpm-lock.yaml','README.md','docs/live-page-libraries.md','lib/server/index.js','lib/server/account.js','lib/server/mcp.js','lib/server/runtime-cli.js','lib/scripts/install-skill.js','lib/libraries/browser-tool-dispatcher.js','lib/libraries/live-page-bridge.js','lib/libraries/socket-transport.js','lib/rules/work-bundle-gui-presentation.md','lib/rules/index.yaml'])await writeFile(join(stage,path),await readFile(join(root,path)));
   await regularTree(join(root,'lib/dist'));await cp(join(root,'lib/dist'),join(stage,'lib/dist'),{recursive:true});
   await writeFile(join(stage,'lib/skills/work-bundle-gui/SKILL.md'),await readFile(join(root,'lib/skills/work-bundle-gui/SKILL.md')));
   await mkdir(join(root,'artifacts'),{recursive:true});execFileSync('tar',['-czf',join(root,'artifacts/work-bundle-gui.tar.gz'),'-C',stage,'.']);

@@ -8,11 +8,22 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseLaunchGrant,validateLaunchGrant } from '../server/mcp-grant.ts';
+import { parseLaunchGrant,validateLaunchGrant,hasPresentationGrant,hasStartupGrant } from '../server/mcp-grant.ts';
 
 test('launch requires explicit bounded exact workspace grant; flags never admit paths',()=>{
  for(const args of [[],['--workspace','wb-a'],['--grant-local-read'],['--grant-local-read','--workspace'],['--grant-local-read','--root','/tmp'],['--grant-local-read','--workspace','../a'],['--grant-local-read','--workspace','a'.repeat(129)],['--grant-local-read','--grant-local-read','--workspace','wb-a'],['--grant-local-read',...Array.from({length:65},(_,i)=>['--workspace','wb-'+i]).flat()]])assert.throws(()=>parseLaunchGrant(args),/GRANT_REQUIRED|INVALID_GRANT/);
  assert.deepEqual(parseLaunchGrant(['--grant-local-read','--workspace','wb-a','--workspace','wb-b']),['wb-a','wb-b']);
+ assert.deepEqual(parseLaunchGrant(['--grant-local-read','--grant-local-present','--workspace','wb-a']),['wb-a']);
+ assert.equal(hasPresentationGrant(['--grant-local-read','--workspace','wb-a']),false);
+ assert.equal(hasPresentationGrant(['--grant-local-read','--workspace','wb-a','--grant-local-present']),true);
+ assert.throws(()=>parseLaunchGrant(['--grant-local-present','--workspace','wb-a']),/GRANT_REQUIRED/);
+ assert.throws(()=>parseLaunchGrant(['--grant-local-read','--grant-local-present','--grant-local-present','--workspace','wb-a']),/INVALID_GRANT/);
+ assert.deepEqual(parseLaunchGrant(['--grant-local-read','--workspace','wb-a','--grant-local-start']),['wb-a']);
+ assert.equal(hasStartupGrant(['--grant-local-read','--grant-local-present','--workspace','wb-a']),false);
+ assert.equal(hasStartupGrant(['--grant-local-read','--grant-local-start','--workspace','wb-a']),true);
+ assert.equal(hasPresentationGrant(['--grant-local-read','--grant-local-start','--workspace','wb-a']),false);
+ assert.throws(()=>parseLaunchGrant(['--grant-local-start','--workspace','wb-a']),/GRANT_REQUIRED/);
+ assert.throws(()=>parseLaunchGrant(['--grant-local-read','--grant-local-start','--grant-local-start','--workspace','wb-a']),/INVALID_GRANT/);
 });
 test('registry identity checks reject unknown/unsupported bindings before any workspace IO',async()=>{
  const root=await mkdtemp(join(tmpdir(),'wb-mcp-grant-'));try{const config=join(root,'config'),source=join(root,'source');await mkdir(join(config,'registry'),{recursive:true});await writeFile(join(config,'bootstrap.yaml'),stringify({project_registry:'$work_bundle_config_root/registry/projects.yaml'}));await writeFile(join(config,'registry/projects.yaml'),stringify({device_bindings:{'wb-a':{workspace_root:source},'wb-unsupported':{workspace_root:'relative'}}}));

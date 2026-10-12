@@ -1,19 +1,19 @@
 import { decodeSelection, encodeSelection, type Selection as OpaqueSelection } from '../shared/navigation.ts';
 import type { Artifact, TimelinePlan, TimelineTask, ElapsedEstimate, Note, Snapshot } from '../shared/contracts.ts';
 
-export type Operation = 'overview' | 'specifications' | 'knowledge' | 'rules' | 'credentials';
+export type Operation = import('../shared/navigation.ts').WorkspaceView;
 export interface Selection { view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string; specificationPath:string; specificationFamily:string; artifactPath:string; artifactFamily:string; planPath:string; phasePath:string; taskPath:string; breadcrumbs:string[]; recordKey:string; specificationKey:string; taskKey:string }
 export const initialSelection:Selection={view:'dashboard',workspaceId:'',operation:'overview',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:''};
 const operations:Operation[]=['overview','specifications','knowledge','rules','credentials'];
 export function readSelection(hash:string):Selection {
- const opaque=decodeSelection(hash);if(opaque)return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:'specifications',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??''};
+ const opaque=decodeSelection(hash);if(opaque)return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'specifications',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??''};
  const [route,query='']=hash.replace(/^#/,'').split('?');const p=new URLSearchParams(query);
  return {...initialSelection,view:route==='/workspace'?'workspace':'dashboard',workspaceId:p.get('workspace')??'',operation:operations.includes(p.get('op') as Operation)?p.get('op') as Operation:'overview',specificationId:p.get('spec')??'',taskId:p.get('task')??'',category:p.get('category')??'',itemRef:p.get('item')??'',noteId:p.get('note')??'',knowledgeView:p.get('kview')==='tags'?'tags':'notes',knowledgeTag:p.get('tag')??'',...Object.fromEntries(exactFields.map(key=>[key,p.get(key)??''])),breadcrumbs:readBreadcrumbs(p.get('trail'))};
 }
 const exactFields=['specificationPath','specificationFamily','artifactPath','artifactFamily','planPath','phasePath','taskPath'] as const;
 function readBreadcrumbs(raw:string|null):string[]{try{const v=JSON.parse(raw??'[]');return Array.isArray(v)&&v.every(x=>typeof x==='string')?v:[]}catch{return []}}
 export function selectionHash(s:Selection):string {
- if(s.view==='workspace'&&(s.recordKey||s.specificationKey||s.taskKey))return encodeSelection({workspaceId:s.workspaceId,...(s.recordKey?{recordKey:s.recordKey}:{}),...(s.specificationKey?{specificationKey:s.specificationKey}:{}),...(s.taskKey?{taskKey:s.taskKey}:{}),...(s.itemRef?{contentRef:s.itemRef}:{})});
+ if(s.view==='workspace'&&(s.recordKey||s.specificationKey||s.taskKey))return encodeSelection({workspaceId:s.workspaceId,workspaceView:s.operation,...(s.recordKey?{recordKey:s.recordKey}:{}),...(s.specificationKey?{specificationKey:s.specificationKey}:{}),...(s.taskKey?{taskKey:s.taskKey}:{}),...(s.itemRef?{contentRef:s.itemRef}:{})});
  const p=new URLSearchParams();for(const [key,value] of Object.entries({workspace:s.workspaceId,op:s.operation==='overview'?'':s.operation,spec:s.specificationId,task:s.taskId,category:s.category,item:s.itemRef,note:s.noteId,kview:s.knowledgeView==='notes'?'':s.knowledgeView,tag:s.knowledgeTag}))if(value)p.set(key,value);
  for(const key of exactFields)if(s[key])p.set(key,s[key]);if(s.breadcrumbs.length)p.set('trail',JSON.stringify(s.breadcrumbs));
  return '#/'+s.view+(p.size?'?'+p:'');
@@ -30,7 +30,7 @@ export function elapsedLabel(estimate:ElapsedEstimate|undefined):string {
  const ms=estimate.totalMs;return (ms<1000?ms+' ms':ms<60000?(ms/1000).toFixed(1)+' s':ms<3600000?(ms/60000).toFixed(1)+' min':(ms/3600000).toFixed(2)+' h');
 }
 export function admittedSelection(fragment:string):OpaqueSelection|null{return decodeSelection(fragment)}
-export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:''};
+export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:''};
 // Preserve equal branches at every depth so polling cannot remount viewers or reset a scene.
 function share(old:unknown,next:unknown):unknown {
  if(Object.is(old,next))return old;

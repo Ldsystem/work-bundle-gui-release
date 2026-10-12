@@ -10,6 +10,7 @@ import TaskTimeline from '../src/components/TaskTimeline.tsx';
 import { AdmittedMarkdown, AdmittedLinks } from '../src/components/ReadOnlyViewer.tsx';
 import * as THREE from 'three';
 import { projectSceneLabel, sceneLabelsOverlap } from '../src/components/KnowledgeScene.tsx';
+import { LatestNavigation, resolvePresentation, type PresentationReaders } from '../src/presentation.ts';
 
 const snapshot=()=>({revision:'a',capturedAt:'now',workspaces:[{id:'one',slug:'First',notes:[{id:'n',title:'Note'}]},{id:'two',slug:'Second',notes:[]}],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]}) as unknown as Snapshot;
 test('scene labels keep world size while camera depth and zoom change projected bounds',()=>{
@@ -63,7 +64,7 @@ test('opaque admitted keys round trip without path resolution or nearest-ID fall
  const opaque={workspaceId:'w2',recordKey:'a'.repeat(64),specificationKey:'b'.repeat(64),taskKey:'c'.repeat(64)};
  const fragment=encodeSelection(opaque);const selected=readSelection(fragment);
  assert.equal(selected.workspaceId,'w2');assert.equal(selected.recordKey,opaque.recordKey);assert.equal(selected.specificationPath,'');assert.equal(selected.taskPath,'');
- assert.deepEqual(decodeSelection(selectionHash(selected)),opaque);
+ assert.equal(selected.operation,'specifications');assert.deepEqual(decodeSelection(selectionHash(selected)),{...opaque,workspaceView:'specifications'});
  assert.equal(decodeSelection('#wb='+encodeURIComponent(JSON.stringify({...opaque,path:'../../credentials'}))),null);
  assert.equal(decodeSelection('#wb=malformed'),null);
 });
@@ -157,4 +158,70 @@ test('Tags layout has stable random volume and count-driven radius/spread; focus
 test('knowledge view and focused tag survive route navigation and invalid view falls back to Notes',()=>{
  const chosen={...initialSelection,view:'workspace' as const,workspaceId:'w',operation:'knowledge' as const,knowledgeView:'tags' as const,knowledgeTag:'Tag / A',noteId:'a'};
  assert.deepEqual(readSelection(selectionHash(chosen)),chosen);assert.equal(readSelection('#/workspace?op=knowledge&kview=invalid').knowledgeView,'notes');
+});
+
+const presentationFixture=()=>{
+ const artifact=(id:string,path:string,family:string):Artifact=>({id,path,family,title:id,artifactType:family,schemaVersion:1,status:null,lifecycle:'active',data:{},references:[]});
+ const root=artifact('spec','spec.md','specification'),task=artifact('same','two/task.yaml','task');
+ const workspace={id:'w',slug:'Workspace',available:true,specifications:[root],artifacts:[root,task],relationships:[{source:task.path,target:root.path,field:'source_spec_id'}],notes:[],rules:[],unresolved:[],timelines:[{id:'two',path:'two/plan.yaml',specificationId:root.id,title:'Plan',status:null,ordering:'canonical',phases:[{id:'phase',path:'two/phase.yaml',title:'Phase',status:null,order:0,tasks:[{id:task.id,path:task.path,planId:'two',phaseId:'phase',title:'Exact task',purpose:'',status:null,order:0,categories:[],timing:{state:'unavailable',totalMs:null,basis:'',intervals:[],timestamps:[],sources:[]}}]}]}]} as unknown as import('../shared/contracts.ts').Workspace;
+ const current={...snapshot(),workspaces:[workspace]};
+ const summaries=[{recordKey:'a'.repeat(64),workspaceId:'w',collection:'specifications',id:root.id,title:root.title,family:root.family,path:root.path,sourceScope:'workspace'},{recordKey:'b'.repeat(64),workspaceId:'w',collection:'artifacts',id:task.id,title:task.title,family:task.family,path:task.path,sourceScope:'workspace'}] as import('../server/facade.ts').RecordSummary[];
+ const readers:PresentationReaders={record:async(workspaceId,key)=>{const record=summaries.find(record=>record.recordKey===key&&record.workspaceId===workspaceId);if(!record)throw new Error('RECORD_UNAVAILABLE');return {state:'available',provenance:{},data:{record,detail:{},relationships:{items:[],nextCursor:null},unresolved:{items:[],nextCursor:null}}};},content:async()=>({kind:'artifact',title:'Admitted document',text:'# Exact content'})};
+ return {current,workspace,readers};
+};
+test('every explicit workspace view starts fresh and reads no record or content for an empty destination',async()=>{
+ const {current}=presentationFixture();const signal=new AbortController().signal;
+ const readers:PresentationReaders={record:async()=>assert.fail('unexpected record lookup'),content:async()=>assert.fail('unexpected content lookup')};
+ for(const operation of ['overview','specifications','knowledge','rules','credentials'] as const){
+  const encoded=encodeSelection({workspaceId:'w',workspaceView:operation});const pending=readSelection(encoded);assert.equal(pending.operation,operation);
+  const resolved=await resolvePresentation(decodeSelection(encoded)!,current,readers,signal);
+  assert.deepEqual(resolved,{selection:{...initialSelection,view:'workspace',workspaceId:'w',operation},viewer:null});
+ }
+});
+test('old opaque task plus content links retain exact owner and drill-down, and close leaves the workspace view',async()=>{
+ const {current,readers}=presentationFixture();const opaque={workspaceId:'w',recordKey:'b'.repeat(64),specificationKey:'a'.repeat(64),taskKey:'b'.repeat(64),contentRef:'c'.repeat(32)};
+ const resolved=await resolvePresentation(decodeSelection(encodeSelection(opaque))!,current,readers,new AbortController().signal);
+ assert.equal(resolved.selection.operation,'specifications');assert.equal(resolved.selection.specificationPath,'spec.md');assert.equal(resolved.selection.taskPath,'two/task.yaml');assert.equal(resolved.selection.phasePath,'two/phase.yaml');assert.equal(resolved.selection.planPath,'two/plan.yaml');assert.equal(resolved.viewer?.ref,opaque.contentRef);
+ assert.equal(resolved.selection.workspaceId,'w');assert.equal(readSelection(selectionHash(resolved.selection)).operation,'specifications');
+ const oldContent=await resolvePresentation({workspaceId:'w',contentRef:opaque.contentRef},current,readers,new AbortController().signal);assert.equal(oldContent.selection.operation,'overview');assert.equal(oldContent.viewer?.ref,opaque.contentRef);
+});
+test('admission waits for content and refuses wrong view, missing exact target, and mismatched record workspace',async()=>{
+ const {current,readers}=presentationFixture();const content=deferred<import('../shared/contracts.ts').Content>();let finished=false;
+ const pending=resolvePresentation({workspaceId:'w',workspaceView:'rules',contentRef:'c'.repeat(32)},current,{...readers,content:()=>content.promise},new AbortController().signal).then(value=>{finished=true;return value;});
+ await tick();assert.equal(finished,false);content.resolve({kind:'rule',title:'Rule',text:'Admitted'});assert.equal((await pending).selection.operation,'rules');
+ await assert.rejects(resolvePresentation({workspaceId:'w',workspaceView:'knowledge',recordKey:'b'.repeat(64)},current,readers,new AbortController().signal),/VIEW_INCOMPATIBLE/);
+ await assert.rejects(resolvePresentation({workspaceId:'w',workspaceView:'specifications',recordKey:'d'.repeat(64)},current,readers,new AbortController().signal),/RECORD_UNAVAILABLE/);
+ await assert.rejects(resolvePresentation({workspaceId:'w',workspaceView:'overview',contentRef:'c'.repeat(32)},current,{...readers,content:async()=>{throw new Error('CONTENT_UNAVAILABLE');}},new AbortController().signal),/CONTENT_UNAVAILABLE/);
+ await assert.rejects(resolvePresentation({workspaceId:'w',recordKey:'a'.repeat(64)},current,{...readers,record:async(...args)=>{const value=await readers.record(...args);return {...value,data:{...value.data,record:{...value.data.record,workspaceId:'wrong'}}};}},new AbortController().signal),/TARGET_UNAVAILABLE/);
+});
+test('exact note records admit content and use one scene viewer while content-only and distinct legacy targets keep their viewer',async()=>{
+ const {current,workspace,readers}=presentationFixture();const first={...note('first'),title:'Same title',path:'notes/first.md',contentRef:'c'.repeat(32)},second={...note('second'),title:'Same title',path:'notes/second.md',contentRef:'d'.repeat(32)};workspace.notes=[first,second];
+ const record={recordKey:'e'.repeat(64),workspaceId:'w',collection:'notes' as const,id:second.id,title:second.title,path:second.path,contentRef:second.contentRef,sourceScope:'workspace'};
+ const admission=deferred<import('../shared/contracts.ts').Content>();const reads:{ref:string;workspaceId:string|undefined}[]=[];
+ const noteReaders:PresentationReaders={...readers,record:async()=>({state:'available',provenance:{},data:{record,detail:{},relationships:{items:[],nextCursor:null},unresolved:{items:[],nextCursor:null}}}),content:async(ref,_signal,workspaceId)=>{reads.push({ref,workspaceId});return admission.promise;}};
+ let resolved=false;const pending=resolvePresentation({workspaceId:'w',workspaceView:'knowledge',recordKey:record.recordKey},current,noteReaders,new AbortController().signal).then(value=>{resolved=true;return value;});
+ await tick();assert.equal(resolved,false);assert.deepEqual(reads,[{ref:second.contentRef,workspaceId:'w'}]);
+ admission.resolve({kind:'note',title:second.title,text:'Exact second note'});const result=await pending;assert.equal(result.selection.noteId,second.id);assert.equal(result.viewer,null);assert.equal(result.selection.operation,'knowledge');
+ const old=await resolvePresentation({workspaceId:'w',recordKey:record.recordKey,contentRef:second.contentRef},current,noteReaders,new AbortController().signal);assert.equal(old.selection.noteId,second.id);assert.equal(old.viewer,null);
+ const contentOnly=await resolvePresentation({workspaceId:'w',workspaceView:'knowledge',contentRef:second.contentRef},current,noteReaders,new AbortController().signal);assert.equal(contentOnly.selection.noteId,'');assert.equal(contentOnly.viewer?.ref,second.contentRef);
+ const distinctLegacy=await resolvePresentation({workspaceId:'w',recordKey:record.recordKey,contentRef:first.contentRef},current,noteReaders,new AbortController().signal);assert.equal(distinctLegacy.selection.noteId,second.id);assert.equal(distinctLegacy.viewer?.ref,first.contentRef);
+ await assert.rejects(resolvePresentation({workspaceId:'w',recordKey:record.recordKey},current,{...noteReaders,content:async()=>{throw new Error('CONTENT_UNAVAILABLE');}},new AbortController().signal),/CONTENT_UNAVAILABLE/);
+ workspace.notes.push({...second,path:'notes/sibling.md'});await assert.rejects(resolvePresentation({workspaceId:'w',recordKey:record.recordKey},current,noteReaders,new AbortController().signal),/TARGET_UNAVAILABLE/);
+});
+test('new live command and manual navigation supersede delayed commands before any commit',async()=>{
+ const navigation=new LatestNavigation();const old=deferred<string>();const committed:string[]=[];
+ const first=navigation.run(()=>old.promise,value=>{committed.push(value);});const rejected=assert.rejects(first,/NAVIGATION_SUPERSEDED/);
+ await navigation.run(async()=> 'new',value=>{committed.push(value);});await rejected;old.resolve('old');await tick();assert.deepEqual(committed,['new']);
+ const late=deferred<string>();const second=navigation.run(()=>late.promise,value=>{committed.push(value);});const canceled=assert.rejects(second,/NAVIGATION_SUPERSEDED/);navigation.cancel();await canceled;late.resolve('manual overridden');await tick();assert.deepEqual(committed,['new']);
+});
+test('expired or SDK-canceled admission never commits, including late transport completion',async()=>{
+ const navigation=new LatestNavigation();const late=deferred<string>();const committed:string[]=[];
+ const expired=navigation.run(()=>late.promise,value=>{committed.push(value);},{expiresAt:Date.now()+10});await assert.rejects(expired,/COMMAND_EXPIRED/);late.resolve('expired');await tick();assert.deepEqual([...committed],[]);
+ let loads=0;await assert.rejects(navigation.run(async()=>{loads++;return 'expired';},()=>assert.fail('expired effect'),{expiresAt:Date.now()-1}),/COMMAND_EXPIRED/);assert.equal(loads,0);
+ const external=new AbortController();const pending=deferred<string>();const cancelled=navigation.run(()=>pending.promise,value=>{committed.push(value);},{signal:external.signal});const rejection=assert.rejects(cancelled,/COMMAND_CANCELLED/);external.abort();await rejection;pending.resolve('cancelled');await tick();assert.deepEqual(committed,[]);
+});
+test('navigation result waits for the committed page acknowledgment',async()=>{
+ const navigation=new LatestNavigation();const acknowledgment=deferred<void>();let complete=false;let applied=false;
+ const result=navigation.run(async()=> 'destination',async()=>{applied=true;await acknowledgment.promise;}).then(()=>{complete=true;});
+ await tick();assert.equal(applied,true);assert.equal(complete,false);acknowledgment.resolve();await result;assert.equal(complete,true);
 });

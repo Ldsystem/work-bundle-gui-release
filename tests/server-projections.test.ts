@@ -15,6 +15,19 @@ test('invocations exclude non-numeric durations and malformed safe diagnostics w
 });
 
 import { outline,outlineStage,plan,phase,task } from './fixtures.ts';
+test('repository-relative declarations resolve only one safe bound file and preserve explicit member ownership',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-relative-files-'));
+ try{
+  const write=async(path:string,text:string)=>{await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text);};
+  await write('one/apps/source.ts','export const owner="one";');await write('two/apps/source.ts','export const owner="two";');await write('one/apps/unique.ts','export const unique=1;');await write('one/shared.ts','member');await write('shared.ts','workspace');
+  const p='.work-bundle/orchestration/plan/active/plan-files/phase-files/task-files.task.yaml';
+  await write(p,stringify({...task('task-files','plan-files','phase-files',1,['apps/unique.ts','apps/source.ts','one/apps/source.ts','two/apps/missing.ts','shared.ts','credentials/credentials.yaml']),target_files:['apps/unique.ts']}));
+  const store=new ContentStore();const toolkit=resolve('../work-bundle-main');const graph=await readOrchestration(root,toolkit,await loadCatalog(toolkit),store,[{id:'one',root:join(root,'one'),prefix:'one'},{id:'two',root:join(root,'two'),prefix:'two'}]);
+  const refs=graph.artifacts.find(a=>a.id==='task-files')!.references;const unique=refs.find(r=>r.label==='apps/unique.ts')!;assert.ok(unique.contentRef);assert.equal(unique.sourceScope,'one');assert.equal((await store.get(unique.contentRef!)).repositoryId,'one');
+  assert.ok(refs.find(r=>r.label==='one/apps/source.ts')!.contentRef);
+  for(const path of ['apps/source.ts','two/apps/missing.ts','shared.ts','credentials/credentials.yaml'])assert.equal(refs.find(r=>r.label===path)!.contentRef,undefined,path);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 import { aggregateTaskTiming,recordedTimestamp,buildTimelines } from '../server/orchestration.ts';
 import { SnapshotReader } from '../server/registry.ts';
 import { execFile } from 'node:child_process';

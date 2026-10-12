@@ -5,10 +5,13 @@ import { X, FileText, GitBranch } from 'lucide-react';
 import type { Content, ContentLink, GitHistory, GitRevision, GitDiff } from '../../shared/contracts.ts';
 import { api, ApiError } from '../api.ts';
 import { RefreshLoop } from '../state.ts';
+import {formatTimestamp} from '../format.ts';
+import {parseMarkdownDocument} from '../markdown.ts';
+import DocumentMetadata from './DocumentMetadata.tsx';
 const CodeViewer=lazy(()=>import('./CodeViewer.tsx'));
 export interface ViewerTarget { ref:string; label:string; type:string; scope:string;workspaceId?:string }
 
-export function AdmittedMarkdown({content}:{content:Content}){return <article className="markdown-content" data-testid="markdown-viewer"><Markdown skipHtml remarkPlugins={[remarkGfm]} urlTransform={url=>/^https?:\/\//i.test(url)?url:''} components={{img:({alt})=><span className="muted">[Image: {alt??'unavailable'}]</span>,a:({href,children})=>href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>}}>{content.text}</Markdown></article>;}
+export function AdmittedMarkdown({content}:{content:Content}){const document=parseMarkdownDocument(content.text);return <><DocumentMetadata {...document}/><article className="markdown-content" data-testid="markdown-viewer"><Markdown skipHtml remarkPlugins={[remarkGfm]} urlTransform={url=>/^https?:\/\//i.test(url)?url:''} components={{img:({alt})=><span className="muted">[Image: {alt??'unavailable'}]</span>,a:({href,children})=>href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>}}>{document.body}</Markdown></article></>;}
 export function AdmittedLinks({links,busy,onFollow}:{links:ContentLink[];busy:boolean;onFollow:(link:ContentLink)=>void}){return <section className="admitted-links" aria-label="Admitted content links"><h4>Declared content links</h4>{links.map((link,i)=><div className="record-row" key={link.workspaceId+(link.contentRef??link.recordKey??link.label)+i}><div className="grow"><span>{link.label}</span>{link.reason&&<p className="warning">{link.reason}</p>}</div>{!link.reason&&(link.contentRef||link.recordKey)&&<button disabled={busy} onClick={()=>onFollow(link)}>Open</button>}</div>)}</section>;}
 
 export default function ReadOnlyViewer({target,onClose,scene=false}:{target:ViewerTarget;onClose:()=>void;scene?:boolean}){
@@ -50,7 +53,7 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
   }
  }}>
   <header className="viewer-header"><FileText size={18} aria-hidden="true"/><div className="grow"><h3>{content?.title??activeTarget.label}</h3><p>{activeTarget.type} · {activeTarget.scope}</p></div><button ref={close} className="icon-button" aria-label="Close viewer" onClick={onClose}><X size={18}/></button></header>
-  <div className="viewer-body" aria-busy={!content&&!error||linkBusy}>
+  <div className={'viewer-body'+(content&&(mode!=='current'||!md)?' code-layout':'')} aria-busy={!content&&!error||linkBusy}>
    {back.length>0&&<button className="back-link" onClick={goBack}>Back to {back.at(-1)!.target.label}</button>}{linkBusy&&<p role="status">Resolving admitted link…</p>}{linkError&&<p role="alert" className="warning">{linkError}</p>}
    {error&&<p role="alert" className="warning">{error}</p>}
    {!content&&!error&&<div className="skeleton viewer-loading">Loading admitted content…</div>}
@@ -60,7 +63,7 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
      <h4><GitBranch size={15} aria-hidden="true"/> File history{content.repositoryId?' · '+content.repositoryId:''}</h4>
      {!content.historyAvailable?<p>History unavailable for this file.</p>:!history?<p>Reading file history…</p>:history.state==='unavailable'?<p>{history.reason??'History unavailable.'}</p>:<>
       <div className="viewer-tabs"><button aria-pressed={mode==='current'} onClick={()=>setMode('current')}>Current</button><button disabled={!to} aria-pressed={mode==='revision'} onClick={()=>setMode('revision')}>Revision</button><button disabled={!from||!to} aria-pressed={mode==='diff'} onClick={()=>setMode('diff')}>Diff</button></div>
-      <label>Revision<select aria-label="Git revision" value={to} onChange={e=>setTo(e.target.value)}>{history.commits.map(c=><option key={c.id} value={c.id}>{c.id.slice(0,10)} · {c.subject} · {c.date}</option>)}</select></label>
+      <label>Revision<select aria-label="Git revision" value={to} onChange={e=>setTo(e.target.value)}>{history.commits.map(c=><option key={c.id} value={c.id}>{c.id.slice(0,10)} · {c.subject} · {formatTimestamp(c.date)}</option>)}</select></label>
       {mode==='diff'&&<label>Compare from<select aria-label="Diff from revision" value={from} onChange={e=>setFrom(e.target.value)}>{history.commits.map(c=><option key={c.id} value={c.id}>{c.id.slice(0,10)} · {c.subject}</option>)}</select></label>}
       {to&&<p className="commit-id">Selected commit: {to}</p>}
       {!history.commits.length&&<p>No recorded history for this admitted file.</p>}
