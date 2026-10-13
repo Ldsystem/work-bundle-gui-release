@@ -9,10 +9,38 @@ import { SpecificationExplorer } from '../src/App.tsx';
 import TaskTimeline from '../src/components/TaskTimeline.tsx';
 import { AdmittedMarkdown, AdmittedLinks } from '../src/components/ReadOnlyViewer.tsx';
 import * as THREE from 'three';
-import { projectSceneLabel, sceneLabelsOverlap } from '../src/components/KnowledgeScene.tsx';
+import { createSceneControls, projectSceneLabel, sceneLabelsOverlap } from '../src/components/KnowledgeScene.tsx';
 import { LatestNavigation, resolvePresentation, type PresentationReaders } from '../src/presentation.ts';
 
 const snapshot=()=>({revision:'a',capturedAt:'now',workspaces:[{id:'one',slug:'First',notes:[{id:'n',title:'Note'}]},{id:'two',slug:'Second',notes:[]}],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]}) as unknown as Snapshot;
+test('middle drag pans focus with the camera; left orbit and wheel zoom keep their behavior',()=>{
+ const document=new EventTarget();
+ class Canvas extends EventTarget {style={touchAction:''};clientWidth=800;clientHeight=600;ownerDocument=document;getRootNode(){return document}setPointerCapture(_id:number){}releasePointerCapture(_id:number){}}
+ const element=new Canvas(),camera=new THREE.PerspectiveCamera(48,4/3,.1,2000);camera.position.set(3,6,12);
+ const controls=createSceneControls(camera,element as unknown as HTMLElement);
+ camera.updateMatrixWorld(); // The scene renders the initialized camera before pointer input.
+ const pointer=(target:EventTarget,type:string,button:number,x:number,y:number)=>{const event=new Event(type,{cancelable:true});Object.assign(event,{pointerId:1,pointerType:'mouse',button,clientX:x,clientY:y,pageX:x,pageY:y,ctrlKey:false,metaKey:false,shiftKey:false});target.dispatchEvent(event)};
+ const drag=(button:number)=>{pointer(element,'pointerdown',button,300,250);pointer(document,'pointermove',button,350,285);pointer(document,'pointerup',button,350,285)};
+ try{
+  const target=controls.target.clone(),position=camera.position.clone(),offset=position.clone().sub(target),rotation=camera.quaternion.clone();
+  const right=new THREE.Vector3(1,0,0).applyQuaternion(rotation),up=new THREE.Vector3(0,1,0).applyQuaternion(rotation),forward=new THREE.Vector3(0,0,-1).applyQuaternion(rotation);
+  const fov=camera.fov,zoom=camera.zoom,projection=camera.projectionMatrix.clone();
+  drag(1);
+  const movedTarget=controls.target.clone().sub(target),movedCamera=camera.position.clone().sub(position);
+  assert.ok(movedTarget.length()>.1,'middle drag must move the camera focus, not dolly');
+  assert.ok(movedCamera.distanceTo(movedTarget)<1e-8,'camera and focus move together');
+  assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset)<1e-8,'pan preserves orbit offset and distance');
+  assert.ok(camera.quaternion.angleTo(rotation)<1e-7,'pan preserves viewing direction');
+  assert.ok(Math.abs(movedTarget.dot(forward))<1e-8,'pan stays in the camera local right/up plane');
+  assert.ok(movedTarget.dot(right)<0&&movedTarget.dot(up)>0,'drag translates along local right/up axes');
+  assert.ok(Math.abs(movedTarget.dot(right)/movedTarget.dot(up)+50/35)<1e-8,'local axis translation follows pointer movement');
+  assert.equal(camera.fov,fov);assert.equal(camera.zoom,zoom);assert.deepEqual(camera.projectionMatrix.elements,projection.elements);
+  const panTarget=controls.target.clone(),panRotation=camera.quaternion.clone();drag(0);
+  assert.ok(controls.target.distanceTo(panTarget)<1e-8,'left orbit retains the panned focus');assert.ok(camera.quaternion.angleTo(panRotation)>.01);
+  const distance=camera.position.distanceTo(controls.target),wheel=new Event('wheel',{cancelable:true});Object.assign(wheel,{deltaY:100,deltaMode:0,clientX:300,clientY:250,ctrlKey:false});element.dispatchEvent(wheel);
+  assert.ok(camera.position.distanceTo(controls.target)>distance,'wheel still zooms');assert.ok(controls.target.distanceTo(panTarget)<1e-8);
+ }finally{controls.dispose()}
+});
 test('scene labels keep world size while camera depth and zoom change projected bounds',()=>{
  const camera=new THREE.PerspectiveCamera(48,1.5,.1,2000);camera.updateMatrixWorld();
  const viewport={width:900,height:600},size={width:96,height:30};

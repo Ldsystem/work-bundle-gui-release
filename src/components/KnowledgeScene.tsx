@@ -11,6 +11,9 @@ interface Pose { tag:string; position:THREE.Vector3; target:THREE.Vector3 }
 const point=(p:Point3)=>new THREE.Vector3(p.x,p.y,p.z);
 const hasTag=(note:Note,tag:string)=>(note.tags.length?note.tags:['Untagged']).includes(tag);
 const labelPixelsPerWorldUnit=24;
+export function createSceneControls(camera:THREE.PerspectiveCamera,element:HTMLElement):OrbitControls {
+ const controls=new OrbitControls(camera,element);controls.enableDamping=false;controls.minDistance=3;controls.maxDistance=650;controls.screenSpacePanning=true;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;return controls;
+}
 export interface BillboardProjection {x:number;y:number;scale:number;left:number;top:number;width:number;height:number;visible:boolean;transform:string}
 export function projectSceneLabel(position:THREE.Vector3,camera:THREE.PerspectiveCamera,viewport:{width:number;height:number},size:{width:number;height:number}):BillboardProjection|null {
  const view=position.clone().applyMatrix4(camera.matrixWorldInverse),depth=-view.z;
@@ -42,9 +45,10 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
   const element=host.current;if(!element||!notes.length)return;setReady(false);setError('');let renderer:THREE.WebGLRenderer;
   try{renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});}catch{setError('3D rendering unavailable. Enable WebGL to navigate the knowledge scene.');return;}
   renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));renderer.outputColorSpace=THREE.SRGBColorSpace;
-  renderer.domElement.setAttribute('aria-label',mode==='notes'?'Three.js related notes scene':'Three.js weighted tags scene');renderer.domElement.dataset.testid='three-scene';element.prepend(renderer.domElement);
+  const surface=document.createElement('div');surface.style.position='absolute';surface.style.inset='0';element.prepend(surface);
+  renderer.domElement.setAttribute('aria-label',mode==='notes'?'Three.js related notes scene':'Three.js weighted tags scene');renderer.domElement.dataset.testid='three-scene';surface.append(renderer.domElement);
   const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(48,1,.1,2000);
-  const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=false;controls.minDistance=3;controls.maxDistance=650;
+  const controls=createSceneControls(camera,surface);
   scene.add(new THREE.HemisphereLight(0xe7faff,0x192b47,1.6));const light=new THREE.DirectionalLight(0xffffff,2.4);light.position.set(35,70,45);scene.add(light);
   const positions=new Map(layout.notes.map(n=>[n.id,point(n.position)]));const groups=new Map(layout.tags.map(t=>[t.id,point(t.position)]));
   const nodes:THREE.Mesh[]=[];const disposables:{dispose:()=>void}[]=[];
@@ -60,8 +64,9 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
    const button=document.createElement('button');button.className='scene-label '+kind+'-label';button.textContent=title;button.title=title;
    button.setAttribute('aria-label',kind==='tag'?'Focus tag '+title:'Open note '+title);button.dataset.kind=kind;button.dataset.nodeId=id;
    button.dataset.x=String(p.x);button.dataset.y=String(p.y);button.dataset.z=String(p.z);
+   button.onpointerdown=e=>{if(e.button===0)e.stopPropagation();};
    button.onclick=()=>kind==='tag'?actions.current.focusTag(id):actions.current.openNote(id);
-   element.append(button);const bounds=button.getBoundingClientRect();button.style.transformOrigin='50% 100%';labels.push({element:button,position:p,id,kind,size:{width:bounds.width,height:bounds.height}});return button;
+   surface.append(button);const bounds=button.getBoundingClientRect();button.style.transformOrigin='50% 100%';labels.push({element:button,position:p,id,kind,size:{width:bounds.width,height:bounds.height}});return button;
   };
   for(const group of layout.tags.filter(group=>!tag||group.id===tag)){const p=groups.get(group.id)!;const mesh=new THREE.Mesh(sphere,tagMaterial);mesh.position.copy(p);mesh.scale.setScalar(group.radius/.65);mesh.userData={kind:'tag',id:group.id};scene.add(mesh);nodes.push(mesh);const button=label(group.id,group.id+' · '+group.count,p,'tag');button.dataset.count=String(group.count);button.dataset.radius=String(group.radius);button.dataset.spread=String(group.spread);}
   for(const node of layout.notes){const p=positions.get(node.id)!,note=notes.find(n=>n.id===node.id)!;const mesh=new THREE.Mesh(noteSphere,noteMaterial);mesh.position.copy(p);mesh.userData={kind:'note',id:node.id};scene.add(mesh);nodes.push(mesh);label(node.id,note.title,p,'note');}
@@ -89,10 +94,10 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
   const focus=(id:string)=>{const p=positions.get(id);if(!p)return;controls.target.copy(p);camera.position.copy(p).add(new THREE.Vector3(3,6,12));controls.update();render();};
   handle.current={focus,reset:()=>{fit();render();},render};
   const resize=()=>{renderer.setSize(element.clientWidth,element.clientHeight);camera.aspect=element.clientWidth/Math.max(1,element.clientHeight);camera.updateProjectionMatrix();render();};const observer=new ResizeObserver(resize);observer.observe(element);window.addEventListener('resize',resize);controls.addEventListener('change',render);
-  let down={x:0,y:0};const pointerDown=(e:PointerEvent)=>{down={x:e.clientX,y:e.clientY};};const pointerUp=(e:PointerEvent)=>{if(Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;const rect=renderer.domElement.getBoundingClientRect();const ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1),camera);const hit=ray.intersectObjects(nodes)[0]?.object;if(!hit)return;if(hit.userData.kind==='tag')actions.current.focusTag(hit.userData.id);else actions.current.openNote(hit.userData.id);};
-  renderer.domElement.addEventListener('pointerdown',pointerDown);renderer.domElement.addEventListener('pointerup',pointerUp);resize();setReady(true);
+  let down:{x:number;y:number;pointerId:number}|null=null;const pointerDown=(e:PointerEvent)=>{if(e.button===1)e.preventDefault();down=e.button===0?{x:e.clientX,y:e.clientY,pointerId:e.pointerId}:null;};const pointerCancel=()=>{down=null;};const pointerUp=(e:PointerEvent)=>{if(e.button!==0)return;const start=down;down=null;if(!start||start.pointerId!==e.pointerId||Math.hypot(e.clientX-start.x,e.clientY-start.y)>5)return;const rect=renderer.domElement.getBoundingClientRect();const ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1),camera);const hit=ray.intersectObjects(nodes)[0]?.object;if(!hit)return;if(hit.userData.kind==='tag')actions.current.focusTag(hit.userData.id);else actions.current.openNote(hit.userData.id);};
+  surface.addEventListener('pointerdown',pointerDown);surface.addEventListener('pointerup',pointerUp);surface.addEventListener('pointercancel',pointerCancel);resize();setReady(true);
   // No animation loop: geometry and camera render only after real input, selection or resize.
-  return ()=>{poses.current.set(mode+':'+tag,{tag,position:camera.position.clone(),target:controls.target.clone()});observer.disconnect();window.removeEventListener('resize',resize);controls.removeEventListener('change',render);controls.dispose();renderer.domElement.removeEventListener('pointerdown',pointerDown);renderer.domElement.removeEventListener('pointerup',pointerUp);labels.forEach(l=>l.element.remove());disposables.forEach(d=>d.dispose());renderer.dispose();renderer.domElement.remove();handle.current=null;};
+  return ()=>{poses.current.set(mode+':'+tag,{tag,position:camera.position.clone(),target:controls.target.clone()});observer.disconnect();window.removeEventListener('resize',resize);controls.removeEventListener('change',render);controls.dispose();surface.removeEventListener('pointerdown',pointerDown);surface.removeEventListener('pointerup',pointerUp);surface.removeEventListener('pointercancel',pointerCancel);labels.forEach(l=>l.element.remove());disposables.forEach(d=>d.dispose());renderer.dispose();surface.remove();handle.current=null;};
  },[layout,mode,tag]);
  useEffect(()=>{handle.current?.render();},[noteId]);
  const visibleNotes=mode==='tags'&&tag?notes.filter(n=>hasTag(n,tag)):notes;
@@ -100,7 +105,7 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
  return <section className="knowledge-view"><div className="section-heading"><div><h2>Knowledge base</h2><p>{notes.length} canonical notes</p></div><button onClick={()=>handle.current?.reset()}><RotateCcw size={15} aria-hidden="true"/> Reset camera</button></div>
   {!notes.length?<div className="empty panel">No curated notes are available in this workspace.</div>:<>
    <div className="knowledge-view-controls" role="group" aria-label="Knowledge scene views"><button aria-pressed={mode==='notes'} onClick={()=>changeMode('notes')}>Notes</button><button aria-pressed={mode==='tags'} onClick={()=>changeMode('tags')}>Tags</button><p>{mode==='notes'?'Arrows show declared Related Notes. Connected notes form structured spatial groups.':'Tag size follows note count. Select a tag to explore its notes in a stable 3D scatter.'}</p></div>
-   <div className="scene-toolbar">{mode==='tags'&&<label>Focus tag<select value={tag} onChange={e=>focusTag(e.target.value)}><option value="">All tags</option>{tag&&!layout.tags.some(t=>t.id===tag)&&<option value={tag}>Unavailable tag: {tag}</option>}{layout.tags.map(t=><option key={t.id} value={t.id}>{t.id} · {t.count} {t.count===1?'note':'notes'}</option>)}</select></label>}<span>Drag to orbit · wheel to zoom. Use the directory for every note.</span>{selected&&<button onClick={()=>{if(anchored)handle.current?.focus(selected.id);else openNote(selected.id);}}><Focus size={16}/> Focus selected note</button>}</div>
+   <div className="scene-toolbar">{mode==='tags'&&<label>Focus tag<select value={tag} onChange={e=>focusTag(e.target.value)}><option value="">All tags</option>{tag&&!layout.tags.some(t=>t.id===tag)&&<option value={tag}>Unavailable tag: {tag}</option>}{layout.tags.map(t=><option key={t.id} value={t.id}>{t.id} · {t.count} {t.count===1?'note':'notes'}</option>)}</select></label>}<span>Left drag to orbit · middle drag to pan · wheel to zoom. Use the directory for every note.</span>{selected&&<button onClick={()=>{if(anchored)handle.current?.focus(selected.id);else openNote(selected.id);}}><Focus size={16}/> Focus selected note</button>}</div>
    {mode==='tags'&&tag&&!layout.tags.some(t=>t.id===tag)&&<p className="warning">Selected tag unavailable in current notes.</p>}
    <div ref={host} className="knowledge-scene" data-testid="knowledge-scene" data-view={mode} data-focus-tag={tag} data-note-count={layout.notes.length} data-edge-count={layout.edges.length} aria-label={'Navigable Three.js '+(mode==='notes'?'related notes':'tag')+' scene'} aria-busy={!ready&&!error}>
     {error&&<p role="alert" className="scene-error">{error}</p>}
