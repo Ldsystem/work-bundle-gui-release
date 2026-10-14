@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdtemp,mkdir,writeFile,rm } from 'node:fs/promises';
+import { mkdtemp,mkdir,writeFile,rm,readFile,rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { stringify } from 'yaml';
@@ -12,13 +12,87 @@ import { ContentStore } from '../server/safe-read.ts';
 import { readCredentials } from '../server/credentials.ts';
 import { taskElapsedEstimate,buildRelationships } from '../server/orchestration.ts';
 import { readRules } from '../server/indexes.ts';
-import { artifact,familyCatalog,specification } from './fixtures.ts';
+import { artifact,familyCatalog,specification,task } from './fixtures.ts';
 import { encodeSelection,decodeSelection } from '../shared/navigation.ts';
 import { contentLinks } from '../server/references.ts';
 import { presentationInputSchema,presentationDataSchema } from '../shared/presentation.ts';
 import type { Snapshot,Workspace } from '../shared/contracts.ts';
 async function fixture(){const root=await mkdtemp(join(tmpdir(),'wb-facade-')),config=join(root,'config'),a=join(root,"A'quoted"),b=join(root,'B');const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};const yaml=async(path:string,data:unknown)=>write(path,stringify(data));for(const [id,path] of [['wb-a',a],['wb-b',b]]){await yaml(join(path,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});await write(join(path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringify(specification('spec-one'))+'---\n# Spec\n[Note](../../../knowledge/notes/note.md)\n[Protected](../../../../credentials/credentials.yaml)');await write(join(path,'.work-bundle/knowledge/notes/note.md'),'---\nid: note-one\ntitle: Note\nsensitivity: normal\ntags: []\n---\n# Note');}
  await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:resolve('../work-bundle-main'),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-a':{workspace_root:a},'wb-b':{workspace_root:b}}});return {root,config,a,b,write,yaml}}
+
+test('typed evidence opens the current canonical artifact before and after archive without changing note bytes',async()=>{
+ const f=await fixture();try{
+  const notePath=join(f.a,'.work-bundle/knowledge/notes/note.md');
+  await f.write(notePath,'---\n'+stringify({schema_version:2,id:'note-one',title:'Note',sensitivity:'normal',tags:['kept'],evidence:[{type:'specification',id:'spec-one',relation:'confirms'}]})+'---\n# Note');
+  const bytes=await readFile(notePath),facade=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-a'],ttlMs:0});
+  const open=async()=>{const note=(await facade.listRecords('wb-a','notes')).data.items[0];const content=await facade.getContent('wb-a',note.contentRef!);const link=content.data.links.find(l=>l.label.startsWith('specification:spec-one'));
+   assert.ok(link?.contentRef,'typed identity has an admitted opaque destination');assert.match(link.label,/confirms/);assert.equal(link.workspaceId,'wb-a');assert.ok(link.recordKey);return (await facade.getContent('wb-a',link.contentRef)).data;};
+  const before=await open();assert.equal(before.path,'.work-bundle/orchestration/spec/active/spec-one.spec.md');
+  await mkdir(join(f.a,'.work-bundle/orchestration/spec/archived'),{recursive:true});await rename(join(f.a,before.path!),join(f.a,'.work-bundle/orchestration/spec/archived/spec-one.spec.md'));
+  const after=await open();assert.equal(after.path,'.work-bundle/orchestration/spec/archived/spec-one.spec.md');assert.equal(after.text,before.text);assert.deepEqual(await readFile(notePath),bytes);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('typed facade evidence uses scoped IDs and independent member file handles while unavailable metadata never opens targets',async()=>{
+ const f=await fixture();try{
+  await f.yaml(join(f.a,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-a',slug:'wb-a',mode:'multi-repository'},source_repositories:[{id:'member',workspace_binding:{type:'member',name:'member'}}]});
+  await f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-a':{workspace_root:f.a,repositories:{member:{project_root:join(f.a,'member')}}}}});
+  await f.write(join(f.a,'member/admitted.ts'),'export const admitted=true;');await f.write(join(f.a,'member/unrelated.ts'),'export const unrelated=true;');
+  for(const [plan,phase] of [['plan-one','phase-one'],['plan-two','phase-two']])await f.yaml(join(f.a,`.work-bundle/orchestration/plan/active/${plan}/${phase}/task-shared.task.yaml`),{...task('task-shared',plan,phase,1,['member/admitted.ts']),target_files:['member/admitted.ts']});
+  const base='.work-bundle/knowledge/notes';
+  await f.write(join(f.a,base,'target.md'),'---\nid: note-target\ntitle: Target\nsensitivity: normal\ntags: [kept]\n---\n# Target');
+  for(const p of ['dupe-a.md','dupe-b.md'])await f.write(join(f.a,base,p),'---\nid: note-duplicate\ntitle: Duplicate\nsensitivity: normal\n---\nDuplicate');
+  await f.write(join(f.a,base,'excluded.md'),'---\nid: note-excluded\nsensitivity: confidential\n---\nCONFIDENTIAL_BODY_CANARY');
+  await f.write(join(f.a,base,'fallback.md'),'---\ntitle: Fallback\nsensitivity: normal\n---\nFallback body');
+  const evidence=[
+   {type:'task',id:'task-shared',bindings:{plan:'plan-two',phase:'phase-two'},relation:'validates'},
+   {type:'task',id:'task-shared',bindings:{plan:'plan-one'},relation:'validates'},
+   {type:'source_note',id:'note-target',relation:'derives_from'},
+   ...['note-duplicate','note-excluded','fallback'].map(id=>({type:'source_note',id,relation:'derives_from'})),
+   {type:'source_code',path:'member/admitted.ts',relation:'implements'},
+   ...['member/unrelated.ts','credentials/credentials.yaml','.work-bundle/orchestration/spec/active/spec-one.spec.md'].map(path=>({type:'source_code',path,relation:'implements'})),
+   {type:'specification',id:'spec-one',path:'.work-bundle/orchestration/spec/active/spec-one.spec.md',relation:'confirms'},
+   {type:'specification',id:'spec-missing',relation:'confirms'},
+   {type:'specification',id:'spec-one',relation:'confirms',extra:true}
+  ];
+  const notePath=join(f.a,base,'note.md'),header={schema_version:2,id:'note-one',title:'Note',sensitivity:'normal',tags:['kept'],related_notes:['note-target'],evidence};
+  await f.write(notePath,'---\n'+stringify(header)+'---\n# Source');
+  const facade=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-a'],ttlMs:0});
+  const originalOpen=fs.openSync;let protectedOpens=0;fs.openSync=((...args:any[])=>{if(String(args[0])===join(f.a,'credentials/credentials.yaml'))protectedOpens++;return (originalOpen as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();
+  try{
+   const source=(await facade.listRecords('wb-a','notes')).data.items.find(n=>n.id==='note-one')!;
+   const content=(await facade.getContent('wb-a',source.contentRef!)).data;assert.equal(content.links.length,evidence.length);
+   for(const i of [0,2,6])assert.ok(content.links[i].contentRef,i+' independently admitted target');
+   for(const i of [1,3,4,5,7,8,9,10,11,12]){assert.equal(content.links[i].contentRef,undefined);assert.equal(content.links[i].recordKey,undefined);assert.ok(content.links[i].reason);}
+   assert.equal((await facade.getContent('wb-a',content.links[0].contentRef!)).data.path,'.work-bundle/orchestration/plan/active/plan-two/phase-two/task-shared.task.yaml');
+   assert.equal((await facade.getContent('wb-a',content.links[2].contentRef!)).data.text.includes('# Target'),true);
+   const file=(await facade.getContent('wb-a',content.links[6].contentRef!)).data;assert.equal(file.kind,'project-file');assert.equal(file.repositoryId,'member');assert.equal(file.text,'export const admitted=true;');
+   const detail=(await facade.getRecord('wb-a',source.recordKey)).data.detail as import('../shared/contracts.ts').Note;assert.deepEqual(detail.tags,['kept']);assert.deepEqual(detail.relations,[{target:'note-target',type:'related_notes'}]);assert.deepEqual(detail.metadata.evidence,evidence);
+   // Remove unavailable references without touching the graph/tag metadata.
+   await f.write(notePath,'---\n'+stringify({...header,evidence:[]})+'---\n# Source');assert.deepEqual((await facade.getContent('wb-a',source.contentRef!)).data.links,[]);
+   // Historical content remains readable; unsupported versions acquire no action.
+   for(const version of [1,3]){await f.write(notePath,'---\n'+stringify({...header,schema_version:version,evidence:[evidence[2]]})+'---\n# Source');const link=(await facade.getContent('wb-a',source.contentRef!)).data.links[0];assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
+   assert.equal(protectedOpens,0);
+  }finally{fs.openSync=originalOpen;syncBuiltinESMExports()}
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('genuine knowledge support file evidence follows an independently admitted project-file handle',async()=>{
+ const f=await fixture();try{
+  const path='.work-bundle/knowledge/support.ts',text='export const support=true;';
+  await f.write(join(f.a,path),text);
+  await f.yaml(join(f.a,'.work-bundle/orchestration/plan/active/plan-one/phase-one/task-support.task.yaml'),{...task('task-support','plan-one','phase-one',1,[path]),target_files:[path]});
+  await f.write(join(f.a,'.work-bundle/knowledge/notes/note.md'),'---\n'+stringify({schema_version:2,id:'note-one',title:'Note',sensitivity:'normal',evidence:[{type:'source_code',path,relation:'implements'}]})+'---\n# Note');
+  const facade=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-a'],ttlMs:0});
+  const declared=(await facade.listRecords('wb-a','artifacts')).data.items.find(a=>a.id==='task-support')!;
+  const detail=(await facade.getRecord('wb-a',declared.recordKey)).data.detail as import('../shared/contracts.ts').Artifact;
+  const admitted=detail.references.find(r=>r.label===path)!;assert.equal(admitted.kind,'project-file');assert.ok(admitted.contentRef,'ordinary task declaration independently admits the safe file');
+  const ordinary=(await facade.getContent('wb-a',admitted.contentRef)).data;assert.equal(ordinary.kind,'project-file');assert.equal(ordinary.path,path);assert.equal(ordinary.text,text);
+  const note=(await facade.listRecords('wb-a','notes')).data.items.find(n=>n.id==='note-one')!;
+  const link=(await facade.getContent('wb-a',note.contentRef!)).data.links[0];assert.equal(link.contentRef,admitted.contentRef,'evidence reuses the existing safe file handle');assert.equal(link.reason,undefined);
+  assert.equal((await facade.getContent('wb-a',link.contentRef!)).data.text,text);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
 test('scoped facade admits exact records/content and never reads, stats, lists or registers ungranted workspace',async()=>{const f=await fixture();try{const store=new ContentStore(),registered:string[]=[],originalRegister=store.register.bind(store);store.register=(...args)=>{registered.push(args[0]);return originalRegister(...args)};const originalOpen=fs.openSync,originalStat=fs.lstatSync,originalReal=fs.realpathSync;let forbidden=0;const probe=(path:unknown)=>{if(String(path).startsWith(f.b))forbidden++};fs.openSync=((...args:any[])=>{probe(args[0]);return (originalOpen as any)(...args)}) as typeof fs.openSync;(fs as any).lstatSync=((...args:any[])=>{probe(args[0]);return (originalStat as any)(...args)}) as typeof fs.lstatSync;fs.realpathSync=((...args:any[])=>{probe(args[0]);return (originalReal as any)(...args)}) as typeof fs.realpathSync;syncBuiltinESMExports();const facade=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-a'],store,ttlMs:0});let workspaces;try{workspaces=await facade.listWorkspaces();await assert.rejects(()=>facade.listRecords('wb-b','artifacts'),/WORKSPACE_UNAVAILABLE/)}finally{fs.openSync=originalOpen;(fs as any).lstatSync=originalStat;fs.realpathSync=originalReal;syncBuiltinESMExports()}assert.deepEqual(workspaces.data.items.map(w=>w.workspaceId),['wb-a']);assert.equal(forbidden,0);assert.ok(!registered.includes(f.b));const records=await facade.listRecords('wb-a','artifacts',{family:'specification'});assert.equal(records.data.items.length,1);const spec=records.data.items[0];assert.match(spec.recordKey,/^[a-f0-9]{64}$/);const detail=await facade.getRecord('wb-a',spec.recordKey);assert.equal(detail.data.record.path,spec.path);const content=await facade.getContent('wb-a',spec.contentRef!,{maxChars:7});assert.equal(content.data.text.length,7);assert.equal(content.data.nextOffset,7);assert.ok(content.data.links.some(l=>l.contentRef));assert.ok(!JSON.stringify(content.data.links).includes('credentials'));await assert.rejects(()=>facade.getContent('wb-b',spec.contentRef!));await assert.rejects(()=>facade.getContent('wb-a','a'.repeat(32)));const link=await facade.deepLink('wb-a',{recordKey:spec.recordKey});assert.equal(decodeSelection(new URL(link.data.url).hash)?.recordKey,spec.recordKey);await assert.rejects(()=>facade.deepLink('wb-a',{recordKey:spec.recordKey},'https://example.invalid'));const all=new ObservationFacade({configRoot:f.config,ttlMs:0});const bRecord=(await all.listRecords('wb-b','artifacts')).data.items[0];assert.notEqual(bRecord.recordKey,spec.recordKey);await assert.rejects(()=>all.getRecord('wb-a',bRecord.recordKey));await assert.rejects(()=>all.getContent('wb-a',bRecord.contentRef!));}finally{await rm(f.root,{recursive:true,force:true})}});
 test('facade invocation scope resolves device roots internally before window, frequency, latency and diagnostics',async()=>{const f=await fixture();try{await mkdir(join(f.config,'usage'));const db=new DatabaseSync(join(f.config,'usage/invocations.sqlite3'));db.exec('PRAGMA user_version=2; CREATE TABLE invocation(workspace_root TEXT,started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?,?)');insert.run(f.a,'2026-10-01T00:00:00Z','cli','read',10,'completed',null);insert.run(f.a,'2026-10-02T00:00:00Z','cli','read',30,'failed',JSON.stringify({version:1,code:'A',message:'literal\nA'}));insert.run(f.b,'2026-10-09T00:00:00Z','cli','read',900,'failed',JSON.stringify({version:1,code:'B',message:'B only'}));db.close();const facade=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-a','wb-b']});const a=await facade.getInvocations('wb-a','latency');assert.deepEqual(a.data.items,[{command:'read',samples:2,meanMs:20}]);assert.equal(a.provenance.workspaceId,'wb-a');assert.deepEqual(a.provenance.window,{from:'2026-10-01T00:00:00Z',to:'2026-10-02T00:00:00Z'});assert.ok(!JSON.stringify(a).includes(f.a));assert.equal((await facade.getInvocations('wb-b','latency')).data.items[0]&&((await facade.getInvocations('wb-b','latency')).data.items[0] as any).meanMs,900);assert.deepEqual((await facade.getInvocations('wb-a','failures')).data.items,[{surface:'cli',command:'read',time:'2026-10-02T00:00:00Z',code:'A',message:'literal\nA'}]);const browser=await new ObservationFacade({configRoot:f.config}).snapshot();assert.equal(browser.invocations.latency[0].samples,3);assert.match(browser.invocations.aggregation,/global/i);}finally{await rm(f.root,{recursive:true,force:true})}});
 test('public credential index closure and provenance; protected store gets zero IO',async()=>{const f=await fixture();try{await f.write(join(f.a,'credentials/credentials.yaml'),'SYNTHETIC_PROTECTED_CANARY');const protectedPath=join(f.a,'credentials/credentials.yaml');const original=fs.lstatSync,originalOpen=fs.openSync;let protectedIO=0;(fs as any).lstatSync=((...args:any[])=>{if(String(args[0])===protectedPath)protectedIO++;return (original as any)(...args)}) as typeof fs.lstatSync;fs.openSync=((...args:any[])=>{if(String(args[0])===protectedPath)protectedIO++;return (originalOpen as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();try{assert.equal((await readCredentials(f.a,'wb-a')).state,'unavailable');const data={schema_version:1,workspace_id:'wb-a',generated_at:'2026-10-11T00:00:00Z',entries:[{id:'synthetic',severity:'low',operation:'read-only',credential_kind:'password_file'}]};await f.yaml(join(f.a,'.work-bundle/credential-index.yaml'),data);const read=await readCredentials(f.a,'wb-a');assert.equal(read.state,'available');assert.equal(read.generatedAt,data.generated_at);assert.equal(read.entries.length,1);const facade=new ObservationFacade({configRoot:f.config,ttlMs:0,allowedWorkspaceIds:['wb-a']});const listed=await facade.listRecords('wb-a','credentials');const recordKey=listed.data.items[0].recordKey;const detail=await facade.getRecord('wb-a',recordKey);assert.deepEqual(detail.data.detail,data.entries[0]);assert.equal(detail.provenance.workspaceId,'wb-a');assert.equal(detail.provenance.generatedAt,data.generated_at);assert.equal(detail.provenance.source,'explicit-public-credential-index');assert.equal(detail.provenance.schemaVersion,1);assert.equal(detail.provenance.countMeaning,'exported-entries');for(const invalid of [{...data,secret:'SYNTHETIC_BAD_FIELD'}, {...data,workspace_id:'wb-b'}, {...data,entries:[...data.entries,...data.entries]}, {...data,entries:[{...data.entries[0],value:'SYNTHETIC_BAD_ENTRY'}]}, {...data,generated_at:'2026-02-30T00:00:00Z'}]){await f.yaml(join(f.a,'.work-bundle/credential-index.yaml'),invalid);assert.equal((await readCredentials(f.a,'wb-a')).state,'unavailable');assert.equal((await facade.listRecords('wb-a','credentials')).state,'unavailable');await assert.rejects(()=>facade.getRecord('wb-a',recordKey),/RECORD_UNAVAILABLE/)}await f.yaml(join(f.a,'.work-bundle/credential-index.yaml'),{...data,entries:[]});assert.equal((await readCredentials(f.a,'wb-a')).entries.length,0);assert.equal(protectedIO,0);}finally{(fs as any).lstatSync=original;fs.openSync=originalOpen;syncBuiltinESMExports()}}finally{await rm(f.root,{recursive:true,force:true})}});

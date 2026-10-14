@@ -4,6 +4,41 @@ test('current schema accepts canonical ordinary spec and both outline branches; 
 test('note reachability, declared tags/relations, rule provenance and absent defect index',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-index-'));try{await mkdir(join(root,'.work-bundle/knowledge/notes'),{recursive:true});await writeFile(join(root,'.work-bundle/knowledge/notes/a.md'),'---\nid: note-a\ntitle: 中文标题\nsensitivity: normal\ntags: [tag]\nrelated_notes: [note-b]\n---\nText');await writeFile(join(root,'.work-bundle/knowledge/notes/b.md'),'---\nid: note-b\ntitle: B\nsensitivity: normal\ntags: []\n---\nText');await mkdir(join(root,'rules'));await writeFile(join(root,'rules/index.yaml'),'rules:\n  - id: sample\n    path: body.md\n    applies_when: [editing]\n');await writeFile(join(root,'rules/body.md'),'Body');const store=new ContentStore();const notes=await readNotes(root,store);assert.equal(notes.notes.length,2);assert.equal(notes.notes[0].title,'中文标题');assert.deepEqual(notes.notes[1].tags,[]);assert.deepEqual(notes.notes[0].relations,[{target:'note-b',type:'related_notes'}]);const {rules}=await readRules(root,'rules/index.yaml','toolkit',store);assert.equal(rules[0].status,null);assert.equal(markDuplicateRules([...rules,{...rules[0],scope:'global'}])[0].diagnostics.length,1);assert.equal((await readDefects(root)).diagnostics[0].code,'DEFECT_INDEX_UNAVAILABLE')}finally{await rm(root,{recursive:true,force:true})}});
 
 import { DatabaseSync } from 'node:sqlite';
+import {evidenceLinks} from '../server/references.ts';
+import type {Note} from '../shared/contracts.ts';
+test('typed evidence requires catalog locator namespace and exact optional bindings; duplicate identities never choose a target',async()=>{
+ const {catalog}=await loadCatalog(resolve('../work-bundle-main'));
+ const target={...artifact('task','task-shared',{plan_id:'plan-one',phase_id:'phase-one'}),path:'one',contentRef:'1'.repeat(32)};
+ const other={...target,data:{plan_id:'plan-two',phase_id:'phase-two'},path:'two',contentRef:'2'.repeat(32)};
+ const root={...artifact('root-plan','plan-one',{source_spec_id:'spec-one'}),contentRef:'3'.repeat(32)};
+ const admitted=[target,other,root].map(a=>({path:a.path,contentRef:a.contentRef}));
+ const entries=[{type:'task',id:'task-shared',bindings:{plan:'plan-two',phase:'phase-two'},relation:'validates'},{type:'task',id:'task-shared',bindings:{plan:'plan-one'},relation:'validates'},{type:'root-plan',id:'plan-one',relation:'confirms'},{type:'root-plan',id:'plan-one',bindings:{source_spec:'spec-other'},relation:'confirms'},{type:'task',id:'task-shared',bindings:{plan:'plan-one',phase:'phase-one',state:'active'},relation:'validates'}];
+ const linkFor=(rows=entries,artifacts=[target,other,root])=>evidenceLinks({schema_version:2,evidence:rows},'wb-one',catalog,artifacts,[],admitted,[]);
+ const links=linkFor();assert.equal(links[0].contentRef,other.contentRef);assert.equal(links[1].contentRef,undefined);assert.equal(links[2].contentRef,root.contentRef,'semantic parent is optional when not in locator');assert.equal(links[3].contentRef,undefined);assert.equal(links[4].contentRef,undefined);
+ assert.equal(linkFor([entries[0]],[target,other,{...other,path:'duplicate'}])[0].contentRef,undefined);
+ const malformed=[{...entries[0],path:'one'},{...entries[0],extra:true},{...entries[0],bindings:{plan:'plan-two',phase:'phase-two',unknown:'value'}},{...entries[0],relation:'accepts'},{...entries[0],id:'../task-shared'},{...entries[0],type:'plan'}];
+ for(const entry of malformed)assert.equal(linkFor([entry] as typeof entries)[0].contentRef,undefined);
+ assert.equal(evidenceLinks({schema_version:2,evidence:[entries[0]]},'wb-one',undefined,[target,other],[],admitted,[])[0].contentRef,undefined);
+});
+test('canonical note IDs, historical paths, unsupported versions and file metadata stay bounded to independent admission',async()=>{
+ const {catalog}=await loadCatalog(resolve('../work-bundle-main'));
+ const note:Note={id:'note-one',title:'One',path:'notes/one.md',metadata:{id:'note-one'},status:null,tags:['kept'],relations:[],contentRef:'n'};
+ const file={path:'member/source.ts',contentRef:'file'},admitted=[{path:note.path,contentRef:note.contentRef},file];
+ const linkFor=(entry:unknown,notes=[note],version:unknown=2)=>evidenceLinks({schema_version:version,evidence:[entry]},'wb-one',catalog,[],notes,admitted,[file]);
+ const ref={type:'source_note',id:'note-one',relation:'derives_from'};
+ assert.equal(linkFor(ref)[0].contentRef,'n');assert.equal(linkFor(ref,[note,{...note,path:'notes/dupe.md'}])[0].contentRef,undefined);
+ assert.equal(linkFor(ref,[{...note,metadata:{}}])[0].contentRef,undefined,'historical display ID is not canonical metadata');assert.equal(linkFor(ref,[])[0].contentRef,undefined,'excluded notes cannot act');
+ assert.equal(linkFor({type:'source_code',path:file.path,relation:'implements'})[0].contentRef,'file');
+ for(const type of ['deployment_record','delivery_record','runtime_observation'])assert.equal(linkFor({type,path:file.path,relation:'observes'})[0].contentRef,'file');
+ for(const path of ['member/undeclared.ts','credentials/credentials.yaml',note.path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'])assert.equal(linkFor({type:'source_code',path,relation:'implements'})[0].contentRef,undefined,path);
+ const legacy={type:'specification',path:'.work-bundle/orchestration/spec/active/spec-one.spec.md',relation:'confirms'};
+ for(const version of [undefined,1,2]){const link=linkFor(legacy,[note],version)[0];assert.match(link.label,/spec-one/);assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
+ assert.equal(linkFor(ref,[note],1)[0].contentRef,undefined);
+ for(const version of [3,null,'2',0]){const link=linkFor({type:'source_code',path:file.path,relation:'implements'},[note],version)[0];assert.equal(link.contentRef,undefined);assert.match(link.reason!,/Unsupported/);}
+ assert.equal(evidenceLinks({evidence:[ref]},'wb-one',catalog,[],[note],admitted,[file])[0].contentRef,undefined,'only absent version defaults to historical v1');
+ assert.deepEqual(evidenceLinks({evidence:[]},'wb-one',catalog,[],[note],admitted,[file]),[],'removed references do not persist');
+ assert.ok(evidenceLinks({schema_version:2,evidence:{}},'wb-one',catalog,[],[],[],[])[0].reason);
+});
 import { readInvocations } from '../server/invocations.ts';
 test('invocations exclude non-numeric durations and malformed safe diagnostics without changing database bytes',async()=>{
  const root=await mkdtemp(join(tmpdir(),'wb-usage-'));try{await mkdir(join(root,'usage'));const path=join(root,'usage/invocations.sqlite3');const db=new DatabaseSync(path);db.exec('PRAGMA user_version=2; CREATE TABLE invocation(started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');
@@ -30,6 +65,20 @@ test('repository-relative declarations resolve only one safe bound file and pres
 });
 import { aggregateTaskTiming,recordedTimestamp,buildTimelines } from '../server/orchestration.ts';
 import { SnapshotReader } from '../server/registry.ts';
+test('catalog resolution stays bound to each internal snapshot and bootstrap failure has no catalog fallback',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-catalog-context-')),config=join(root,'config');
+ const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
+ try{
+  await write(join(root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-one',slug:'One',mode:'single-repository'},source_repositories:[]});
+  await write(join(config,'bootstrap.yaml'),{work_bundle_root:resolve('../work-bundle-main'),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+  await write(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-one':{workspace_root:root}}});
+  const reader=new SnapshotReader({configRoot:config,allowedWorkspaceIds:['wb-one'],deviceBoundOnly:true}),first=await reader.snapshot();
+  const catalog=reader.catalogFor(first);assert.ok(catalog?.families.some(f=>f.name==='task'&&f.locator.variables.includes('phase')));
+  assert.deepEqual(Object.keys(first.contracts.families.find(f=>f.family==='task')!).sort(),['family','schema'],'internal catalog does not expand public snapshot transport');
+  await write(join(config,'bootstrap.yaml'),{work_bundle_root:join(root,'absent')});const failed=await reader.snapshot();
+  assert.equal(reader.catalogFor(failed),undefined);assert.equal(failed.contracts.catalog,'unavailable');assert.equal(reader.catalogFor(first),catalog,'earlier snapshot retains its own catalog context');assert.notEqual(reader.storeFor(first),reader.storeFor(failed));
+ }finally{await rm(root,{recursive:true,force:true})}
+});
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ExecutionInterval, RecordedTimestamp } from '../shared/contracts.ts';

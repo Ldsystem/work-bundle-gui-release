@@ -2,7 +2,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {AdmittedMarkdown} from '../src/components/ReadOnlyViewer.tsx';
+import {AdmittedMarkdown,AdmittedLinks} from '../src/components/ReadOnlyViewer.tsx';
+import {evidenceLinks} from '../server/references.ts';
+import {loadCatalog} from '../server/orchestration.ts';
+import {artifact} from './fixtures.ts';
+import {resolve} from 'node:path';
+import {stringify} from 'yaml';
+import type {ContentLink} from '../shared/contracts.ts';
 import {parseMarkdownDocument} from '../src/markdown.ts';
 import {formatTimestamp} from '../src/format.ts';
 
@@ -19,4 +25,18 @@ test('malformed YAML remains readable, ordinary Markdown stays intact and metada
 test('qualified instants follow locale and timezone, date-only values retain their calendar day',()=>{
  const value='2026-10-11T14:35:10.993383+00:00';assert.match(formatTimestamp(value,'en-GB','Asia/Shanghai'),/22:35:10/);assert.match(formatTimestamp(value,'en-GB','America/New_York'),/10:35:10/);assert.match(formatTimestamp(value,'zh-CN','Asia/Shanghai'),/2026年10月11日/);
  assert.equal(formatTimestamp('2026-10-11','en-GB','America/Los_Angeles'),'11 Oct 2026');assert.equal(formatTimestamp('2026-02-30','en-GB','UTC'),'2026-02-30');assert.equal(formatTimestamp('2026-10-11T14:35:10'),'2026-10-11T14:35:10');assert.equal(formatTimestamp('not a date'),'not a date');assert.equal(formatTimestamp(null),'Unavailable');
+});
+
+test('typed producer links render canonical evidence and follow only their supplied opaque destination',async()=>{
+ const {catalog}=await loadCatalog(resolve('../work-bundle-main'));
+ const targets=['one','two'].map((suffix,i)=>({...artifact('task','task-shared',{plan_id:'plan-'+suffix,phase_id:'phase-'+suffix}),path:'target/'+suffix,contentRef:String(i+1).repeat(32)}));
+ const evidence=[...targets.map(t=>({type:'task',id:t.id,bindings:{plan:t.data.plan_id,phase:t.data.phase_id},relation:'validates'})),{type:'task',id:'task-shared',relation:'validates'}];
+ const metadata={schema_version:2,id:'note-source',evidence},links=evidenceLinks(metadata,'wb-one',catalog,targets,[],targets.map(t=>({path:t.path,contentRef:t.contentRef})),[]);
+ const content={kind:'note' as const,title:'Source',text:'---\n'+stringify(metadata)+'---\n# Source',links};
+ const sourceHtml=renderToStaticMarkup(createElement(AdmittedMarkdown,{content}));assert.match(sourceHtml,/<dt>evidence<\/dt>/);assert.match(sourceHtml,/task-shared/);assert.doesNotMatch(sourceHtml,/<button/);assert.doesNotMatch(sourceHtml,/target\/one/);
+ const followed:ContentLink[]=[],panel=AdmittedLinks({links,busy:false,onFollow:link=>followed.push(link)}),html=renderToStaticMarkup(panel);
+ assert.match(html,/task:task-shared/);assert.match(html,/validates/);assert.match(html,/plan=plan-one/);assert.match(html,/Invalid or incomplete evidence namespace/);
+ const buttons:any[]=[];const walk=(node:any)=>{if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(walk);return}if(node.type==='button')buttons.push(node);walk(node.props?.children)};walk(panel);
+ assert.equal(buttons.length,2,'missing namespace has no opening action');buttons[1].props.onClick();buttons[0].props.onClick();assert.deepEqual(followed.map(l=>l.contentRef),[targets[1].contentRef,targets[0].contentRef]);assert.ok(followed.every(l=>l.workspaceId==='wb-one'));
+ const busyButtons:any[]=[];const busy=AdmittedLinks({links,busy:true,onFollow:()=>{throw new Error('unexpected')}});const find=(node:any)=>{if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(find);return}if(node.type==='button')busyButtons.push(node);find(node.props?.children)};find(busy);assert.ok(busyButtons.every(button=>button.props.disabled));
 });
