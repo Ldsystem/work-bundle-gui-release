@@ -10,7 +10,7 @@ import TaskTimeline from '../src/components/TaskTimeline.tsx';
 import { AdmittedMarkdown, AdmittedLinks } from '../src/components/ReadOnlyViewer.tsx';
 import * as THREE from 'three';
 import { createSceneControls, projectSceneLabel, sceneLabelsOverlap } from '../src/components/KnowledgeScene.tsx';
-import { LatestNavigation, resolvePresentation, type PresentationReaders } from '../src/presentation.ts';
+import { LatestNavigation, resolvePresentation, planningRecordFragment, type PresentationReaders } from '../src/presentation.ts';
 
 const snapshot=()=>({revision:'a',capturedAt:'now',workspaces:[{id:'one',slug:'First',notes:[{id:'n',title:'Note'}]},{id:'two',slug:'Second',notes:[]}],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]}) as unknown as Snapshot;
 test('middle drag pans focus with the camera; left orbit and wheel zoom keep their behavior',()=>{
@@ -200,7 +200,7 @@ const presentationFixture=()=>{
 test('every explicit workspace view starts fresh and reads no record or content for an empty destination',async()=>{
  const {current}=presentationFixture();const signal=new AbortController().signal;
  const readers:PresentationReaders={record:async()=>assert.fail('unexpected record lookup'),content:async()=>assert.fail('unexpected content lookup')};
- for(const operation of ['overview','specifications','knowledge','rules','credentials'] as const){
+ for(const operation of ['overview','agenda','specifications','knowledge','rules','credentials'] as const){
   const encoded=encodeSelection({workspaceId:'w',workspaceView:operation});const pending=readSelection(encoded);assert.equal(pending.operation,operation);
   const resolved=await resolvePresentation(decodeSelection(encoded)!,current,readers,signal);
   assert.deepEqual(resolved,{selection:{...initialSelection,view:'workspace',workspaceId:'w',operation},viewer:null});
@@ -252,4 +252,59 @@ test('navigation result waits for the committed page acknowledgment',async()=>{
  const navigation=new LatestNavigation();const acknowledgment=deferred<void>();let complete=false;let applied=false;
  const result=navigation.run(async()=> 'destination',async()=>{applied=true;await acknowledgment.promise;}).then(()=>{complete=true;});
  await tick();assert.equal(applied,true);assert.equal(complete,false);acknowledgment.resolve();await result;assert.equal(complete,true);
+});
+
+import {SprintHistoryReader,mergeSprintHistory} from '../src/state.ts';
+import type {Observation,SprintPolicy,SprintHistoryPage,SprintEntry} from '../shared/contracts.ts';
+const policyObservation=(enabled:boolean):Observation<SprintPolicy>=>({state:'available',provenance:{},data:{enabled,valid:true,global:{present:true,enabled,valid:true,diagnostics:[]},workspace:{present:false,enabled:true,valid:true,diagnostics:[]},diagnostics:[]}});
+const historyPage=(entries:SprintEntry[]=[],extra:Partial<SprintHistoryPage>={}):SprintHistoryPage=>({entries,count:entries.length,total:entries.length,next_cursor:null,range:{first_recorded_at:entries[0]?.recorded_at??null,last_recorded_at:entries.at(-1)?.recorded_at??null},retention:{},partial_history:false,limitations:[],effective_policy:policyObservation(true).data,diagnostics:[],...extra});
+test('effective policy gates automatic history, retained reads remain intentional, disabling aborts late auto replies',async()=>{
+ const policies=[deferred<Observation<SprintPolicy>>(),deferred<Observation<SprintPolicy>>(),deferred<Observation<SprintPolicy>>()];let policyCalls=0;const reads:{signal:AbortSignal;result:ReturnType<typeof deferred<Observation<SprintHistoryPage>>>;cursor:string|undefined}[]=[];const pages:SprintHistoryPage[]=[];
+ const reader=new SprintHistoryReader({policy:()=>policies[policyCalls++].promise,history:(cursor,signal)=>{const result=deferred<Observation<SprintHistoryPage>>();reads.push({signal,result,cursor});return result.promise},onPolicy:()=>{},onPage:p=>pages.push(p),onError:()=>{},onPolicyError:()=>{},onBusy:()=>{},schedule:()=>1,cancel:()=>{}});
+ reader.setActive(true);policies[0].resolve(policyObservation(false));await tick();assert.equal(reads.length,0,'disabled policy must not open history');
+ const manual=reader.read('retained-page');assert.equal(reads.length,1);assert.equal(reads[0].cursor,'retained-page');reads[0].result.resolve({state:'empty',provenance:{},data:historyPage()});await manual;assert.equal(pages.length,1);
+ reader.refreshPolicy();policies[1].resolve(policyObservation(true));await tick();assert.equal(reads.length,2);
+ reader.refreshPolicy();policies[2].resolve(policyObservation(false));await tick();assert.equal(reads[1].signal.aborted,true);reads[1].result.resolve({state:'empty',provenance:{},data:historyPage()});await tick();assert.equal(pages.length,1,'late disabled automatic response cannot commit');
+ reader.dispose();
+});
+test('history cancellation and disposal prevent obsolete manual page effects',async()=>{
+ const pending=deferred<Observation<SprintHistoryPage>>();let committed=0;let signal:AbortSignal|undefined;
+ const reader=new SprintHistoryReader({policy:async()=>policyObservation(false),history:(_cursor,s)=>{signal=s;return pending.promise},onPolicy:()=>{},onPage:()=>committed++,onError:()=>{},onPolicyError:()=>{},onBusy:()=>{},schedule:()=>1,cancel:()=>{}});
+ const request=reader.read();reader.cancel();assert.equal(signal?.aborted,true);reader.dispose();pending.resolve({state:'empty',provenance:{},data:historyPage()});await request;assert.equal(committed,0);
+});
+test('chronological page reconciliation preserves producer order and resets entries after retained cleanup',()=>{
+ const entry=(id:string):SprintEntry=>({schema_version:1,id,workspace_id:'w',recorded_at:'2026-10-23T00:00:00Z',kind:'comment',text:id,target:{type:'workspace'}});
+ const first=historyPage([entry('z')],{total:2,next_cursor:'later'});const second=historyPage([entry('a')],{total:2});const merged=mergeSprintHistory(first,second,true);assert.deepEqual(merged.entries.map(e=>e.id),['z','a'],'equal instants retain core sequence, not lexical ID order');assert.equal(merged.next_cursor,null);
+ const cleared=historyPage([],{partial_history:true,limitations:['Selected history cleared.']});assert.deepEqual(mergeSprintHistory(merged,cleared).entries,[]);assert.equal(mergeSprintHistory(merged,cleared).partial_history,true);
+});
+
+test('retained cleanup invalidates cached middle entries even when count and boundary times stay equal',()=>{
+ const entry=(id:string,time:string):SprintEntry=>({schema_version:1,id,workspace_id:'w',recorded_at:time,kind:'comment',text:id,target:{type:'workspace'}});
+ const first=entry('first','2026-10-23T00:00:00Z'),removed=entry('removed','2026-10-23T00:01:00Z'),last=entry('last','2026-10-23T00:02:00Z');
+ const old=historyPage([first,removed,last],{total:3,next_cursor:'obsolete',range:{first_recorded_at:first.recorded_at,last_recorded_at:last.recorded_at},retention:{cleared_entries:0,pruned_entries:0,retained_entries:3,compressed_bytes:300}});
+ const fresh=historyPage([first],{total:3,next_cursor:'fresh',range:old.range,retention:{cleared_entries:1,pruned_entries:0,retained_entries:3,compressed_bytes:300},partial_history:true});
+ const merged=mergeSprintHistory(old,fresh);assert.deepEqual(merged.entries.map(e=>e.id),['first']);assert.equal(merged.next_cursor,'fresh');assert.equal(merged.partial_history,true);
+});
+test('an append replaces stale opaque continuation while retaining previously loaded unremoved text',()=>{
+ const entry=(id:string):SprintEntry=>({schema_version:1,id,workspace_id:'w',recorded_at:'2026-10-23T00:00:00Z',kind:'comment',text:id,target:{type:'workspace'}});
+ const old=historyPage([entry('first'),entry('loaded-later')],{total:3,next_cursor:'old-generation',retention:{cleared_entries:0,pruned_entries:0,retained_entries:3,compressed_bytes:300}});
+ const next=historyPage([entry('first')],{total:4,next_cursor:'fresh-generation',retention:{cleared_entries:0,pruned_entries:0,retained_entries:4,compressed_bytes:400}});
+ const merged=mergeSprintHistory(old,next);assert.deepEqual(merged.entries.map(e=>e.id),['first','loaded-later']);assert.equal(merged.next_cursor,'fresh-generation');
+});
+
+test('outline stages present canonical execution path, disposition and intended outcome without inventing v1 path',()=>{
+ const outline=(version:number):Artifact=>({id:'outline-native',family:'outline-specification',artifactType:'outline-specification',title:'Native outline',path:'outline.md',schemaVersion:version,status:'verified',lifecycle:'active',data:{stages:[{id:'stage-native',title:'Native stage',disposition:'selected',intended_outcome:'Produce the measured outcome',...(version===2?{execution_path:'full'}:{})}]},references:[]});
+ const render=(version:number)=>{const artifact=outline(version);const workspace={id:'w',specifications:[artifact],artifacts:[artifact],relationships:[],unresolved:[],timelines:[],diagnostics:[]} as unknown as import('../shared/contracts.ts').Workspace;return renderToStaticMarkup(createElement(SpecificationExplorer,{workspace,selection:{...initialSelection,workspaceId:'w',specificationPath:artifact.path,specificationFamily:artifact.family},navigate:()=>{},onRead:()=>{}}))};
+ const v2=render(2);assert.match(v2,/Execution path: full/);assert.match(v2,/Disposition: selected/);assert.match(v2,/Produce the measured outcome/);assert.doesNotMatch(v2,/Execution mode:|State: Unavailable/);
+ const v1=render(1);assert.match(v1,/Execution path: Not declared/);assert.match(v1,/Disposition: selected/);assert.match(v1,/Produce the measured outcome/);assert.doesNotMatch(v1,/Execution path: full|Execution path: lightweight/);
+});
+
+test('agenda source-note Explore follows its admitted collection and back retains exact planning context',async()=>{
+ const {current,workspace,readers}=presentationFixture();const sourceNote={...note('oq-migrated'),path:'notes/oq-migrated.md',contentRef:'c'.repeat(32)};workspace.notes=[sourceNote];
+ const key='e'.repeat(64);const record={recordKey:key,workspaceId:'w',collection:'notes' as const,id:sourceNote.id,title:sourceNote.title,path:sourceNote.path,contentRef:sourceNote.contentRef,sourceScope:'workspace'};
+ const noteReaders:PresentationReaders={...readers,record:async()=>({state:'available',provenance:{},data:{record,detail:{},relationships:{items:[],nextCursor:null},unresolved:{items:[],nextCursor:null}}})};
+ const link:import('../shared/contracts.ts').PlanningLink={reference:{type:'source_note',id:sourceNote.id},workspaceId:'w',state:'available',recordKey:key,contentRef:sourceNote.contentRef,progress:{acceptedResults:[],closures:[],currentAmendment:null}};
+ const previous={...initialSelection,view:'workspace' as const,workspaceId:'w',operation:'agenda' as const,artifactPath:'agendas/agenda-one.agenda.yaml',artifactFamily:'agenda',agendaLayout:'board' as const,agendaStatus:'open',sprintId:'sprint-one'};
+ const back=selectionHash(previous);const fragment=planningRecordFragment(link);const resolved=await resolvePresentation(decodeSelection(fragment)!,current,noteReaders,new AbortController().signal);
+ assert.equal(resolved.selection.operation,'knowledge');assert.equal(resolved.selection.noteId,sourceNote.id);assert.equal(resolved.selection.recordKey,key);assert.equal(decodeSelection(fragment)?.workspaceView,undefined);assert.deepEqual(readSelection(back),previous);
 });

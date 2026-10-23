@@ -2,19 +2,19 @@ import { decodeSelection, encodeSelection, type Selection as OpaqueSelection } f
 import type { Artifact, TimelinePlan, TimelineTask, ElapsedEstimate, Note, Snapshot } from '../shared/contracts.ts';
 
 export type Operation = import('../shared/navigation.ts').WorkspaceView;
-export interface Selection { view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string; specificationPath:string; specificationFamily:string; artifactPath:string; artifactFamily:string; planPath:string; phasePath:string; taskPath:string; breadcrumbs:string[]; recordKey:string; specificationKey:string; taskKey:string }
-export const initialSelection:Selection={view:'dashboard',workspaceId:'',operation:'overview',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:''};
-const operations:Operation[]=['overview','specifications','knowledge','rules','credentials'];
+export interface Selection { view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string; specificationPath:string; specificationFamily:string; artifactPath:string; artifactFamily:string; planPath:string; phasePath:string; taskPath:string; breadcrumbs:string[]; recordKey:string; specificationKey:string; taskKey:string; agendaTab:'entries'|'sprints'; agendaLayout:'list'|'board'; agendaStatus:string; sprintId:string; stageId:string; activityKey:string }
+export const initialSelection:Selection={view:'dashboard',workspaceId:'',operation:'overview',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',agendaTab:'entries',agendaLayout:'list',agendaStatus:'',sprintId:'',stageId:'',activityKey:''};
+const operations:Operation[]=['overview','agenda','specifications','knowledge','rules','credentials'];
 export function readSelection(hash:string):Selection {
  const opaque=decodeSelection(hash);if(opaque)return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'specifications',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??''};
  const [route,query='']=hash.replace(/^#/,'').split('?');const p=new URLSearchParams(query);
- return {...initialSelection,view:route==='/workspace'?'workspace':'dashboard',workspaceId:p.get('workspace')??'',operation:operations.includes(p.get('op') as Operation)?p.get('op') as Operation:'overview',specificationId:p.get('spec')??'',taskId:p.get('task')??'',category:p.get('category')??'',itemRef:p.get('item')??'',noteId:p.get('note')??'',knowledgeView:p.get('kview')==='tags'?'tags':'notes',knowledgeTag:p.get('tag')??'',...Object.fromEntries(exactFields.map(key=>[key,p.get(key)??''])),breadcrumbs:readBreadcrumbs(p.get('trail'))};
+ return {...initialSelection,view:route==='/workspace'?'workspace':'dashboard',workspaceId:p.get('workspace')??'',operation:operations.includes(p.get('op') as Operation)?p.get('op') as Operation:'overview',specificationId:p.get('spec')??'',taskId:p.get('task')??'',category:p.get('category')??'',itemRef:p.get('item')??'',noteId:p.get('note')??'',knowledgeView:p.get('kview')==='tags'?'tags':'notes',knowledgeTag:p.get('tag')??'',agendaTab:p.get('atab')==='sprints'?'sprints':'entries',agendaLayout:p.get('layout')==='board'?'board':'list',agendaStatus:p.get('status')??'',sprintId:p.get('sprint')??'',stageId:p.get('stage')??'',activityKey:p.get('activity')??'',...Object.fromEntries(exactFields.map(key=>[key,p.get(key)??''])),breadcrumbs:readBreadcrumbs(p.get('trail'))};
 }
 const exactFields=['specificationPath','specificationFamily','artifactPath','artifactFamily','planPath','phasePath','taskPath'] as const;
 function readBreadcrumbs(raw:string|null):string[]{try{const v=JSON.parse(raw??'[]');return Array.isArray(v)&&v.every(x=>typeof x==='string')?v:[]}catch{return []}}
 export function selectionHash(s:Selection):string {
  if(s.view==='workspace'&&(s.recordKey||s.specificationKey||s.taskKey))return encodeSelection({workspaceId:s.workspaceId,workspaceView:s.operation,...(s.recordKey?{recordKey:s.recordKey}:{}),...(s.specificationKey?{specificationKey:s.specificationKey}:{}),...(s.taskKey?{taskKey:s.taskKey}:{}),...(s.itemRef?{contentRef:s.itemRef}:{})});
- const p=new URLSearchParams();for(const [key,value] of Object.entries({workspace:s.workspaceId,op:s.operation==='overview'?'':s.operation,spec:s.specificationId,task:s.taskId,category:s.category,item:s.itemRef,note:s.noteId,kview:s.knowledgeView==='notes'?'':s.knowledgeView,tag:s.knowledgeTag}))if(value)p.set(key,value);
+ const p=new URLSearchParams();for(const [key,value] of Object.entries({workspace:s.workspaceId,op:s.operation==='overview'?'':s.operation,spec:s.specificationId,task:s.taskId,category:s.category,item:s.itemRef,note:s.noteId,kview:s.knowledgeView==='notes'?'':s.knowledgeView,tag:s.knowledgeTag,atab:s.agendaTab==='entries'?'':s.agendaTab,layout:s.agendaLayout==='list'?'':s.agendaLayout,status:s.agendaStatus,sprint:s.sprintId,stage:s.stageId,activity:s.activityKey}))if(value)p.set(key,value);
  for(const key of exactFields)if(s[key])p.set(key,s[key]);if(s.breadcrumbs.length)p.set('trail',JSON.stringify(s.breadcrumbs));
  return '#/'+s.view+(p.size?'?'+p:'');
 }
@@ -30,7 +30,7 @@ export function elapsedLabel(estimate:ElapsedEstimate|undefined):string {
  const ms=estimate.totalMs;return (ms<1000?ms+' ms':ms<60000?(ms/1000).toFixed(1)+' s':ms<3600000?(ms/60000).toFixed(1)+' min':(ms/3600000).toFixed(2)+' h');
 }
 export function admittedSelection(fragment:string):OpaqueSelection|null{return decodeSelection(fragment)}
-export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:''};
+export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',stageId:'',activityKey:''};
 // Preserve equal branches at every depth so polling cannot remount viewers or reset a scene.
 function share(old:unknown,next:unknown):unknown {
  if(Object.is(old,next))return old;
@@ -100,4 +100,50 @@ export function buildKnowledgeLayout(input:Note[],mode:KnowledgeMode,tag=''):Kno
   const center=lattice[componentIndex];for(const [id,p] of local)positions.set(id,{x:p.x+center.x*spacing,y:p.y+center.y*spacing,z:p.z+center.z*spacing});
  });
  result.notes=notes.map(note=>({id:note.id,position:positions.get(note.id)!}));return result;
+}
+
+/** Keep chronological entries and expanded IDs through additive page observations.
+ * A changed retained range or reduced count invalidates old cached pages. */
+export function mergeSprintHistory(previous:import('../shared/contracts.ts').SprintHistoryPage|null,next:import('../shared/contracts.ts').SprintHistoryPage,append=false):import('../shared/contracts.ts').SprintHistoryPage {
+ if(!previous)return next;
+ const lost=previous.range.first_recorded_at!==next.range.first_recorded_at||next.total<previous.total||['pruned_entries','cleared_entries'].some(key=>previous.retention[key]!==next.retention[key]);
+ if(lost)return next;
+ // Every core write changes its opaque continuation generation, even when a
+ // different target was written. Exposed global retention facts reveal that
+ // change; never decode or synthesize the owner cursor.
+ const changed=previous.total!==next.total||previous.range.last_recorded_at!==next.range.last_recorded_at||['retained_entries','compressed_bytes'].some(key=>previous.retention[key]!==next.retention[key]);
+ const entries=new Map(previous.entries.map(entry=>[entry.id,entry]));for(const entry of next.entries)entries.set(entry.id,entry);
+ const observations=new Map<string,unknown>();for(const value of [...(previous.reference_observations??[]),...(next.reference_observations??[])])if(value&&typeof value==='object'&&typeof (value as {entry_id?:unknown}).entry_id==='string')observations.set((value as {entry_id:string}).entry_id,value);
+ return {...next,entries:[...entries.values()],reference_observations:[...observations.values()],next_cursor:append||changed?next.next_cursor:previous.next_cursor??(entries.size<next.total?next.next_cursor:null)};
+}
+
+export interface SprintHistoryReaderOptions {
+ policy:(signal:AbortSignal)=>Promise<import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintPolicy>>;
+ history:(cursor:string|undefined,signal:AbortSignal)=>Promise<import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintHistoryPage>>;
+ onPolicy:(policy:import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintPolicy>)=>void;
+ onPage:(page:import('../shared/contracts.ts').SprintHistoryPage,append:boolean)=>void;
+ onError:(message:string)=>void;onPolicyError:(message:string)=>void;onBusy:(busy:boolean)=>void;
+ schedule:(work:()=>void)=>unknown;cancel:(timer:unknown)=>void;
+}
+/** Policy gates only automatic history work. Explicit retained reads remain
+ * possible while disabled, and late/cancelled observations cannot commit. */
+export class SprintHistoryReader {
+ private active=false;private disposed=false;private enabled=false;private paused=false;private manual:AbortController|null=null;private generation=0;
+ private policyLoop:RefreshLoop<import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintPolicy>>;
+ private historyLoop:RefreshLoop<import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintHistoryPage>>;
+ constructor(private options:SprintHistoryReaderOptions){
+  const common={schedule:options.schedule,cancel:options.cancel};
+  this.historyLoop=new RefreshLoop({...common,load:signal=>{options.onBusy(true);return options.history(undefined,signal)},commit:value=>{this.commit(value,false);options.onBusy(false)},fail:()=>{options.onError('History read failed. Retained observations remain visible.');options.onBusy(false)}});
+  this.policyLoop=new RefreshLoop({...common,load:options.policy,commit:value=>{options.onPolicy(value);options.onPolicyError('');this.enabled=value.state==='available'&&value.data.valid&&value.data.enabled;this.sync()},fail:()=>{this.enabled=false;options.onPolicyError('Policy read unavailable. Automatic history reads are paused.');this.sync()}});
+ }
+ private commit(value:import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintHistoryPage>,append:boolean){if(value.state==='unavailable')this.options.onError(value.reason??'History unavailable.');else {this.options.onPage(value.data,append);this.options.onError('')}}
+ private sync(){this.historyLoop.setActive(this.active&&this.enabled&&!this.paused&&!this.manual);if(!this.enabled)this.options.onBusy(false)}
+ setActive(active:boolean){if(this.disposed)return;this.active=active;this.policyLoop.setActive(active);this.sync()}
+ refreshPolicy(){this.policyLoop.refresh()}
+ async read(cursor?:string):Promise<void>{
+  if(this.disposed)return;this.manual?.abort();const controller=new AbortController();this.manual=controller;const generation=++this.generation;this.paused=false;this.sync();this.options.onBusy(true);this.options.onError('');
+  try{const value=await this.options.history(cursor,controller.signal);if(!this.disposed&&!controller.signal.aborted&&generation===this.generation)this.commit(value,cursor!==undefined)}catch{if(!this.disposed&&!controller.signal.aborted&&generation===this.generation)this.options.onError('History read failed. Retry fresh history if the saved cursor is stale.')}finally{if(!this.disposed&&generation===this.generation){this.manual=null;this.options.onBusy(false);this.sync()}}
+ }
+ cancel(){this.generation++;this.manual?.abort();this.manual=null;this.paused=true;this.sync();this.options.onBusy(false)}
+ dispose(){this.disposed=true;this.generation++;this.manual?.abort();this.policyLoop.dispose();this.historyLoop.dispose()}
 }

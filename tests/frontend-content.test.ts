@@ -28,7 +28,7 @@ test('qualified instants follow locale and timezone, date-only values retain the
 });
 
 test('typed producer links render canonical evidence and follow only their supplied opaque destination',async()=>{
- const {catalog}=await loadCatalog(resolve('../work-bundle-main'));
+ const {catalog}=await loadCatalog(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));
  const targets=['one','two'].map((suffix,i)=>({...artifact('task','task-shared',{plan_id:'plan-'+suffix,phase_id:'phase-'+suffix}),path:'target/'+suffix,contentRef:String(i+1).repeat(32)}));
  const evidence=[...targets.map(t=>({type:'task',id:t.id,bindings:{plan:t.data.plan_id,phase:t.data.phase_id},relation:'validates'})),{type:'task',id:'task-shared',relation:'validates'}];
  const metadata={schema_version:2,id:'note-source',evidence},links=evidenceLinks(metadata,'wb-one',catalog,targets,[],targets.map(t=>({path:t.path,contentRef:t.contentRef})),[]);
@@ -39,4 +39,14 @@ test('typed producer links render canonical evidence and follow only their suppl
  const buttons:any[]=[];const walk=(node:any)=>{if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(walk);return}if(node.type==='button')buttons.push(node);walk(node.props?.children)};walk(panel);
  assert.equal(buttons.length,2,'missing namespace has no opening action');buttons[1].props.onClick();buttons[0].props.onClick();assert.deepEqual(followed.map(l=>l.contentRef),[targets[1].contentRef,targets[0].contentRef]);assert.ok(followed.every(l=>l.workspaceId==='wb-one'));
  const busyButtons:any[]=[];const busy=AdmittedLinks({links,busy:true,onFollow:()=>{throw new Error('unexpected')}});const find=(node:any)=>{if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(find);return}if(node.type==='button')busyButtons.push(node);find(node.props?.children)};find(busy);assert.ok(busyButtons.every(button=>button.props.disabled));
+});
+
+test('planning content projection renders safe description Markdown with separate exact metadata',()=>{
+ const html=renderToStaticMarkup(createElement(AdmittedMarkdown,{content:{kind:'artifact',title:'Agenda source',path:'agenda.agenda.yaml',text:'artifact_type: agenda\ndescription: wrong raw fallback',description:'## Literal planning description\n\n**Readable** <script>bad()</script> [blocked](javascript:alert(1))',metadata:{id:'agenda-native',status:'open',description:'## Literal planning description'}}}));
+ assert.match(html,/<h2>Literal planning description<\/h2>/);
+ assert.match(html,/<strong>Readable<\/strong>/);
+ assert.match(html,/<dt>id<\/dt>/);assert.match(html,/agenda-native/);
+ assert.doesNotMatch(html,/<script|href="javascript:/);
+ assert.doesNotMatch(html.slice(html.indexOf('<article')),/wrong raw fallback/);
+ assert.match(html,/Original YAML/);
 });

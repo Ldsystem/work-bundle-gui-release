@@ -1,8 +1,8 @@
 export type Availability = 'available' | 'unavailable';
 export interface Diagnostic { code: string; message: string; source?: string }
-export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule'; path?: string; repositoryId?: string; historyAvailable?: boolean; links?: ContentLink[] }
+export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule'; path?: string; repositoryId?: string; historyAvailable?: boolean; links?: ContentLink[]; description?:string; metadata?:Record<string,unknown> }
 export interface Reference { label: string; kind: string; sourceScope?:string; contentRef?: string; reason?: string }
-export interface Artifact { id: string; family: string; artifactType: string; title: string; schemaVersion: number; status: string | null; lifecycle: string; path: string; contentRef?: string; data: Record<string,unknown>; references: Reference[] }
+export interface Artifact { recordKey?:string; id: string; family: string; artifactType: string; title: string; schemaVersion: number; status: string | null; lifecycle: string; path: string; contentRef?: string; data: Record<string,unknown>; references: Reference[] }
 export interface Relationship { source: string; target: string; field: string; stageId?: string }
 export interface Unresolved { source: string; field: string; targetId: string; reason: string }
 export interface Rule { id:string;scope:'toolkit'|'global'|'workspace';workspaceId?:string;path:string;status:string|null;appliesWhen:unknown;metadata:Record<string,unknown>;contentRef?:string;diagnostics:string[] }
@@ -10,7 +10,7 @@ export interface Defect { id:string;status:string|null;lifecycle?:string;severit
 export interface Note { id:string;title:string;path:string;status:string|null;tags:string[];relations:{target:string;type:string}[];contentRef?:string;metadata:Record<string,unknown> }
 export interface Repository { id:string;available:boolean;reason?:string;branch?:string;head?:string;dirty?:boolean;latestCommit?:{id:string;date:string;subject:string;repositoryId:string} }
 export interface SpecificationCounts { active:number;archived:number;superseded:number;total:number }
-export interface Workspace { id:string;slug:string;available:boolean;reason?:string;metadata:Record<string,unknown>;repositories:Repository[];specifications:Artifact[];artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];timelines:TimelinePlan[];notes:Note[];rules:Rule[];counts:{specifications:number|null;notes:number|null;rules:number|null;credentials:number|null};specificationCounts:SpecificationCounts|null;latestSpec:Artifact|null;latestCommit:Repository['latestCommit']|null;activity:{date:string;count:number}[];credentials:{state:Availability;reason:string;entries:Record<string,unknown>[];generatedAt?:string};diagnostics:Diagnostic[] }
+export interface Workspace { id:string;slug:string;available:boolean;reason?:string;metadata:Record<string,unknown>;repositories:Repository[];specifications:Artifact[];artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];timelines:TimelinePlan[];planning?:PlanningProjection;notes:Note[];rules:Rule[];counts:{specifications:number|null;notes:number|null;rules:number|null;credentials:number|null};specificationCounts:SpecificationCounts|null;latestSpec:Artifact|null;latestCommit:Repository['latestCommit']|null;activity:{date:string;count:number}[];credentials:{state:Availability;reason:string;entries:Record<string,unknown>[];generatedAt?:string};diagnostics:Diagnostic[] }
 export interface Invocations { state:Availability;reason?:string;window:{from:string|null;to:string|null};frequency:{surface:string;command:string;count:number}[];latency:{command:string;samples:number;meanMs:number|null}[];failures:{surface:string;command:string;time:string;code:string|null;message:string|null}[];aggregation:string }
 export interface Snapshot { revision:string;capturedAt:string;workspaces:Workspace[];rules:Rule[];defects:Defect[];invocations:Invocations;contracts:{catalog:string;families:{family:string;schema:string}[]};diagnostics:Diagnostic[] }
 export interface Session { authenticated:boolean;username?:string;setupRequired:boolean }
@@ -33,3 +33,14 @@ export interface ElapsedEstimate {state:Availability;totalMs:number|null;endpoin
 export interface Observation<T> {state:Availability|'empty';provenance:Record<string,unknown>;reason?:string;data:T}
 export interface BoundedPage {limit?:number;cursor?:string}
 export type RecordCollection = 'specifications'|'artifacts'|'notes'|'rules'|'defects'|'credentials';
+export interface TypedPlanningReference {type:string;id:string;bindings?:Record<string,string>}
+export interface PlanningProgress {acceptedResults:Artifact[];closures:Artifact[];currentAmendment:boolean|null;unresolved?:Unresolved[]}
+export interface PlanningLink {relation?:string;reference:TypedPlanningReference;workspaceId:string;state:Availability;reason?:string;contentRef?:string;recordKey?:string;artifact?:Artifact;progress:PlanningProgress}
+export interface PlanningRecord {artifact:Artifact;recordKey?:string;links:PlanningLink[];members:PlanningLink[]}
+export interface PlanningProjection {agendas:PlanningRecord[];sprints:PlanningRecord[]}
+export interface SprintPolicyScope {present:boolean;enabled:boolean;valid:boolean;diagnostics:Diagnostic[]}
+export interface SprintPolicy {enabled:boolean;valid:boolean;global:SprintPolicyScope;workspace:SprintPolicyScope;diagnostics:Diagnostic[]}
+export type SprintHistoryTarget = {type:'workspace'}|{type:'artifact';reference:TypedPlanningReference}|{type:'stage';outline:TypedPlanningReference;stage_id:string}|{type:'activity';key:string;label?:string};
+export interface SprintEntry {schema_version:1;id:string;workspace_id:string;recorded_at:string;kind:'comment'|'summary'|'progress';text:string;target:SprintHistoryTarget;sprint_id?:string;author?:{role:'user'|'agent';label?:string};observed_at?:string;display_status?:string;references?:TypedPlanningReference[];links?:PlanningLink[]}
+export interface SprintHistoryPage {entries:SprintEntry[];count:number;total:number;next_cursor:string|null;range:{first_recorded_at:string|null;last_recorded_at:string|null};retention:Record<string,number>;partial_history:boolean;limitations:string[];effective_policy:SprintPolicy;diagnostics:Diagnostic[];reference_observations?:unknown[]}
+export interface SprintHistoryQuery {recordKey?:string;stageId?:string;activityKey?:string;sprintId?:string;limit?:number;cursor?:string}

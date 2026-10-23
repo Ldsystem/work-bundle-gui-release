@@ -1,4 +1,4 @@
-import type { Content, GitDiff, GitHistory, GitRevision, Session, Snapshot } from '../shared/contracts.ts';
+import type { Observation, SprintPolicy, SprintHistoryPage, SprintHistoryQuery, Content, GitDiff, GitHistory, GitRevision, Session, Snapshot } from '../shared/contracts.ts';
 import type { ObservationFacade } from '../server/facade.ts';
 export type RecordObservation=Awaited<ReturnType<ObservationFacade['getRecord']>>;
 export class ApiError extends Error { constructor(public status:number,public code:string){super(code);} }
@@ -15,5 +15,7 @@ export const api={
  content:(ref:string,signal:AbortSignal,workspaceId?:string)=>request<Content>('/api/content/'+encodeURIComponent(ref)+(workspaceId?'?'+new URLSearchParams({workspaceId}):''),signal),
  history:(ref:string,signal:AbortSignal)=>request<GitHistory>('/api/git/'+encodeURIComponent(ref)+'/history',signal),
  revision:(ref:string,commit:string,signal:AbortSignal)=>request<GitRevision>('/api/git/'+encodeURIComponent(ref)+'/revision?commit='+encodeURIComponent(commit),signal),
+ sprintPolicy:(workspaceId:string,signal:AbortSignal)=>request<Observation<SprintPolicy>>('/api/sprint-policy/'+encodeURIComponent(workspaceId),signal),
+ sprintEntries:(workspaceId:string,query:SprintHistoryQuery,signal:AbortSignal)=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query))if(value!==undefined)params.set(key,String(value));return request<Observation<SprintHistoryPage>>('/api/sprint-history/'+encodeURIComponent(workspaceId)+'?'+params,signal)},
  diff:(ref:string,from:string,to:string,signal:AbortSignal)=>request<GitDiff>('/api/git/'+encodeURIComponent(ref)+'/diff?'+new URLSearchParams({from,to}),signal)
 };

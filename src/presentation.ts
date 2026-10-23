@@ -1,5 +1,5 @@
-import type { Content, Snapshot } from '../shared/contracts.ts';
-import { selectionSchema, type Selection as OpaqueSelection } from '../shared/navigation.ts';
+import type { Content, Snapshot, PlanningLink } from '../shared/contracts.ts';
+import { encodeSelection, selectionSchema, type Selection as OpaqueSelection } from '../shared/navigation.ts';
 import type { RecordObservation } from './api.ts';
 import type { ViewerTarget } from './components/ReadOnlyViewer.tsx';
 import { exactArtifact, initialSelection, type Selection } from './state.ts';
@@ -7,6 +7,9 @@ import { BrowserToolDispatcher, LIVE_PAGE_EXPIRY_META } from '../libraries/brows
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { io } from 'socket.io-client';
 import { presentationDeliverySchema, presentationSelectionSchema, type PresentationClient, type PresentationDelivery, type PresentationSelection } from '../shared/presentation.ts';
+
+/** The admitted record chooses its view; authored reference labels do not. */
+export function planningRecordFragment(link:PlanningLink):string {if(!link.recordKey)throw new Error('TARGET_UNAVAILABLE');return encodeSelection({workspaceId:link.workspaceId,recordKey:link.recordKey})}
 
 export interface ResolvedPresentation { selection:Selection; viewer:ViewerTarget|null }
 export interface PresentationReaders {
@@ -28,11 +31,15 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  signal.throwIfAborted();
  const lookup=(key:string|undefined)=>key?records.find(record=>record.recordKey===key):undefined;
  const record=lookup(opaque.recordKey),spec=lookup(opaque.specificationKey),task=lookup(opaque.taskKey);
- const recordView=record?({artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'} as const)[record.collection]:undefined;
+ const planningRecord=record&&['agenda','sprint'].includes(record.family??'');
+ const recordView=planningRecord?'agenda':record?({artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'} as const)[record.collection]:undefined;
  if(opaque.workspaceView&&((recordView&&recordView!==opaque.workspaceView)||((spec||task)&&opaque.workspaceView!=='specifications')))throw new Error('VIEW_INCOMPATIBLE');
  if(spec&&!['artifacts','specifications'].includes(spec.collection)||task&&task.family!=='task')throw new Error('TARGET_UNAVAILABLE');
  let next:Selection={...initialSelection,view:'workspace',workspaceId:w.id,operation:opaque.workspaceView??'overview',recordKey:opaque.recordKey??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',itemRef:opaque.contentRef??''};
- if(record?.collection==='artifacts'||record?.collection==='specifications'||spec||task){
+ if(planningRecord){
+  if(!record?.path||!exactArtifact(w.artifacts,record.path,record.family??''))throw new Error('TARGET_UNAVAILABLE');
+  next={...next,operation:'agenda',agendaTab:record.family==='sprint'?'sprints':'entries',artifactPath:record.path,artifactFamily:record.family??''};
+ }else if(record?.collection==='artifacts'||record?.collection==='specifications'||spec||task){
   let path=spec?.path??record?.path??task?.path;
   let root=spec?exactArtifact(w.specifications,spec.path??'',spec.family??''):undefined;
   const seen=new Set<string>();

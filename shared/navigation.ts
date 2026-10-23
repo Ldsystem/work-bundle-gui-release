@@ -4,7 +4,7 @@ const error='SELECTION_UNAVAILABLE';
 export const workspaceIdSchema=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[^\u0000-\u001f\u007f/\\]+$/,{error});
 export const recordKeySchema=z.string({error}).regex(/^[a-f0-9]{64}$/,{error});
 export const contentRefSchema=z.string({error}).regex(/^[a-f0-9]{32}$/,{error});
-export const workspaceViewSchema=z.enum(['overview','specifications','knowledge','rules','credentials'],{error});
+export const workspaceViewSchema=z.enum(['overview','agenda','specifications','knowledge','rules','credentials'],{error});
 export type WorkspaceView=z.output<typeof workspaceViewSchema>;
 /** The browser and destination producer share one closed, browser-safe contract.
  * workspaceView stays optional for previously issued artifact/content links. */

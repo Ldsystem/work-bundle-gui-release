@@ -11,7 +11,7 @@ import DocumentMetadata from './DocumentMetadata.tsx';
 const CodeViewer=lazy(()=>import('./CodeViewer.tsx'));
 export interface ViewerTarget { ref:string; label:string; type:string; scope:string;workspaceId?:string }
 
-export function AdmittedMarkdown({content}:{content:Content}){const document=parseMarkdownDocument(content.text);return <><DocumentMetadata {...document}/><article className="markdown-content" data-testid="markdown-viewer"><Markdown skipHtml remarkPlugins={[remarkGfm]} urlTransform={url=>/^https?:\/\//i.test(url)?url:''} components={{img:({alt})=><span className="muted">[Image: {alt??'unavailable'}]</span>,a:({href,children})=>href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>}}>{document.body}</Markdown></article></>;}
+export function AdmittedMarkdown({content}:{content:Content}){const document=content.description!==undefined?{body:content.description,metadata:content.metadata??null,raw:content.text}:parseMarkdownDocument(content.text);return <><DocumentMetadata {...document}/><article className="markdown-content" data-testid="markdown-viewer"><Markdown skipHtml remarkPlugins={[remarkGfm]} urlTransform={url=>/^https?:\/\//i.test(url)?url:''} components={{img:({alt})=><span className="muted">[Image: {alt??'unavailable'}]</span>,a:({href,children})=>href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>}}>{document.body}</Markdown></article></>;}
 export function AdmittedLinks({links,busy,onFollow}:{links:ContentLink[];busy:boolean;onFollow:(link:ContentLink)=>void}){return <section className="admitted-links" aria-label="Admitted content links"><h4>Declared content links</h4>{links.map((link,i)=><div className="record-row" key={link.workspaceId+(link.contentRef??link.recordKey??link.label)+i}><div className="grow"><span>{link.label}</span>{link.reason&&<p className="warning">{link.reason}</p>}</div>{!link.reason&&(link.contentRef||link.recordKey)&&<button disabled={busy} onClick={()=>onFollow(link)}>Open</button>}</div>)}</section>;}
 
 export default function ReadOnlyViewer({target,onClose,scene=false}:{target:ViewerTarget;onClose:()=>void;scene?:boolean}){
@@ -44,7 +44,7 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
   catch{if(!controller.signal.aborted)setLinkError('Admitted link unavailable.');}finally{if(!controller.signal.aborted)setLinkBusy(false);}
  };
  const goBack=()=>{linkRequest.current?.abort();setLinkBusy(false);setLinkError('');const prior=back.at(-1);if(!prior)return;restore.current=prior;setActiveTarget(prior.target);setBack(old=>old.slice(0,-1));};
- const md=/\.(md|markdown)$/i.test(content?.path??activeTarget.label);
+ const md=content?.description!==undefined||/\.(md|markdown)$/i.test(content?.path??activeTarget.label);
  const stop=(event:React.SyntheticEvent)=>event.stopPropagation();
  return <div ref={shell} className={'viewer-shell '+(scene?'scene-viewer':'timeline-viewer')} role="dialog" aria-modal="false" aria-label={activeTarget.label+' read-only viewer'} data-testid="shared-viewer" onPointerDown={stop} onPointerUp={stop} onClick={stop} onDoubleClick={stop} onWheel={stop} onKeyDownCapture={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();onClose();}}} onKeyDown={e=>{
   e.stopPropagation();if(e.key==='Escape'){e.preventDefault();onClose();}if(e.key==='Tab'){
