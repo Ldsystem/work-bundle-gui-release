@@ -5,6 +5,15 @@ description: Present registered workspace views and artifacts to users through W
 
 Use the GUI to show the user their workspace, not to replace it with a statistics dump. Presentation should apply the requested view/content to an authenticated open page through the available live tool; links are fallback destinations. Bounded reads support discovery or explicitly requested analysis. These surfaces do not author workspace records, dispatch workers, qualify plans, accept results, repair indexes or export credential metadata.
 
+## Use MCP first
+
+1. Discover the GUI MCP tools before using browser automation. Inspect the host's callable tools and, when supported, search deferred tools for `wb_gui_present` or `work-bundle-gui`. An empty resources list does not establish that tools are absent; MCP resources and tools are separate capabilities.
+2. Use callable `wb_gui_present` to select workspace views and admitted artifacts. Use the supporting MCP reads only to resolve missing exact identities. Browser automation is a fallback when the required MCP tool is unavailable, the requested destination is unsupported, or delivery is known not to have occurred. Ordinary browser sign-in may still be needed before MCP presentation.
+3. Explain the specific fallback reason before navigating with browser automation. Distinguish tools not exposed in this session, missing registration, failed initialization, refused grants, and no eligible authenticated page. Missing callable tools alone proves neither missing registration nor a stopped HTTP GUI. Inspect connection status through the host's supported controls when available; do not invent a tool-discovery API or use repeated connection probes as a repair.
+4. After an MCP launch-configuration or adapter update, reconnect the client through its supported controls. If those controls fail or are unavailable, restart the client normally. Confirm callable GUI tools and a successful operation in that client; a working browser, a configuration file, or a standalone SDK handshake does not establish that its existing MCP connection refreshed.
+
+For a registered server that fails initialization, report that exact state and use the fallback only for the requested presentation. Setup or repair requires its own authorization. Follow the delivery rules below: an `unknown` result does not permit an automatic browser fallback or another presentation attempt.
+
 ## Present the requested content
 
 - Interpret the user's request as a workspace, an existing view (overview/agenda/specifications/knowledge/rules/credentials), and an optional exact artifact or content target. Resolve only missing identities; ask when ambiguity materially changes the destination. Do not enumerate unrelated records or retrieve statistics just to show a page.
