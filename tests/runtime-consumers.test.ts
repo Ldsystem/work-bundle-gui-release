@@ -22,7 +22,7 @@ test('startup permission precedes runtime calls, closed inputs refuse process ov
 
 test('same adapter rediscovers after restart; one selected handle supplies both link and private publication without replay',async()=>{
  let current=handle(4001,'first'),discoveries=0,ensures=0,publishes=0;const destinations:string[]=[],published:RuntimeHandle[]=[];
- const runtime:RuntimeToolClient={discover:async options=>{assert.ok(options?.deadline&&options.deadline>Date.now()&&options.deadline<=Date.now()+5000);assert.ok(options.signal);discoveries++;return {ok:true,handle:current}},ensure:async()=>{ensures++;return {ok:true,status:'reused',handle:current}}};
+ const runtime:RuntimeToolClient={discover:async options=>{if(options?.deadline!==undefined)assert.ok(options.deadline>Date.now()&&options.deadline<=Date.now()+5000);assert.ok(options?.signal);discoveries++;return {ok:true,handle:current}},ensure:async()=>{ensures++;return {ok:true,status:'reused',handle:current}}};
  const destination=(origin:string)=>({state:'available' as const,data:{url:origin+'/#selection',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}},provenance:{workspaceId:'wb-a'}});
  const facade={deepLink:async(_workspace:string,_target:unknown,origin:string)=>{destinations.push(origin);return destination(origin)},presentDestination:async(_workspace:string,_view:string,_target:unknown,origin:string)=>{destinations.push(origin);current=handle(4002,'second');return destination(origin)}} as unknown as ObservationFacade;
  const oldOrigin=process.env.WB_GUI_ORIGIN;process.env.WB_GUI_ORIGIN='http://127.0.0.1:4999';
@@ -43,4 +43,43 @@ test('unavailable runtime never falls back or starts; explicit ensure reports tr
 test('cancelling runtime discovery prevents late destination admission and publication',async()=>{
  let enter:()=>void=()=>{},finish:(value:any)=>void=()=>{},destinations=0,publishes=0;const entered=new Promise<void>(resolve=>enter=resolve);const runtime:RuntimeToolClient={discover:async()=>{enter();return new Promise(resolve=>finish=resolve)},ensure:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'})};const facade={presentDestination:async()=>{destinations++;throw new Error('UNEXPECTED_ADMISSION')}} as unknown as ObservationFacade;
  const c=await connect(facade,runtime,{granted:true,publish:async()=>{publishes++;throw new Error('UNEXPECTED_PUBLISH')}});try{const controller=new AbortController();const pending=c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'overview'}},{signal:controller.signal});await entered;controller.abort();await assert.rejects(pending);finish({ok:true,handle:handle(4001,'late')});await new Promise(resolve=>setTimeout(resolve,20));assert.equal(destinations,0);assert.equal(publishes,0)}finally{await c.close()}
+});
+
+test('presentation errors distinguish admission expiry from an attempted publication with unknown outcome',async()=>{
+ const runtime:RuntimeToolClient={discover:async()=>({ok:true,handle:handle(4001,'one')}),ensure:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'})};
+ const destination={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:'http://127.0.0.1:4001/#selection',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}}};
+ let admitted=false,published=0;
+ const facade={presentDestination:async()=>{if(!admitted)throw new Error('PRESENTATION_EXPIRED');return destination}} as unknown as ObservationFacade;
+ const c=await connect(facade,runtime,{granted:true,publish:async()=>{published++;throw new Error('PRESENTATION_EXPIRED')}});try{
+  const before=await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'overview'}});
+  assert.equal(before.isError,true);assert.equal(published,0);
+  assert.deepEqual((before.structuredContent as any).data.delivery,{status:'not_delivered',reason:'PRESENTATION_EXPIRED'});
+  assert.equal((before.structuredContent as any).data.url,undefined,'failed admission must not issue a destination');
+  admitted=true;
+  const after=await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'overview'}});
+  assert.equal(after.isError,true);assert.equal(published,1);
+  assert.deepEqual((after.structuredContent as any).data.delivery,{status:'unknown',reason:'APPLICATION_UNKNOWN'});
+ }finally{await c.close()}
+});
+
+test('deep-link reads do not inherit a live presentation deadline',async t=>{
+ let clock=Date.now(),lookups=0;
+ t.mock.method(Date,'now',()=>clock);
+ const runtime:RuntimeToolClient={discover:async options=>{assert.equal(options?.deadline,undefined);clock+=6000;return {ok:true,handle:handle(4001,'one')}},ensure:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'})};
+ const facade={deepLink:async()=>{lookups++;return {state:'available',provenance:{workspaceId:'wb-a'},data:{url:'http://127.0.0.1:4001/#admitted',selection:{workspaceId:'wb-a',recordKey:'a'.repeat(64)}}}}} as unknown as ObservationFacade;
+ const c=await connect(facade,runtime);try{
+  const result=await c.client.callTool({name:'wb_gui_deep_link',arguments:{workspaceId:'wb-a',recordKey:'a'.repeat(64)}});
+  assert.ok(!result.isError,JSON.stringify(result));assert.equal(lookups,1);assert.equal((result.structuredContent as any).data.url,'http://127.0.0.1:4001/#admitted');
+ }finally{await c.close()}
+});
+
+test('admission that resolves after the deadline cannot publish even before the timer callback runs',async t=>{
+ let clock=Date.now(),published=0;t.mock.method(Date,'now',()=>clock);
+ const runtime:RuntimeToolClient={discover:async()=>({ok:true,handle:handle(4001,'one')}),ensure:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'})};
+ const facade={presentDestination:async()=>{clock+=5001;return {state:'available',provenance:{workspaceId:'wb-a'},data:{url:'http://127.0.0.1:4001/#admitted',selection:{workspaceId:'wb-a',workspaceView:'overview'}}}}} as unknown as ObservationFacade;
+ const c=await connect(facade,runtime,{granted:true,publish:async(_input,destination)=>{published++;return {...destination,data:{...destination.data,delivery:{status:'applied'}}}}});try{
+  const result=await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'overview'}});
+  assert.equal(published,0);assert.equal(result.isError,true);
+  assert.deepEqual((result.structuredContent as any).data.delivery,{status:'not_delivered',reason:'PRESENTATION_EXPIRED'});
+ }finally{await c.close()}
 });

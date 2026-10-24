@@ -26,7 +26,7 @@ async function fixture(){
  const client=new Client({name:'wb-test-client',version:'1'}),[transport,peer]=InMemoryTransport.createLinkedPair();await server.connect(peer);await client.connect(transport);
  const call=async(name:string,args:Record<string,unknown>={})=>client.callTool({name,arguments:args});
  const ok=async(name:string,args:Record<string,unknown>={})=>{const result=await call(name,args);assert.ok(!result.isError,JSON.stringify(result));return result.structuredContent as any};
- const denied=async(name:string,args:Record<string,unknown>,code:string)=>{const result=await call(name,args);assert.equal(result.isError,true);assert.equal((result.content as any)[0].text,code);assert.equal(result.structuredContent,undefined)};
+ const denied=async(name:string,args:Record<string,unknown>,code:string)=>{const result=await call(name,args);assert.equal(result.isError,true);assert.equal((result.content as any)[0].text,code);if(name==='wb_gui_present')assert.deepEqual((result.structuredContent as any).data.delivery,{status:'not_delivered',reason:code});else assert.equal(result.structuredContent,undefined)};
  return {root,config,a,b,portable,facade,yaml,metadata,workspace,registry,call,ok,denied,effects:()=>({starts,publishes}),close:async()=>{await client.close();await server.close();await rm(root,{recursive:true,force:true})}};
 }
 
@@ -72,6 +72,18 @@ test('fresh MCP snapshots retain their own stores and roots across a concurrent 
   assert.equal(f.facade.reader.workspaceRoot('wb-a',before),f.a);assert.equal(f.facade.reader.workspaceRoot('wb-a',current),replacement);
   assert.match((await f.facade.reader.storeFor(before).get(ref)).text,/A body$/);
   const next=current.workspaces[0].artifacts[0].contentRef!;assert.match((await f.facade.reader.storeFor(another).get(next)).text,/Replacement body$/);
+ }finally{await f.close()}
+});
+
+test('selected workspace projections stay scoped and keep independent content stores',async()=>{
+ const f=await fixture();try{
+  const [a,b]=await Promise.all([f.facade.snapshot('wb-a'),f.facade.snapshot('wb-b')]);
+  assert.deepEqual(a.workspaces.map(w=>w.id),['wb-a']);assert.deepEqual(b.workspaces.map(w=>w.id),['wb-b']);
+  assert.equal(f.facade.reader.workspaceRoot('wb-b',a),undefined);assert.equal(f.facade.reader.workspaceRoot('wb-a',b),undefined);
+  const ref=a.workspaces[0].artifacts[0].contentRef!;
+  assert.match((await f.facade.reader.storeFor(a).get(ref)).text,/A body$/);
+  assert.equal(f.facade.reader.storeFor(b).location(ref),undefined);
+  assert.deepEqual((await f.facade.snapshot()).workspaces.map(w=>w.id),['wb-a','wb-b']);
  }finally{await f.close()}
 });
 

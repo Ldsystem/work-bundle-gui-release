@@ -14,6 +14,8 @@ Use the GUI to show the user their workspace, not to replace it with a statistic
 
 For a registered server that fails initialization, report that exact state and use the fallback only for the requested presentation. Setup or repair requires its own authorization. Follow the delivery rules below: an `unknown` result does not permit an automatic browser fallback or another presentation attempt.
 
+Inspect `structuredContent.data.delivery` even when `wb_gui_present` returns `isError:true`. Current handler errors report `not_delivered` before publication and conservatively `unknown` if publication was attempted; these unavailable envelopes omit URL/selection rather than inventing an admitted destination. Schema refusals occur before the handler. Older adapters may return bare error text, which does not identify the failed phase; do not infer delivery from that text. Live calls retain a five-second deadline. `wb_gui_deep_link` sends no page command and is an ordinary read-only lookup, without that presentation deadline; runtime discovery remains separately bounded.
+
 ## Present the requested content
 
 - Interpret the user's request as a workspace, an existing view (overview/agenda/specifications/knowledge/rules/credentials), and an optional exact artifact or content target. Resolve only missing identities; ask when ambiguity materially changes the destination. Do not enumerate unrelated records or retrieve statistics just to show a page.
