@@ -44,15 +44,17 @@ function share(old:unknown,next:unknown):unknown {
  return equal?old:out;
 }
 export function reconcileSnapshot(old:Snapshot|null,next:Snapshot):Snapshot { return share(old,next) as Snapshot; }
-export interface RefreshOptions<T> { load:(signal:AbortSignal)=>Promise<T>; commit:(data:T)=>void; fail:(error:unknown)=>void; schedule:(work:()=>void)=>unknown; cancel:(timer:unknown)=>void }
+export interface RefreshOptions<T> { automatic?:boolean; load:(signal:AbortSignal)=>Promise<T>; commit:(data:T)=>void; fail:(error:unknown)=>void; schedule:(work:()=>void)=>unknown; cancel:(timer:unknown)=>void }
 export class RefreshLoop<T> {
  private active=false;private disposed=false;private controller:AbortController|null=null;private timer:unknown=null;private generation=0;
- constructor(private options:RefreshOptions<T>){}
- setActive(active:boolean):void {if(this.disposed||this.active===active)return;this.active=active;this.cancel();if(active)this.refresh();}
+ private automatic:boolean;
+ constructor(private options:RefreshOptions<T>){this.automatic=options.automatic??true;}
+ setAutomatic(value:boolean):void{if(this.disposed||this.automatic===value)return;this.automatic=value;this.cancel();if(value&&this.active)this.refresh();}
+ setActive(active:boolean):void {if(this.disposed||this.active===active)return;this.active=active;this.cancel();if(active&&this.automatic)this.refresh();}
  private cancel(){this.generation++;this.controller?.abort();if(this.timer!==null){this.options.cancel(this.timer);this.timer=null;}}
  refresh():void {
   if(!this.active||this.disposed)return;this.cancel();const generation=this.generation;const controller=new AbortController();this.controller=controller;
-  void this.options.load(controller.signal).then(data=>{if(this.active&&!this.disposed&&generation===this.generation)this.options.commit(data);},error=>{if(this.active&&!this.disposed&&generation===this.generation&&!controller.signal.aborted)this.options.fail(error);}).finally(()=>{if(this.active&&!this.disposed&&generation===this.generation)this.timer=this.options.schedule(()=>{this.timer=null;this.refresh();});});
+  void this.options.load(controller.signal).then(data=>{if(this.active&&!this.disposed&&generation===this.generation)this.options.commit(data);},error=>{if(this.active&&!this.disposed&&generation===this.generation&&!controller.signal.aborted)this.options.fail(error);}).finally(()=>{if(this.automatic&&this.active&&!this.disposed&&generation===this.generation)this.timer=this.options.schedule(()=>{this.timer=null;this.refresh();});});
  }
  dispose():void {this.disposed=true;this.active=false;this.cancel();}
 }
@@ -139,7 +141,7 @@ export class SprintHistoryReader {
   this.policyLoop=new RefreshLoop({...common,load:options.policy,commit:value=>{options.onPolicy(value);options.onPolicyError('');this.enabled=value.state==='available'&&value.data.valid&&value.data.enabled;this.sync()},fail:()=>{this.enabled=false;options.onPolicyError('Policy read unavailable. Automatic history reads are paused.');this.sync()}});
  }
  private commit(value:import('../shared/contracts.ts').Observation<import('../shared/contracts.ts').SprintHistoryPage>,append:boolean){if(value.state==='unavailable')this.options.onError(value.reason??'History unavailable.');else {this.options.onPage(value.data,append);this.options.onError('')}}
- private sync(){this.historyLoop.setActive(this.active&&this.enabled&&!this.paused&&!this.manual);if(!this.enabled)this.options.onBusy(false)}
+ private sync(){this.historyLoop.setActive(this.active&&this.enabled&&!this.paused&&!this.manual);if(!this.manual&&(!this.active||!this.enabled||this.paused))this.options.onBusy(false)}
  setActive(active:boolean){if(this.disposed)return;this.active=active;this.policyLoop.setActive(active);this.sync()}
  refreshPolicy(){this.policyLoop.refresh()}
  async read(cursor?:string):Promise<void>{

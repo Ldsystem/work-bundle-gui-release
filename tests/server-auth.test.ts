@@ -26,3 +26,12 @@ test('socket upgrade independently requires loopback host, exact Origin and curr
  await denied({});await denied({Origin:origin});await denied({Origin:'http://other.invalid',Cookie:'wb_session='+token});await denied({Origin:origin,Host:'other.invalid',Cookie:'wb_session='+token});await denied({Cookie:'wb_session='+token});now+=8*60*60*1000;await denied({Origin:origin,Cookie:'wb_session='+token});
  }finally{await app.close();rmSync(root,{recursive:true,force:true})}
 });
+
+test('authenticated observation selectors are closed and invalid queries never traverse',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'wb-observe-http-'));const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
+ try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const headers={Cookie:'wb_session='+app.auth.login('test','synthetic-long-password')};let reads=0;
+  app.facade.observe=async query=>{reads++;assert.deepEqual(query,{view:'dashboard'});return {revision:'test'} as any};app.facade.snapshot=async()=>{reads++;return {revision:'legacy'} as any};
+  for(const query of ['view=dashboard&view=dashboard','view=dashboard&path=anything','view=workspace&workspaceId=wb-a&operation=rules&detail=1'])assert.equal((await fetch(base+'/api/snapshot?'+query,{headers})).status,400);
+  assert.equal(reads,0);assert.equal((await fetch(base+'/api/snapshot?view=dashboard',{headers})).status,200);assert.equal(reads,1);assert.equal((await fetch(base+'/api/snapshot',{headers})).status,200);assert.equal(reads,2);
+ }finally{await app.close();rmSync(root,{recursive:true,force:true})}
+});

@@ -1,3 +1,4 @@
+import {activityTimestamp} from '../shared/observation.ts';
 import { readdir } from 'node:fs/promises';
 import { dirname, relative, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -7,7 +8,7 @@ import addFormats from 'ajv-formats';
 import { utcTimestamp } from './credentials.ts';
 import { safeRead, frontmatter, ContentStore, safeDirectory } from './safe-read.ts';
 import type { Artifact, Relationship, Unresolved, Diagnostic, Reference } from '../shared/contracts.ts';
-interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]}}
+interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]};index?:{path?:string}}
 export interface Catalog {catalog_id:string;families:Family[]}
 export async function loadCatalog(toolkit:string):Promise<{catalog:Catalog;path:string}> {const owner=await safeRead(toolkit,'scripts/orchestration/documents.py');const path=owner.match(/"(references\/assets\/orchestration\/contract\/artifact-family-catalog-v\d+\.yaml)"/)?.[1];if(!path)throw new Error('CATALOG_UNAVAILABLE');return {catalog:parse(await safeRead(toolkit,path)),path};}
 export async function filesWithin(root:string,relative:string,depth=8):Promise<string[]> {if(depth<0)return [];let entries;try{entries=await readdir(safeDirectory(root,relative),{withFileTypes:true})}catch{return []}const result:string[]=[];for(const e of entries){if(e.isSymbolicLink())continue;const p=relative+'/'+e.name;if(e.isDirectory())result.push(...await filesWithin(root,p,depth-1));else if(e.isFile())result.push(p)}return result;}
@@ -31,19 +32,21 @@ export function buildRelationships(artifacts:Artifact[],catalog:Catalog):{relati
  return {relationships,unresolved};
 }
 export interface SourceMember { id:string; root:string; prefix:string }
-export async function readOrchestration(root:string,toolkit:string,loaded:{catalog:Catalog;path:string},store:ContentStore,members:SourceMember[]=[],workspaceId?:string):Promise<{artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];diagnostics:Diagnostic[]}> {
+export interface GraphReadOptions {catalogOnly?:boolean;expandFiles?:boolean}
+export async function readOrchestration(root:string,toolkit:string,loaded:{catalog:Catalog;path:string},store:ContentStore,members:SourceMember[]=[],workspaceId?:string,options:GraphReadOptions={}):Promise<{artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];diagnostics:Diagnostic[]}> {
  const ajv=new (Ajv2020 as unknown as new(options:unknown)=>any)({strict:false,allErrors:false});(addFormats as unknown as (ajv:any)=>void)(ajv);
  const artifacts:Artifact[]=[],diagnostics:Diagnostic[]=[];const base=dirname(loaded.path);
- for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root')){let validate;try{validate=ajv.compile(JSON.parse(await safeRead(toolkit,base+'/'+f.schema.path)))}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
+ for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root'&&(!options.catalogOnly||['specification','outline-specification'].includes(f.name)))){let validate;try{validate=ajv.compile(JSON.parse(await safeRead(toolkit,base+'/'+f.schema.path)))}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
  const prefix=f.locator.template.split('{')[0].replace(/\/$/,'');const candidates=await filesWithin(root,prefix);const escaped=f.locator.template.split(/(\{[a-z_]+\})/).map(part=>part.startsWith('{')?'(?<'+part.slice(1,-1)+'>[^/]+)':part.replace(/[.*+?^$()|[\]\\]/g,'\\$&')).join('');const pattern=new RegExp('^'+escaped+'$');
  for(const path of candidates.slice(0,5000)){const match=pattern.exec(path);if(!match)continue;try{const raw=await safeRead(root,path);const data=f.representation==='yaml'?parse(raw):frontmatter(raw).data;if(!data||!validate(data)||!match.groups||data[f.identity.field]!==match.groups.id||!f.lifecycle.states.includes(match.groups.state))throw new Error();for(const b of f.relationships.bindings){if(match.groups[b.name]&&data[b.field]!==match.groups[b.name])throw new Error()}
  if(['agenda','sprint'].includes(f.name)){if(!workspaceId||data.workspace_id!==workspaceId||data.last_updated<data.date_created||f.name==='sprint'&&data.start_date&&data.end_date&&data.end_date<data.start_date)throw new Error()}
- const ref=store.register(root,path,'artifact',String(data.title??data.name??data.id));const references:Reference[]=[];
- data.__digest=createHash('sha256').update(raw).digest('hex');artifacts.push({id:data.id,family:f.name,artifactType:data.artifact_type,title:String(data.title??data.name??data.goal??data.id),schemaVersion:data.schema_version,status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:match.groups.state,path,contentRef:ref,data,references});}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path})}}
+ const ref=options.catalogOnly?undefined:store.register(root,path,'artifact',String(data.title??data.name??data.id));const references:Reference[]=[];
+ data.__digest=createHash('sha256').update(raw).digest('hex');const projected=options.catalogOnly?Object.fromEntries(['id','date_created','last_updated','purpose','component','version'].filter(k=>data[k]!==undefined).map(k=>[k,data[k]])):data;artifacts.push({id:data.id,family:f.name,artifactType:data.artifact_type,title:String(data.title??data.name??data.goal??data.id),schemaVersion:data.schema_version,status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:match.groups.state,path,contentRef:ref,data:projected,references});}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path})}}
  }
  // Never choose one lifecycle location for duplicate family IDs within a binding namespace.
  const duplicates=new Set<string>();const key=(a:Artifact)=>[a.family,a.id,...(loaded.catalog.families.find(f=>f.name===a.family)?.locator.variables??[]).filter(v=>!['id','state'].includes(v)).map(v=>a.data[(loaded.catalog.families.find(f=>f.name===a.family)?.relationships.bindings??[]).find(b=>b.name===v)?.field??v])].join(':');const seen=new Set<string>();for(const a of artifacts){if(seen.has(key(a)))duplicates.add(key(a));seen.add(key(a))}const unique=artifacts.filter(a=>!duplicates.has(key(a)));for(const a of artifacts.filter(a=>duplicates.has(key(a))))diagnostics.push({code:'ARTIFACT_DUPLICATE',message:'Duplicate artifact identity',source:a.path});
- for(const artifact of unique){
+ if(options.catalogOnly)return {artifacts:unique,relationships:[],unresolved:[],diagnostics};
+ for(const artifact of options.expandFiles===false?[]:unique){
   const paths:{path:string;kind?:string}[]=[];
   for(const value of artifact.data.source_knowledge as unknown[]??[]){const p=typeof value==='string'?value:(value as Record<string,unknown>)?.path;if(typeof p==='string')paths.push({path:p,kind:'note'})}
   for(const p of artifact.data.related_handoffs as unknown[]??[])if(typeof p==='string')paths.push({path:p,kind:'executor-result'});
@@ -63,6 +66,16 @@ export async function readOrchestration(root:string,toolkit:string,loaded:{catal
   }
  }
  return {artifacts:unique,...buildRelationships(unique,loaded.catalog),diagnostics};
+}
+
+/** Index metadata is a derived ordering hint only. It never registers content,
+ * resolves identities, supplies workflow authority or substitutes for detail admission. */
+export async function indexedActivity(root:string,catalog:Catalog):Promise<{date?:string;incomplete:boolean}>{
+ let date:string|undefined,time=-Infinity,incomplete=false;
+ for(const f of catalog.families.filter(f=>f.anchor==='workspace_root'&&f.index?.path)){
+  try{const text=await safeRead(root,f.index!.path!);for(const line of text.split('\n').filter(Boolean)){const row=JSON.parse(line);for(const key of ['date_created','last_updated','created_at','updated_at','started_at','accepted_at']){const value=row[key];if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value))continue;const n=activityTimestamp(value);if(Number.isFinite(n)&&n>time){time=n;date=value;}}}}catch{incomplete=true;}
+ }
+ return {date,incomplete};
 }
 
 // Normalized GUI interval input is deliberately separate from toolkit schemas:

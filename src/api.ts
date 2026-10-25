@@ -1,3 +1,4 @@
+import type {BrowserObservation} from '../shared/observation.ts';
 import type { Observation, SprintPolicy, SprintHistoryPage, SprintHistoryQuery, Content, GitDiff, GitHistory, GitRevision, Session, Snapshot } from '../shared/contracts.ts';
 import type { ObservationFacade } from '../server/facade.ts';
 export type RecordObservation=Awaited<ReturnType<ObservationFacade['getRecord']>>;
@@ -10,12 +11,12 @@ export const api={
  session:(signal?:AbortSignal)=>request<Session>('/api/session',signal),
  login:(username:string,password:string)=>request<Session>('/api/auth/login',undefined,{username,password}),
  logout:()=>request<Session>('/api/auth/logout',undefined,{}),
- snapshot:(signal:AbortSignal)=>request<Snapshot>('/api/snapshot',signal),
+ snapshot:(signal:AbortSignal,query?:BrowserObservation)=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query??{}))if(value!==undefined)params.set(key,String(value));return request<Snapshot>('/api/snapshot'+(query?'?'+params:''),signal)},
  record:(workspaceId:string,key:string,signal:AbortSignal)=>request<RecordObservation>('/api/record/'+encodeURIComponent(workspaceId)+'/'+encodeURIComponent(key),signal),
  content:(ref:string,signal:AbortSignal,workspaceId?:string)=>request<Content>('/api/content/'+encodeURIComponent(ref)+(workspaceId?'?'+new URLSearchParams({workspaceId}):''),signal),
- history:(ref:string,signal:AbortSignal)=>request<GitHistory>('/api/git/'+encodeURIComponent(ref)+'/history',signal),
- revision:(ref:string,commit:string,signal:AbortSignal)=>request<GitRevision>('/api/git/'+encodeURIComponent(ref)+'/revision?commit='+encodeURIComponent(commit),signal),
+ history:(ref:string,signal:AbortSignal,workspaceId?:string)=>request<GitHistory>('/api/git/'+encodeURIComponent(ref)+'/history'+(workspaceId?'?'+new URLSearchParams({workspaceId}):''),signal),
+ revision:(ref:string,commit:string,signal:AbortSignal,workspaceId?:string)=>request<GitRevision>('/api/git/'+encodeURIComponent(ref)+'/revision?'+new URLSearchParams({commit,...(workspaceId?{workspaceId}:{})}),signal),
  sprintPolicy:(workspaceId:string,signal:AbortSignal)=>request<Observation<SprintPolicy>>('/api/sprint-policy/'+encodeURIComponent(workspaceId),signal),
  sprintEntries:(workspaceId:string,query:SprintHistoryQuery,signal:AbortSignal)=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query))if(value!==undefined)params.set(key,String(value));return request<Observation<SprintHistoryPage>>('/api/sprint-history/'+encodeURIComponent(workspaceId)+'?'+params,signal)},
- diff:(ref:string,from:string,to:string,signal:AbortSignal)=>request<GitDiff>('/api/git/'+encodeURIComponent(ref)+'/diff?'+new URLSearchParams({from,to}),signal)
+ diff:(ref:string,from:string,to:string,signal:AbortSignal,workspaceId?:string)=>request<GitDiff>('/api/git/'+encodeURIComponent(ref)+'/diff?'+new URLSearchParams({from,to,...(workspaceId?{workspaceId}:{})}),signal)
 };

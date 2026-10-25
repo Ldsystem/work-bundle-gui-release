@@ -20,15 +20,31 @@ function openContained(root:string,input:string):number {
  return fd;
 }
 export function frontmatter(text:string):{data:Record<string,unknown>;body:string} {const m=text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);if(!m)return {data:{},body:text};const d=parse(m[1]);return {data:d&&typeof d==='object'&&!Array.isArray(d)?d:{},body:text.slice(m[0].length)}}
-function noteHeader(fd:number):string {const b=Buffer.alloc(1);let text='';while(text.length<32768&&readSync(fd,b,0,1,null)){text+=b.toString('latin1');if(text.endsWith('\n---\n')||text.endsWith('\n---\r\n'))return Buffer.from(text,'latin1').toString('utf8');}throw new SafeReadError('NOTE_METADATA_UNAVAILABLE')}
+// Retain boundary lengths only, never metadata or permission decisions. Every
+// admission reparses the current header from an independently contained fd.
+const headerBoundaries=new Map<string,number>();
+function noteHeader(fd:number):string {
+ const stat=fstatSync(fd,{bigint:true}),key=[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
+ const known=headerBoundaries.get(key);
+ if(known!==undefined){const buffer=Buffer.alloc(known);let offset=0;while(offset<known){const n=readSync(fd,buffer,offset,known-offset,offset);if(!n)throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');offset+=n;}return buffer.toString('utf8');}
+ const b=Buffer.alloc(1);let text='';
+ while(text.length<32768&&readSync(fd,b,0,1,text.length)){
+  text+=b.toString('latin1');
+  if(text.endsWith('\n---\n')||text.endsWith('\n---\r\n')){if(headerBoundaries.size>=1024)headerBoundaries.delete(headerBoundaries.keys().next().value!);headerBoundaries.set(key,text.length);return Buffer.from(text,'latin1').toString('utf8');}
+ }
+ throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');
+}
 export function noteMetadata(root:string,input:string):Record<string,unknown>{const fd=openContained(root,input);try{const {data}=frontmatter(noteHeader(fd));if(['secret','confidential'].includes(String(data.sensitivity)))throw new SafeReadError('NOTE_EXCLUDED');return data;}finally{closeSync(fd)}}
 export async function safeRead(root:string,input:string,kind?:string):Promise<string>{const fd=openContained(root,input);try{let head='';if(kind==='note'){head=noteHeader(fd);const {data}=frontmatter(head);if(['secret','confidential'].includes(String(data.sensitivity)))throw new SafeReadError('NOTE_EXCLUDED')}
- const pieces:Buffer[]=[];const buffer=Buffer.alloc(32768);let size=Buffer.byteLength(head),n;while((n=readSync(fd,buffer,0,buffer.length,null))>0){size+=n;if(size>LIMIT)throw new SafeReadError();pieces.push(Buffer.from(buffer.subarray(0,n)))}return head+Buffer.concat(pieces).toString('utf8');}finally{closeSync(fd)}}
+ const pieces:Buffer[]=[];const buffer=Buffer.alloc(32768);let size=Buffer.byteLength(head),n;while((n=readSync(fd,buffer,0,buffer.length,size))>0){size+=n;if(size>LIMIT)throw new SafeReadError();pieces.push(Buffer.from(buffer.subarray(0,n)))}return head+Buffer.concat(pieces).toString('utf8');}finally{closeSync(fd)}}
 export function assertSafeFile(root:string,path:string):void {const fd=openContained(root,path);closeSync(fd)}
 export interface ProjectFile { root:string; path:string; repositoryId:string }
 export class ContentStore {
  private refs=new Map<string,{root:string;path:string;kind:Content['kind'];title:string;repositoryId?:string}>();
- register(root:string,path:string,kind:Content['kind'],title:string,repositoryId?:string):string|undefined {try{if(kind==='note')noteMetadata(root,path);else assertSafeFile(root,path);const id=createHash('sha256').update(root+'\0'+path+'\0'+kind+'\0'+(repositoryId??'')).digest('hex').slice(0,32);this.refs.set(id,{root,path,kind,title,repositoryId});return id;}catch{return undefined}}
+ /** A declaration is a stable opaque locator, not content admission. get/project
+  * still enforce containment; public detail readers also re-admit canonical scope. */
+ declare(root:string,path:string,kind:Content['kind'],title:string,repositoryId?:string):string|undefined {try{validateRelative(path);const id=createHash('sha256').update(root+'\0'+path+'\0'+kind+'\0'+(repositoryId??'')).digest('hex').slice(0,32);this.refs.set(id,{root,path,kind,title,repositoryId});return id;}catch{return undefined}}
+ register(root:string,path:string,kind:Content['kind'],title:string,repositoryId?:string):string|undefined {try{if(kind==='note')noteMetadata(root,path);else assertSafeFile(root,path);return this.declare(root,path,kind,title,repositoryId);}catch{return undefined}}
  async get(id:string):Promise<Content>{const item=this.refs.get(id);if(!item)throw new SafeReadError();return {title:item.title,kind:item.kind,path:item.path,...(item.repositoryId?{repositoryId:item.repositoryId,historyAvailable:true}:{}),text:await safeRead(item.root,item.path,item.kind)}}
  project(id:string):ProjectFile {const item=this.refs.get(id);if(!item||item.kind!=='project-file'||!item.repositoryId)throw new SafeReadError();assertSafeFile(item.root,item.path);return {root:item.root,path:item.path,repositoryId:item.repositoryId}}
  location(id:string):{root:string;path:string}|undefined {const item=this.refs.get(id);return item?{root:item.root,path:item.path}:undefined}

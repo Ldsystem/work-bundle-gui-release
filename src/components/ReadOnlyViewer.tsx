@@ -1,3 +1,4 @@
+import {useLiveRefresh} from '../refresh.tsx';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -16,6 +17,7 @@ export function AdmittedMarkdown({content}:{content:Content}){const document=con
 export function AdmittedLinks({links,busy,onFollow}:{links:ContentLink[];busy:boolean;onFollow:(link:ContentLink)=>void}){return <section className="admitted-links" aria-label="Admitted content links"><h4><Link2 size={14} aria-hidden="true"/>Links <span className="mono muted">{links.length}</span></h4>{links.map((link,i)=><div className="link-row" key={link.workspaceId+(link.contentRef??link.recordKey??link.label)+i}><div className="grow"><Clip text={link.label} className="link-label"/>{link.reason&&<p className="warning">{link.reason}</p>}</div>{!link.reason&&(link.contentRef||link.recordKey)&&<button disabled={busy} onClick={()=>onFollow(link)}>Open</button>}</div>)}</section>;}
 
 export default function ReadOnlyViewer({target,onClose,scene=false}:{target:ViewerTarget;onClose:()=>void;scene?:boolean}){
+ const live=useLiveRefresh();const liveRef=useRef(live);liveRef.current=live;const contentLoop=useRef<RefreshLoop<{value:Content;retained:GitHistory|null}>|null>(null);useEffect(()=>contentLoop.current?.setAutomatic(live),[live]);
  const [activeTarget,setActiveTarget]=useState(target);const [back,setBack]=useState<{target:ViewerTarget;mode:'current'|'revision'|'diff';to:string;from:string}[]>([]);const [linkBusy,setLinkBusy]=useState(false);const [linkError,setLinkError]=useState('');const linkRequest=useRef<AbortController|null>(null);const restore=useRef<{mode:'current'|'revision'|'diff';to:string;from:string}|null>(null);
  useEffect(()=>{linkRequest.current?.abort();setActiveTarget(target);setBack([]);setLinkError('');return ()=>linkRequest.current?.abort();},[target.ref,target.workspaceId]);
  const [content,setContent]=useState<Content|null>(null);const [error,setError]=useState('');const [history,setHistory]=useState<GitHistory|null>(null);
@@ -25,18 +27,18 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
  useEffect(()=>{const before=document.activeElement as HTMLElement|null;close.current?.focus({preventScroll:scene});return ()=>{if(before?.isConnected)before.focus();};},[]);
  useEffect(()=>{
   setContent(null);setError('');setHistory(null);setMode(restore.current?.mode??'current');setTo(restore.current?.to??'');setFrom(restore.current?.from??'');restore.current=null;setRevision(null);setDiff(null);
-  const loop=new RefreshLoop({
-   load:async(signal:AbortSignal)=>{const value=await api.content(activeTarget.ref,signal,activeTarget.workspaceId);const retained=value.kind==='project-file'&&value.historyAvailable?await api.history(activeTarget.ref,signal).catch(e=>{if(signal.aborted)throw e;return {state:'unavailable' as const,reason:'History unavailable.',repositoryId:value.repositoryId??'',path:value.path??'',commits:[]};}):null;return {value,retained};},
+  const loop=new RefreshLoop({automatic:liveRef.current,
+   load:async(signal:AbortSignal)=>{const value=await api.content(activeTarget.ref,signal,activeTarget.workspaceId);const retained=value.kind==='project-file'&&value.historyAvailable?await api.history(activeTarget.ref,signal,activeTarget.workspaceId).catch(e=>{if(signal.aborted)throw e;return {state:'unavailable' as const,reason:'History unavailable.',repositoryId:value.repositoryId??'',path:value.path??'',commits:[]};}):null;return {value,retained};},
    commit:({value,retained})=>{setContent(old=>old&&JSON.stringify(old)===JSON.stringify(value)?old:value);setError('');setHistory(retained);if(retained){setTo(old=>old||retained.commits[0]?.id||'');setFrom(old=>old||retained.commits[1]?.id||retained.commits[0]?.id||'');}},
-   fail:e=>setError(e instanceof ApiError&&e.status===401?'Session expired. Sign in again.':'Content refresh unavailable. Retaining the last admitted content while retrying.'),
+   fail:e=>setError(e instanceof ApiError&&e.status===401?'Session expired. Sign in again.':'Content refresh unavailable. Retaining the last admitted content. Reopen to retry.'),
    schedule:work=>setTimeout(work,10000),cancel:timer=>clearTimeout(timer as ReturnType<typeof setTimeout>)
   });
-  const visibility=()=>loop.setActive(!document.hidden);document.addEventListener('visibilitychange',visibility);visibility();
-  return ()=>{document.removeEventListener('visibilitychange',visibility);loop.dispose();};
+  contentLoop.current=loop;const visibility=()=>loop.setActive(!document.hidden);document.addEventListener('visibilitychange',visibility);visibility();if(!liveRef.current)loop.refresh();
+  return ()=>{document.removeEventListener('visibilitychange',visibility);loop.dispose();if(contentLoop.current===loop)contentLoop.current=null;};
  },[activeTarget.ref,activeTarget.workspaceId]);
  useEffect(()=>{
   if(mode==='current'||!to||(mode==='diff'&&!from)){setGitBusy(false);return;}const controller=new AbortController();setGitBusy(true);
-  const work=mode==='revision'?api.revision(activeTarget.ref,to,controller.signal).then(v=>{if(!controller.signal.aborted)setRevision(v);}):api.diff(activeTarget.ref,from,to,controller.signal).then(v=>{if(!controller.signal.aborted)setDiff(v);});
+  const work=mode==='revision'?api.revision(activeTarget.ref,to,controller.signal,activeTarget.workspaceId).then(v=>{if(!controller.signal.aborted)setRevision(v);}):api.diff(activeTarget.ref,from,to,controller.signal,activeTarget.workspaceId).then(v=>{if(!controller.signal.aborted)setDiff(v);});
   void work.catch(()=>{if(!controller.signal.aborted)setError('Requested Git content unavailable.');}).finally(()=>{if(!controller.signal.aborted)setGitBusy(false);});return ()=>controller.abort();
  },[activeTarget.ref,to,from,mode]);
  const follow=async(link:ContentLink)=>{

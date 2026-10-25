@@ -1,3 +1,4 @@
+import {useLiveRefresh} from '../refresh.tsx';
 import {useEffect,useRef,useState} from 'react';
 import type {Observation,SprintEntry,SprintHistoryPage,SprintHistoryQuery,SprintPolicy,Workspace,PlanningLink} from '../../shared/contracts.ts';
 import {api} from '../api.ts';
@@ -15,14 +16,15 @@ export function timelineQuery(scope:'context'|'workspace'|'activity',{recordKey,
 export default function SprintTimeline({workspace,recordKey,stageId,sprintId,contextLabel}:{workspace:Workspace;recordKey?:string;stageId?:string;sprintId?:string;contextLabel?:string}){
  const [scope,setScope]=useState<'context'|'workspace'|'activity'>('context');const [activity,setActivity]=useState('');const [activityDraft,setActivityDraft]=useState('');
  const [policy,setPolicy]=useState<Observation<SprintPolicy>|null>(null);const [page,setPage]=useState<SprintHistoryPage|null>(null);const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [policyError,setPolicyError]=useState('');
- const reader=useRef<SprintHistoryReader|null>(null);
+ const reader=useRef<SprintHistoryReader|null>(null);const live=useLiveRefresh();const liveRef=useRef(live);liveRef.current=live;
+ useEffect(()=>{reader.current?.setActive(live&&!document.hidden&&(scope!=='activity'||!!activity))},[live,scope,activity]);
  const query=timelineQuery(scope,{recordKey,stageId,sprintId},activity);
  const queryKey=JSON.stringify(query);
  useEffect(()=>{
   setPage(null);setError('');setPolicy(null);setPolicyError('');
   const observer=new SprintHistoryReader({policy:signal=>api.sprintPolicy(workspace.id,signal),history:(cursor,signal)=>api.sprintEntries(workspace.id,{...query,...(cursor?{cursor}:{})},signal),onPolicy:setPolicy,onPolicyError:setPolicyError,onPage:(next,append)=>setPage(old=>append?mergeSprintHistory(old,next,true):mergeSprintHistory(old,next)),onError:setError,onBusy:setBusy,schedule:work=>setTimeout(work,10000),cancel:timer=>clearTimeout(timer as ReturnType<typeof setTimeout>)});
   reader.current=observer;
-  const visibility=()=>observer.setActive(!document.hidden&&(scope!=='activity'||!!activity));visibility();document.addEventListener('visibilitychange',visibility);
+  const visibility=()=>observer.setActive(liveRef.current&&!document.hidden&&(scope!=='activity'||!!activity));visibility();document.addEventListener('visibilitychange',visibility);
   return ()=>{document.removeEventListener('visibilitychange',visibility);observer.dispose();reader.current=null};
  },[workspace.id,queryKey]);
  const open=(link:PlanningLink)=>{if(link.recordKey)window.location.hash=planningRecordFragment(link)};

@@ -1,0 +1,41 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';
+import {ObservationFacade} from '../server/facade.ts';import {specification,task} from './fixtures.ts';
+import {parseObservation,activityTimestamp} from '../shared/observation.ts';
+async function fixture(){const root=await mkdtemp(join(tmpdir(),'wb-facade-')),config=join(root,'config'),a=join(root,"A'quoted"),b=join(root,'B');const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};const yaml=async(path:string,data:unknown)=>write(path,stringify(data));for(const [id,path] of [['wb-a',a],['wb-b',b]]){await yaml(join(path,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});await write(join(path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringify(specification('spec-one'))+'---\n# Spec\n[Note](../../../knowledge/notes/note.md)\n[Protected](../../../../credentials/credentials.yaml)');await write(join(path,'.work-bundle/knowledge/notes/note.md'),'---\nid: note-one\ntitle: Note\nsensitivity: normal\ntags: []\n---\n# Note');}
+ await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-a':{workspace_root:a},'wb-b':{workspace_root:b}}});return {root,config,a,b,write,yaml}}
+
+test('closed query refuses invalid selectors before reading',async()=>{
+ for(const query of ['view=dashboard&view=dashboard','view=dashboard&path=x','view=workspace&workspaceId=wb-a&operation=rules&detail=1','view=workspace&workspaceId=../x&operation=rules','view=workspace&workspaceId=wb-a&operation=invalid'])assert.throws(()=>parseObservation(new URLSearchParams(query)));
+ assert.equal(parseObservation(new URLSearchParams()),undefined);
+ assert.deepEqual(parseObservation(new URLSearchParams('view=workspace&workspaceId=wb-a&operation=rules&detail=false')),{view:'workspace',workspaceId:'wb-a',operation:'rules',detail:false});
+ assert.equal(activityTimestamp('2026-02-30'),-Infinity);
+});
+test('summary and selected projections defer unrelated trees; detail re-admits content',async()=>{
+ const f=await fixture();try{
+  await f.write(join(f.a,'.work-bundle/rules/index.yaml'),'rules:\n  - id: local-one\n    path: local.md\n');await f.write(join(f.a,'.work-bundle/rules/local.md'),'Local rule');
+  await f.yaml(join(f.a,'.work-bundle/orchestration/plan/active/plan-one/phase-one/task-one.task.yaml'),task('task-one','plan-one','phase-one',1,['deferred-source.ts']));await f.write(join(f.a,'deferred-source.ts'),'export const canary = true;');
+  const facade=new ObservationFacade({configRoot:f.config,ttlMs:0});
+  const original=fs.openSync;const paths:string[]=[];fs.openSync=((...args:any[])=>{paths.push(String(args[0]));return (original as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();
+  let rules;try{
+   rules=await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'rules'});
+   assert.equal(paths.filter(p=>(p.startsWith(f.a)||p.startsWith(f.b))&&(p.includes('/knowledge/')||p.includes('/orchestration/'))).length,0);
+   assert.equal(paths.filter(p=>p.startsWith(f.b)&&!p.endsWith('/project.yaml')).length,0);
+   assert.equal(rules.workspaces.find(w=>w.id==='wb-a')?.counts.specifications,null);
+   const summary=await facade.observe({view:'dashboard'}),a=summary.workspaces.find(w=>w.id==='wb-a')!;
+   assert.equal(a.counts.specifications,1);assert.equal(a.counts.notes,1);assert.deepEqual(a.artifacts,[]);assert.deepEqual(a.notes,[]);assert.equal(a.specifications[0].contentRef,undefined);
+   assert.ok(!JSON.stringify(summary).includes('# Spec'));assert.ok(!JSON.stringify(summary).includes('# Note'));
+   assert.equal(paths.filter(p=>p.endsWith('task-one.task.yaml')||p.endsWith('deferred-source.ts')).length,0);
+   const catalog=await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'specifications'});assert.equal(catalog.workspaces.find(w=>w.id==='wb-a')?.artifacts.length,1);
+  }finally{fs.openSync=original;syncBuiltinESMExports();}
+  const ref=rules!.workspaces.find(w=>w.id==='wb-a')!.rules.find(r=>r.id==='local-one')!.contentRef!;
+  assert.equal((await facade.browserContent(ref,'wb-a')).text,'Local rule');
+  await f.write(join(f.a,'.work-bundle/rules/index.yaml'),'rules: []');await assert.rejects(()=>facade.browserContent(ref,'wb-a'),/CONTENT_UNAVAILABLE/);
+  const full=await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'specifications',detail:true});assert.ok(full.workspaces.find(w=>w.id==='wb-a')!.artifacts[0].contentRef);assert.ok(full.workspaces.find(w=>w.id==='wb-a')!.artifacts.some(a=>a.family==='task'));
+  assert.ok(full.workspaces.find(w=>w.id==='wb-a')!.artifacts.flatMap(a=>a.references).some(r=>r.label==='deferred-source.ts'&&r.contentRef));
+  await f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-b':{workspace_root:f.b}}});
+  assert.ok(!(await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'rules'})).workspaces.some(w=>w.id==='wb-a'));
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});

@@ -16,6 +16,7 @@ export default function Dashboard({snapshot,navigate,onRead}:{snapshot:Snapshot;
  const endDay=localDay(snapshot.capturedAt);
  return <div className="dashboard">
   <div className="page-heading dash-heading"><h1>Dashboard</h1><p>Captured <time className="mono" dateTime={snapshot.capturedAt}>{formatTimestamp(snapshot.capturedAt)}</time></p></div>
+  {snapshot.request&&<p className="muted">Summary observation. Details load when opened; activity ordering includes available derived index metadata.</p>}
   <KpiStrip snapshot={snapshot}/>
   <WorkspaceFleet workspaces={snapshot.workspaces} endDay={endDay} onOpen={id=>navigate({...initialSelection,view:'workspace',workspaceId:id})}/>
   <ActivityPanel workspaces={snapshot.workspaces} endDay={endDay}/>

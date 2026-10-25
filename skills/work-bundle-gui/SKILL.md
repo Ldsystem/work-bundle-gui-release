@@ -16,6 +16,8 @@ For a registered server that fails initialization, report that exact state and u
 
 Inspect `structuredContent.data.delivery` even when `wb_gui_present` returns `isError:true`. Current handler errors report `not_delivered` before publication and conservatively `unknown` if publication was attempted; these unavailable envelopes omit URL/selection rather than inventing an admitted destination. Schema refusals occur before the handler. Older adapters may return bare error text, which does not identify the failed phase; do not infer delivery from that text. Live calls retain a five-second deadline. `wb_gui_deep_link` sends no page command and is an ordinary read-only lookup, without that presentation deadline; runtime discovery remains separately bounded.
 
+The browser defaults to manual loading. Its Live toggle enables automatic observations and Refresh now makes one scoped read. Explicit MCP presentation still applies in manual mode. Dashboard summaries and catalogs defer detail work; use exact admitted keys for content, and do not treat summary/index observations as authorization or workflow authority.
+
 ## Present the requested content
 
 - Interpret the user's request as a workspace, an existing view (overview/agenda/specifications/knowledge/rules/credentials), and an optional exact artifact or content target. Resolve only missing identities; ask when ambiguity materially changes the destination. Do not enumerate unrelated records or retrieve statistics just to show a page.

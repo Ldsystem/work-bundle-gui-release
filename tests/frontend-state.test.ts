@@ -308,3 +308,37 @@ test('agenda source-note Explore follows its admitted collection and back retain
  const back=selectionHash(previous);const fragment=planningRecordFragment(link);const resolved=await resolvePresentation(decodeSelection(fragment)!,current,noteReaders,new AbortController().signal);
  assert.equal(resolved.selection.operation,'knowledge');assert.equal(resolved.selection.noteId,sourceNote.id);assert.equal(resolved.selection.recordKey,key);assert.equal(decodeSelection(fragment)?.workspaceView,undefined);assert.deepEqual(readSelection(back),previous);
 });
+
+test('manual refresh performs only explicit reads; live pause aborts late commits and visibility stays quiet',async()=>{
+ let loads=0,commits=0;const tasks=new Map<number,()=>void>();let index=0;const signals:AbortSignal[]=[];const resolvers:((value:number)=>void)[]=[];
+ const loop=new RefreshLoop<number>({automatic:false,load:signal=>{loads++;signals.push(signal);return new Promise(resolve=>resolvers.push(resolve))},commit:()=>commits++,fail:()=>{},schedule:work=>{tasks.set(++index,work);return index},cancel:id=>{tasks.delete(id as number)}});
+ loop.setActive(true);assert.equal(loads,0);loop.refresh();assert.equal(loads,1);resolvers.shift()!(1);await new Promise(r=>setImmediate(r));assert.equal(commits,1);assert.equal(tasks.size,0);
+ loop.setActive(false);loop.setActive(true);assert.equal(loads,1);loop.setAutomatic(true);assert.equal(loads,2);loop.setAutomatic(false);assert.equal(signals.at(-1)!.aborted,true);resolvers.shift()!(2);await new Promise(r=>setImmediate(r));assert.equal(commits,1);assert.equal(tasks.size,0);loop.dispose();
+});
+
+import {readLivePreference,observationFor,observationReady} from '../src/refresh.tsx';
+test('manual preference is safe and detail navigation cannot render an unloaded projection as empty',()=>{
+ for(const value of [null,'false','invalid','1'])assert.equal(readLivePreference({getItem:()=>value}),false);
+ assert.equal(readLivePreference({getItem:()=>{throw new Error('storage unavailable')}}),false);assert.equal(readLivePreference({getItem:()=> 'true'}),true);
+ const selection={...initialSelection,view:'workspace' as const,workspaceId:'w',operation:'specifications' as const,specificationPath:'spec.md'};
+ const query=observationFor(selection,'#/workspace');assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation:'specifications',detail:true});
+ const catalog={request:{view:'workspace',workspaceId:'w',operation:'specifications'},workspaces:[{id:'w',available:true,projection:'specifications'}]} as Snapshot;
+ assert.equal(observationReady(catalog,query),false);assert.equal(observationReady({...catalog,workspaces:[{id:'w',available:true,projection:'detail'} as any]},query),true);
+ assert.deepEqual(observationFor(selection,'#/dashboard'),query);
+});
+
+test('completed missing or unavailable exact workspace requests leave loading and render the refusal',()=>{
+ const query={view:'workspace',workspaceId:'w',operation:'specifications',detail:true} as const;
+ for(const workspaces of [[],[{id:'w',available:false,reason:'Binding unavailable'}]])assert.equal(observationReady({request:query,workspaces} as Snapshot,query),true);
+});
+
+test('view-only opaque links keep section projections; opaque targets explicitly demand detail',()=>{
+ for(const operation of ['rules','credentials'] as const){const query=observationFor(initialSelection,encodeSelection({workspaceId:'w',workspaceView:operation}));assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation,detail:false});}
+ assert.equal((observationFor(initialSelection,encodeSelection({workspaceId:'w',recordKey:'a'.repeat(64)})) as {detail?:boolean}).detail,true);
+});
+test('pausing an enabled automatic history read clears busy; explicit retained read remains usable while paused',async()=>{
+ let busy=false;const pending:{signal:AbortSignal;result:ReturnType<typeof deferred<Observation<SprintHistoryPage>>>}[]=[];
+ const reader=new SprintHistoryReader({policy:async()=>policyObservation(true),history:(_cursor,signal)=>{const result=deferred<Observation<SprintHistoryPage>>();pending.push({signal,result});return result.promise},onPolicy:()=>{},onPage:()=>{},onError:()=>{},onPolicyError:()=>{},onBusy:value=>busy=value,schedule:()=>1,cancel:()=>{}});
+ reader.setActive(true);await tick();assert.equal(busy,true);reader.setActive(false);assert.equal(pending[0].signal.aborted,true);assert.equal(busy,false);
+ const manual=reader.read();assert.equal(busy,true);reader.setActive(false);assert.equal(busy,true);pending[1].result.resolve({state:'empty',provenance:{},data:historyPage()});await manual;assert.equal(busy,false);reader.dispose();
+});

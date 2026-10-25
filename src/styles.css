@@ -184,6 +184,7 @@ figure{margin:0}
 /* ---------- Shell ---------- */
 .live-indicator{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--tone) 50%,transparent);background:color-mix(in srgb,var(--tone) 14%,transparent);color:var(--tone-fg);font-size:12px;font-weight:500;white-space:nowrap}
 .live-indicator .dot{width:7px;height:7px}.live-indicator time{color:var(--muted);font-size:11px}
+.refresh-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.refresh-controls button{min-height:44px}.refresh-now{font-size:11px;padding:3px 7px}.live-indicator.is-manual{--tone:var(--muted);--tone-fg:var(--muted)}
 .live-indicator.is-live{--tone:var(--green);--tone-fg:var(--green-fg)}.live-indicator.is-failed{--tone:var(--amber);--tone-fg:var(--amber-fg)}.live-indicator.is-connecting{--tone:var(--muted);--tone-fg:var(--muted)}
 .clock-face{padding:18px 16px 16px;text-align:center;background:linear-gradient(160deg,var(--fill),color-mix(in srgb,var(--fill) 55%,transparent));border-bottom:1px solid var(--border)}
 .clock-face h2{display:flex;justify-content:center;align-items:center;gap:6px;font:500 10.5px/1.5 var(--font-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
