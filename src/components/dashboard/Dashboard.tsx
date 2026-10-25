@@ -1,5 +1,5 @@
 import type {Snapshot} from '../../../shared/contracts.ts';
-import {keyed} from '../../dashboard.ts';
+import {defectIndexIncomplete,keyed,ruleIndexIncomplete} from '../../dashboard.ts';
 import {formatTimestamp} from '../../format.ts';
 import {initialSelection, type Selection} from '../../state.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
@@ -20,7 +20,7 @@ export default function Dashboard({snapshot,navigate,onRead}:{snapshot:Snapshot;
   <WorkspaceFleet workspaces={snapshot.workspaces} endDay={endDay} onOpen={id=>navigate({...initialSelection,view:'workspace',workspaceId:id})}/>
   <ActivityPanel workspaces={snapshot.workspaces} endDay={endDay}/>
   <InvocationPanel inv={snapshot.invocations}/>
-  <div className="dash-pair"><RulePanel rules={snapshot.rules} onRead={onRead}/><DefectPanel defects={snapshot.defects}/></div>
+  <div className="dash-pair"><RulePanel rules={snapshot.rules} incomplete={ruleIndexIncomplete(snapshot)} onRead={onRead}/><DefectPanel defects={snapshot.defects} incomplete={defectIndexIncomplete(snapshot)}/></div>
   <details className="disclosure">
    <summary>Supported contracts and observation diagnostics{snapshot.diagnostics.length>0&&<span className="warning"> · {snapshot.diagnostics.length} diagnostics</span>}</summary>
    <div className="disclosure-body">

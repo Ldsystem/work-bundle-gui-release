@@ -1,4 +1,10 @@
-import type {Defect,Invocations,Rule,Workspace} from '../shared/contracts.ts';
+import type {Defect,Invocations,Rule,Snapshot,Workspace} from '../shared/contracts.ts';
+
+/** Returned records do not establish a complete total when an input index or workspace was unreadable. */
+export const ruleIndexIncomplete=(snapshot:Pick<Snapshot,'diagnostics'|'workspaces'>):boolean=>
+ snapshot.diagnostics.some(d=>d.code==='BOOTSTRAP_UNAVAILABLE'||d.code==='RULE_INDEX_UNAVAILABLE')||snapshot.workspaces.some(w=>!w.available||w.counts.rules===null);
+export const defectIndexIncomplete=(snapshot:Pick<Snapshot,'diagnostics'>):boolean=>
+ snapshot.diagnostics.some(d=>d.code==='BOOTSTRAP_UNAVAILABLE'||d.code==='DEFECT_INDEX_UNAVAILABLE');
 
 const activityFields=['date_created','last_updated','created_at','updated_at','started_at','accepted_at'] as const;
 function activityTime(value:unknown):number {

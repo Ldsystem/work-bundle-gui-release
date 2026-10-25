@@ -11,9 +11,10 @@ import {formatCount} from './display.ts';
 const severityTone=(s:string|null):Tone=>{const v=s?.toLowerCase();return v==='p1'||v==='critical'?'red':v==='p2'||v==='high'?'amber':v==='p3'||v==='medium'?'blue':'muted';};
 const declared=(s:string|null)=>s??'Not declared';
 
-export function DefectPanel({defects}:{defects:Defect[]}){
+export function DefectPanel({defects,incomplete=false}:{defects:Defect[];incomplete?:boolean}){
  const d=defectDistribution(defects),scale=Math.max(1,...d.severities.map(r=>r.total)),sharedStatus=sharedValue(defects,x=>x.status);
- return <HudPanel id="defects" title="Indexed defects" icon={Bug} className="catalog-panel" aside={<Badge tone="amber">{formatCount(d.total)} defects</Badge>}>
+ return <HudPanel id="defects" title="Indexed defects" icon={Bug} className="catalog-panel" aside={<Badge tone={incomplete?'muted':'amber'}>{incomplete&&!d.total?'Unavailable':formatCount(d.total)+(incomplete?' returned':' defects')}</Badge>}>
+  {incomplete&&<p className="panel-foot">{defects.length?'Partial coverage: counts describe returned defects only; the index is unavailable.':'Index unavailable. No defect count can be established.'}</p>}
   <div className="distribution">
    {d.severities.map(row=><div className="dist-row" key={row.severity??'\u0000'}>
     <span className="dist-label"><Badge tone={severityTone(row.severity)}>{declared(row.severity)}</Badge></span>
@@ -23,7 +24,7 @@ export function DefectPanel({defects}:{defects:Defect[]}){
    {d.total>0&&<p className="legend" aria-hidden="true"><LegendItem tone="amber" label="Active" value={d.lifecycle.active}/><LegendItem tone="muted" label="Archived" value={d.lifecycle.archived}/>{d.lifecycle.other>0&&<LegendItem tone="purple" label="Other section" value={d.lifecycle.other}/>}</p>}
    {d.total>0&&<p className="dist-note">Declared status: {sharedStatus?<>{declared(sharedStatus.value)} on all <b className="mono">{formatCount(d.total)}</b> defects</>:d.statuses.map(s=>declared(s.status)+' '+s.count).join(' · ')}</p>}
   </div>
-  <div className="bounded-list defects-list catalog-list" data-testid="defects-list">{!defects.length?<p className="empty">No defects are listed in the current index.</p>:keyed(defects,x=>(x.lifecycle??'')+'\u0000'+x.id).map(({key,item:x})=><div className="catalog-row" key={key}>
+  <div className="bounded-list defects-list catalog-list" data-testid="defects-list">{!defects.length?<p className="empty">{incomplete?'Defect records unavailable.':'No defects are listed in the current index.'}</p>:keyed(defects,x=>(x.lifecycle??'')+'\u0000'+x.id).map(({key,item:x})=><div className="catalog-row" key={key}>
    <div className="catalog-severity"><Badge tone={severityTone(x.severity)}><span className="sr-only">Severity: </span>{declared(x.severity)}</Badge></div>
    <div className="catalog-main"><Clip text={x.id} className="catalog-title"/>{x.deviation&&<Clip text={x.deviation} className="catalog-text"/>}</div>
    <div className="catalog-facts">
