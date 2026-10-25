@@ -30,3 +30,16 @@ test('refresh icon is a trigger only in manual mode and spins only while a load 
  assert.deepEqual(refreshControl({live:true,inFlight:false}),{trigger:false,spinning:false,label:'Live loading is on',title:'Live loading is on'});
  assert.deepEqual(refreshControl({live:true,inFlight:true}),{trigger:false,spinning:true,label:'Loading…',title:'Live loading is on'});
 });
+
+test('long front-matter strings fold individually, including nested values, while short values stay inline',()=>{
+ const long='Long description '.repeat(30)+'<script>unsafe</script>';
+ const html=renderToStaticMarkup(createElement(DocumentMetadata,{metadata:{purpose:long,context:{description:long},short:'Concise value'},raw:'purpose: retained original'}));
+ assert.equal((html.match(/class="metadata-long-value"/g)??[]).length,2);
+ assert.doesNotMatch(html,/<details class="metadata-long-value" open/);
+ assert.equal((html.match(/<summary>Show full value<\/summary>/g)??[]).length,2,'each disclosure has one concise trigger with no duplicated preview');
+ assert.ok(html.includes(long.replace('<script>','&lt;script&gt;').replace('</script>','&lt;/script&gt;')),'full escaped text remains available on expansion');
+ assert.doesNotMatch(html,/<script>/);
+ assert.match(html,/<dd><span title="Concise value">Concise value<\/span><\/dd>/);
+ const boundary=renderToStaticMarkup(createElement(DocumentMetadata,{metadata:{short:'x'.repeat(240),long:'x'.repeat(241)},raw:'boundary'}));
+ assert.equal((boundary.match(/class="metadata-long-value"/g)??[]).length,1);
+});

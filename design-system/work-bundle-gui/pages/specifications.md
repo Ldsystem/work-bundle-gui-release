@@ -27,6 +27,8 @@ fact chips are `Clip`s (`.record-id`, `.clip.fact-chip`), never wrapping ids.
 
 1. Back link, then `.context-breadcrumbs` path chips (`nav` `Specification context`, `aria-current` on the selected crumb).
 2. Heading: `h1` title, mono id, `family · path`, fact badges, purpose, `Read {family}`.
+   Purpose is a keyboard-reachable reading region capped at the smaller of six text lines and
+   `24dvh`; overflowing text scrolls within it. Short purposes keep their natural height.
 3. Authored updates (`SprintTimeline`, `hud-panel`).
 4. Outline specifications: `Declared stages` panel with `.stage-track`. Badge text stays one run:
    `Execution path: …` (or `Not declared`) and `Disposition: …`. `Show stage timeline` keeps

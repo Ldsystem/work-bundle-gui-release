@@ -28,10 +28,15 @@ mono `Read-only` mode and `Close`. Floating viewers use `--shadow-viewer`.
   `aria-hidden` ▾/▴), so the visual order is title + toggle, preview rows, then the folded rows.
   Malformed front matter shows the alert with `Original YAML` open and no fold. Expansion resets per
   opened document (the component is keyed by path + title).
+- String values longer than 240 characters, including nested values, start folded in their own
+  native disclosure: the triangle and `Show full value` / `Show less` form one summary control
+  in the existing accent style, with no duplicated preview. Expansion retains the full escaped value and its whitespace;
+  short values stay inline. This fold is independent of the top-level field disclosure.
 - In `.viewer-body` the section is sticky at the top (`z-index: 2`, opaque `--raised` background,
   soft bottom shadow, plus an opaque `--raised` shadow lifted by `--viewer-pad` that fills the body's
-  top padding so no text shows above it) so it stays reachable while the document scrolls; expanded it caps at `55dvh`
-  and scrolls on its own. Outside the reader (agenda detail, authored history) it is not sticky.
+  top padding so no text shows above it) so it stays reachable while the document scrolls. Its height
+  follows the content, with no panel height cap or separate scrolling region; long values fold
+  individually instead. Outside the reader (agenda detail, authored history) it is not sticky.
 - Admitted links: mono caption with count, `.link-row` (label `Clip`, reason as warning, `Open`).
 
 ## Overrides

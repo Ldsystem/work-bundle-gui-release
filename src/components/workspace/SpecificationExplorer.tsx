@@ -81,7 +81,7 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
    <p className="mono">{selected.id}</p>
    <p className="file-path"><Clip text={selected.family+' · '+selected.path}/></p>
    <ArtifactFacts artifact={selected}/>
-   <p className="spec-purpose-full">{observed(selected.data.purpose)}</p>
+   <p className="spec-purpose-full" role="region" aria-label="Purpose" tabIndex={0}>{observed(selected.data.purpose)}</p>
    {selected.contentRef&&<button onClick={()=>onRead({ref:selected.contentRef!,label:selected.title,type:selected.artifactType,scope:'workspace',workspaceId:w.id})}>Read {selected.family}</button>}
   </div>
   <SprintTimeline key={historyOwner.path+selection.stageId} workspace={w} recordKey={historyOwner.recordKey} stageId={historyOwner.family==='outline-specification'?selection.stageId||undefined:undefined} contextLabel={historyOwner.title+(selection.stageId?' / '+selection.stageId:'')}/>

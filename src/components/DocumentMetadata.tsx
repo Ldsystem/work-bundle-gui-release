@@ -1,7 +1,15 @@
 import {useState} from 'react';
 import {formatTimestamp} from '../format.ts';
+function LongValue({value}:{value:string}){
+ const [expanded,setExpanded]=useState(false);
+ return <details className="metadata-long-value" onToggle={event=>setExpanded(event.currentTarget.open)}>
+  <summary>{expanded?'Show less':'Show full value'}</summary>
+  <div className="metadata-value-full">{value}</div>
+ </details>;
+}
 function Value({value,depth=0,ancestors=[]}:{value:unknown;depth?:number;ancestors?:unknown[]}){
  if(value===null)return <span className="muted">null</span>;
+ if(typeof value==='string'&&value.length>240)return <LongValue value={value}/>;
  if(typeof value!=='object')return <span title={typeof value==='string'?value:undefined}>{typeof value==='string'?(value?formatTimestamp(value):'""'):String(value)}</span>;
  if(depth>8||ancestors.includes(value))return <span className="muted">See original YAML for this nested value.</span>;
  const next=[...ancestors,value];
