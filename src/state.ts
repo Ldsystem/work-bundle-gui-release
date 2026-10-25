@@ -29,6 +29,8 @@ export function elapsedLabel(estimate:ElapsedEstimate|undefined):string {
  if(!estimate||estimate.state!=='available'||estimate.totalMs===null)return 'Unavailable · '+(estimate?.reason??'Start or acceptance endpoint unavailable.');
  const ms=estimate.totalMs;return (ms<1000?ms+' ms':ms<60000?(ms/1000).toFixed(1)+' s':ms<3600000?(ms/60000).toFixed(1)+' min':(ms/3600000).toFixed(2)+' h');
 }
+/** Quick Operations order: two per row in the sidebar grid, so Visible Rules and Credentials share the last row. */
+export const QUICK_OPERATIONS=['overview','specifications','knowledge','agenda','rules','credentials'] as const satisfies readonly Operation[];
 export function admittedSelection(fragment:string):OpaqueSelection|null{return decodeSelection(fragment)}
 export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',stageId:'',activityKey:''};
 // Preserve equal branches at every depth so polling cannot remount viewers or reset a scene.

@@ -1,2 +1,4 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light"><title>WorkBundle · Dashboard</title></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#020817">
+<script>/* Mirrors resolveTheme in theme.ts before CSS paints; key and colours must match THEME_STORAGE_KEY and THEME_COLOR. */(function(){var t=null;try{t=localStorage.getItem('workbundle.theme')}catch(e){}if(t!=='light'&&t!=='dark')t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='light'?'#FFFFFF':'#020817')})()</script>
+<title>WorkBundle · Dashboard</title></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>

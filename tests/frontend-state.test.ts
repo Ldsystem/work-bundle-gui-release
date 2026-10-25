@@ -5,7 +5,7 @@ import { encodeSelection, decodeSelection } from '../shared/navigation.ts';
 import type { Artifact, TimelinePlan, Snapshot } from '../shared/contracts.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SpecificationExplorer } from '../src/App.tsx';
+import { SpecificationExplorer } from '../src/components/workspace/SpecificationExplorer.tsx';
 import TaskTimeline from '../src/components/TaskTimeline.tsx';
 import { AdmittedMarkdown, AdmittedLinks } from '../src/components/ReadOnlyViewer.tsx';
 import * as THREE from 'three';
