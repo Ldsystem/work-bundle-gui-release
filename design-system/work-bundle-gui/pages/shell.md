@@ -6,10 +6,20 @@
 ## Layout
 
 - Header 72px (64px ≤ 900px): brand mark + word, nav pills, then the right-aligned `.header-actions`
-  cluster: live indicator, user, theme toggle, sign out. The cluster is dense: 8px gaps (6px ≤ 640px),
-  live pill padding `2px 8px`, header icon buttons 32px square with 16px icons (never below the 32px
-  hit target; focus-visible outline unchanged).
-- Theme toggle: `.icon-button` immediately before Sign out. Shows `Sun` while dark (action: switch
+  cluster, in order: refresh group, theme toggle, a 1px × 20px `--border` divider (`.account-group::before`),
+  then the account group (username, Sign out). The cluster is dense: 8px gaps (6px ≤ 640px), header
+  icon buttons 32px square with 16px icons (never below the 32px hit target; focus-visible outline
+  unchanged). The username is hidden ≤ 640px; the divider and Sign out stay.
+- Refresh group (`div.live-indicator`, `role="group"`): one tone pill (green live, muted manual, amber
+  failed) holding two 32px-tall buttons. The leading lucide `RefreshCw` button follows
+  `refreshControl({live,inFlight})` (`src/refresh.tsx`, tested): in Manual mode it triggers the
+  existing refresh-now action (`Refresh now`); in Live mode it is `aria-disabled` with title
+  `Live loading is on`. It spins only while a snapshot load is in flight (`Loading…` name); under
+  `prefers-reduced-motion` it does not spin and dims instead. The trailing `Live`/`Manual`/`Refresh
+  failed` + capture-time button keeps toggling live loading (`aria-pressed`). There is no separate
+  `Refresh now` text button. `inFlight` tracks the current load's abort signal in `App`, separate
+  from `loading`, so `#main` is not marked busy by background loads.
+- Theme toggle: `.icon-button` before the divider and account group. Shows `Sun` while dark (action: switch
   to light) and `Moon` while light; `aria-label` and `title` name the action (`Switch to light theme`
   / `Switch to dark theme`). It flips the resolved theme and stores the explicit choice (MASTER
   *Colour tokens*); it adds no motion of its own.
@@ -30,7 +40,7 @@
 | Workspace console rows | `snapshot.workspaces` (registry order) | icon tile (gradient when selected, red when unavailable), `Clip` slug | full slug via overlay on button hover/focus (`Clip focusable={false}`); unavailable reason as visible warning text; `aria-pressed` |
 | Clock | browser time | mono time, date, two tiles | two equal side-by-side cards (`repeat(2,minmax(0,1fr))`) at every width, label above a mono value. Budget at the 280px sidebar: 108px cards, 92px text width after 7px padding, and 13 mono characters at 11.5px (−.01em) need ≈ 89px, so `Asia/Shanghai` and `UTC+08:00` show in full; very long zones truncate via `Clip`. No breakpoint changes the layout |
 | Workspace metadata | `workspace.metadata` | `.kv-list`; no selection → `.panel-state` message | name, ID, mode, industry and metadata version are single-line `Clip`s; declared status wraps; safe `project.yaml` in a disclosure |
-| Live indicator | `snapshot.capturedAt`, refresh error | pill with dot | `Live` / `Refresh failed` / `Connecting` + capture time |
+| Refresh group | `snapshot.capturedAt`, refresh error, live preference, in-flight load | pill: `RefreshCw` button + toggle button | `Live` / `Manual` / `Refresh failed` + capture time; icon named `Refresh now`, `Loading…` or `Live loading is on` |
 
 ## Page-specific rules
 

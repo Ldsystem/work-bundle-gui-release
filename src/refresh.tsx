@@ -5,6 +5,11 @@ import {admittedSelection,type Selection} from './state.ts';
 export const LiveRefresh=createContext(false);
 export const useLiveRefresh=()=>useContext(LiveRefresh);
 export const LIVE_REFRESH_KEY='workbundle.liveRefresh';
+/** Header refresh icon: live mode loads on its own (not a trigger); manual mode loads on click. Spins only while a load is in flight. */
+export function refreshControl({live,inFlight}:{live:boolean;inFlight:boolean}):{trigger:boolean;spinning:boolean;label:string;title:string}{
+ const label=inFlight?'Loading…':'Refresh now';
+ return live?{trigger:false,spinning:inFlight,label:inFlight?label:'Live loading is on',title:'Live loading is on'}:{trigger:true,spinning:inFlight,label,title:inFlight?label:'Refresh now'};
+}
 export function readLivePreference(storage:Pick<Storage,'getItem'>):boolean{try{return storage.getItem(LIVE_REFRESH_KEY)==='true';}catch{return false;}}
 export function observationFor(selection:Selection,fragment:string):BrowserObservation{
  const opaque=admittedSelection(fragment);

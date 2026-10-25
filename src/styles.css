@@ -144,7 +144,7 @@ figure{margin:0}
 .swatch{display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--tone);flex-shrink:0}
 .badge{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:1px 9px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--tone) 50%,transparent);background:color-mix(in srgb,var(--tone) 16%,transparent);color:var(--tone-fg);font-size:12px;font-weight:500;line-height:1.5;white-space:nowrap}
 .badge .dot{width:6px;height:6px}
-.pulse .dot,.live-indicator.is-live .dot{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}
+.pulse .dot{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}
 @keyframes pulse{50%{opacity:.4}}
 .chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:0 8px;border-radius:var(--radius-pill);border:1px solid var(--border);background:var(--fill-soft);color:var(--muted);font-size:11.5px;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
 .legend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:12px;color:var(--muted)}
@@ -183,8 +183,21 @@ figure{margin:0}
 
 /* ---------- Shell ---------- */
 .live-indicator{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--tone) 50%,transparent);background:color-mix(in srgb,var(--tone) 14%,transparent);color:var(--tone-fg);font-size:12px;font-weight:500;white-space:nowrap}
-.live-indicator .dot{width:7px;height:7px}.live-indicator time{color:var(--muted);font-size:11px}
-.refresh-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.refresh-controls button{min-height:44px}.refresh-now{font-size:11px;padding:3px 7px}.live-indicator.is-manual{--tone:var(--muted);--tone-fg:var(--muted)}
+.live-indicator time{color:var(--muted);font-size:11px}.live-indicator.is-manual{--tone:var(--muted);--tone-fg:var(--muted)}
+/* One pill, two controls: the refresh icon (trigger only in manual mode) and the live/manual toggle. */
+div.live-indicator{gap:0;padding:0;overflow:hidden}
+.live-indicator>button{min-height:32px;border:0;border-radius:0;background:transparent;color:inherit;font:inherit}
+.live-indicator>button:hover{background:color-mix(in srgb,var(--tone) 12%,transparent);color:inherit}
+.live-indicator>button[aria-pressed=true]{background:transparent;border-color:transparent;color:inherit}
+.live-indicator>button:focus-visible{outline-offset:-2px}
+.live-indicator>.live-refresh{width:30px;padding:0 0 0 4px}
+.live-indicator>.live-refresh[aria-disabled=true]{cursor:default;background:transparent}
+.live-refresh.is-spinning svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.live-refresh.is-spinning svg{opacity:.55}}
+.live-toggle{gap:6px;padding:0 12px 0 4px}
+.account-group{display:flex;align-items:center;gap:8px}
+.account-group::before{content:'';width:1px;height:20px;margin-right:2px;background:var(--border)}
 .live-indicator.is-live{--tone:var(--green);--tone-fg:var(--green-fg)}.live-indicator.is-failed{--tone:var(--amber);--tone-fg:var(--amber-fg)}.live-indicator.is-connecting{--tone:var(--muted);--tone-fg:var(--muted)}
 .clock-face{padding:18px 16px 16px;text-align:center;background:linear-gradient(160deg,var(--fill),color-mix(in srgb,var(--fill) 55%,transparent));border-bottom:1px solid var(--border)}
 .clock-face h2{display:flex;justify-content:center;align-items:center;gap:6px;font:500 10.5px/1.5 var(--font-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
@@ -353,7 +366,7 @@ figure{margin:0}
  .kpi-strip.kpi-3{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi{padding:12px}.kpi-value{font-size:22px}
  .repo-row{grid-template-columns:1fr;padding-inline:14px}.panel-head,.spec-state{padding-inline:14px}
 }
-@media(max-width:640px){.live-indicator time{display:none}.live-indicator{padding:3px 8px}.clock-time{font-size:26px}}
+@media(max-width:640px){.live-indicator time{display:none}.clock-time{font-size:26px}}
 @media(max-width:420px){.brand>span:last-child{display:none}}
 @media(forced-colors:active){.seg,.cell,.spark-bar,.ring-value,.dot,.swatch{forced-color-adjust:none}.track,.cell,.kpi,.hud-panel,.badge,.chip,.live-indicator{border:1px solid CanvasText}.clip:focus-visible{outline-color:Highlight}}
 
@@ -577,9 +590,20 @@ figure{margin:0}
 .document-metadata dt{font:11.5px/1.5 var(--font-mono);color:var(--muted);overflow-wrap:anywhere}.document-metadata dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .document-metadata ul{margin:0;padding-left:18px}.document-metadata summary{padding:0;min-height:28px}.document-metadata>details{margin-top:10px}
 .document-metadata pre{white-space:pre-wrap;overflow-wrap:anywhere}
+/* The fold toggle sits on the title line: the summary is lifted into the header row, its rows follow the preview rows. */
+.document-metadata{position:relative}.document-metadata:has(>.metadata-more) h4{padding-right:150px}
+.document-metadata>.metadata-more{margin-top:0}
+.metadata-more>summary{position:absolute;top:6px;right:10px;display:flex;align-items:center;min-height:28px;padding:0 4px;list-style:none;color:var(--accent);font-size:11.5px;font-weight:500;cursor:pointer}
+.metadata-more>summary::-webkit-details-marker{display:none}.metadata-more>summary:hover{text-decoration:underline}
+.metadata-more>dl{border-top:1px solid var(--border-soft)}.metadata-more>details{margin-top:10px}
+/* In the reader the front matter stays pinned above the scrolling document; expanded it scrolls on its own.
+   The upward opaque shadow fills the scroll container's top padding so no text shows above the box. */
+.viewer-body{--viewer-pad:14px}
+.viewer-body .document-metadata{position:sticky;top:calc(-1 * var(--viewer-pad));z-index:2;margin-top:0;background:var(--raised);box-shadow:0 6px 14px -8px rgba(2,8,23,.55)}
+.viewer-body .document-metadata.is-expanded{max-height:55dvh;overflow-y:auto;overscroll-behavior:contain}
 @media(max-width:640px){
  .global-viewer-container{inset:74px 10px 10px;width:calc(100vw - 20px)}
- .viewer-shell{max-height:calc(100dvh - 84px)}.viewer-header,.viewer-body{padding:10px}.viewer-footer{padding:8px 10px}.viewer-loading{min-height:min(250px,40dvh)}
+ .viewer-shell{max-height:calc(100dvh - 84px)}.viewer-header,.viewer-body{padding:10px}.viewer-body{--viewer-pad:10px}.viewer-footer{padding:8px 10px}.viewer-loading{min-height:min(250px,40dvh)}
  .document-metadata dl>div{grid-template-columns:minmax(85px,30%) minmax(0,1fr);gap:8px}
 }
 
@@ -607,4 +631,4 @@ figure{margin:0}
 .note-row .record-id{margin:0;font-size:11px}
 .note-meta{display:flex;align-items:center;gap:8px;min-width:0;font-size:11.5px;color:var(--muted)}.note-meta>.clip{flex:1}.note-meta>.badge{flex-shrink:0;font-size:11px}
 @media(max-width:640px){.scene-toolbar{flex-direction:column;align-items:stretch}.scene-toolbar label,.scene-toolbar select{width:100%}.note-directory{grid-template-columns:1fr;padding-inline:14px}}
-@media(max-height:500px){.scene-viewer .viewer-header{padding:6px 10px}.scene-viewer .viewer-body{padding:6px}.scene-viewer .viewer-footer{padding:6px 10px}}
+@media(max-height:500px){.scene-viewer .viewer-header{padding:6px 10px}.scene-viewer .viewer-body{padding:6px;--viewer-pad:6px}.scene-viewer .viewer-footer{padding:6px 10px}}
