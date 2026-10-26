@@ -25,3 +25,11 @@
 
 - Repository list is bounded at `min(50dvh,440px)`; rows keep registry order and repository id keys.
 - The `Explore specifications` action navigates exactly as before (`operation: 'specifications'`).
+
+## Proposed: repository inventory metric (stage 1, preview only)
+
+Not yet on this surface. `RepositoryOverviewSample` renders the proposal in the development preview (`#/preview/repository`); the live `Overview.tsx` is unchanged until stage 2 supplies the observation contract.
+
+- One `.repo-inventory` line per repository row, spanning both columns below the latest commit: `GitBranch` icon + `inventoryMetricText` parts, e.g. `5 checkouts · 6 branches · 1 with changes · 3 unattributed`.
+- Zero parts are omitted; an empty inventory reads `No branches or checkouts`; an unavailable repository reads `Inventory unavailable` (muted), never zero counts.
+- `with changes` uses the amber foreground; the other parts stay neutral. No tone is used for counts alone. See `pages/repository.md` for the derivations.
