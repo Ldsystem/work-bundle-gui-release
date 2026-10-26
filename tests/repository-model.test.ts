@@ -92,5 +92,5 @@ test('the repository preview is mounted only in development builds',()=>{
  const main=readFileSync(new URL('../src/main.tsx',import.meta.url),'utf8');
  assert.match(main,/import\.meta\.env\.DEV&&location\.hash\.startsWith\('#\/preview\/repository'\)\)import\('\.\/preview\/RepositoryPreview\.tsx'\)/);
  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
- assert.ok(!app.includes('repository/'),'App does not import stage-1 modules');
+ assert.ok(!app.includes('fixtures'),'production App does not import development fixtures');
 });

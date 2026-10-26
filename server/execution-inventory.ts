@@ -12,34 +12,48 @@ const reasons = new Set<string>(producerReasons);
 
 /** Schema validates bytes; these checks admit reference locators against the
  * installed canonical family templates without loading any artifact body. */
-function reference(ref: OwnerReference, catalog: Catalog, taskId?: string): void {
+interface ChainParents { planId?: string; phaseId?: string; taskId?: string }
+function reference(ref: OwnerReference, catalog: Catalog, parents: ChainParents): void {
  validateRelative(ref.path);
  const family = catalog.families.find(family => family.name === ref.type && family.anchor === 'workspace_root');
  if (!family || !family.lifecycle.states.includes(ref.state)) throw new Error('ATTRIBUTION_UNAVAILABLE');
- const bindings: Record<string, string | null | undefined> = { id: ref.id, state: ref.state, plan: ref.plan_id, phase: ref.phase_id, task: taskId };
+ const bindings: Record<string, string | null | undefined> = { id: ref.id, state: ref.state, plan: ref.plan_id, phase: ref.phase_id, task: parents.taskId };
  const expected = family.locator.template.replace(/\{([a-z_]+)\}/g, (_, name: string) => {
   if (!bindings[name]) throw new Error('ATTRIBUTION_UNAVAILABLE');
   return bindings[name]!;
  });
  if (expected !== ref.path) throw new Error('ATTRIBUTION_UNAVAILABLE');
- if (family.locator.variables.includes('plan') !== (ref.plan_id !== null) || family.locator.variables.includes('phase') !== (ref.phase_id !== null)) throw new Error('ATTRIBUTION_UNAVAILABLE');
+ if (family.locator.variables.includes('plan') !== (ref.plan_id !== null)) throw new Error('ATTRIBUTION_UNAVAILABLE');
+ const phaseInLocator = family.locator.variables.includes('phase');
+ // Executor results carry their native phase parent independently of their
+ // plan/task locator. Admit that family-specific metadata only against the
+ // exact resolved chain phase; other extra qualifiers remain invalid.
+ const executorPhase = ref.type === 'executor-result' && ref.phase_id !== null && parents.phaseId !== undefined && ref.phase_id === parents.phaseId;
+ if (phaseInLocator ? ref.phase_id === null : ref.phase_id !== null && !executorPhase) throw new Error('ATTRIBUTION_UNAVAILABLE');
+ if (ref.plan_id !== null && parents.planId !== undefined && ref.plan_id !== parents.planId || ref.phase_id !== null && parents.phaseId !== undefined && ref.phase_id !== parents.phaseId) throw new Error('ATTRIBUTION_UNAVAILABLE');
 }
 function chain(value: OwnerChain, catalog: Catalog): void {
- const taskId = value.task.state === 'known' ? value.task.value.id : undefined;
+ const parents: ChainParents = {
+  taskId: value.task.state === 'known' ? value.task.value.id : undefined,
+  planId: value.plan.state === 'known' ? value.plan.value.id : undefined,
+  phaseId: value.phase.state === 'known' ? value.phase.value.id : undefined,
+ };
  for (const [field, type] of [['outline', 'outline-specification'], ['specification', 'specification'], ['plan', 'root-plan'], ['phase', 'phase'], ['task', 'task']] as const) {
   const fact = value[field];
   if (fact.state === 'known' && fact.value) {
    if (fact.value.type !== type) throw new Error('ATTRIBUTION_UNAVAILABLE');
-   reference(fact.value, catalog, taskId);
-   if (value.plan.state === 'known' && fact.value.plan_id && fact.value.plan_id !== value.plan.value.id || value.phase.state === 'known' && fact.value.phase_id && fact.value.phase_id !== value.phase.value.id) throw new Error('ATTRIBUTION_UNAVAILABLE');
+   reference(fact.value, catalog, parents);
   }
  }
- for (const ref of value.executor_results.items) { if (ref.type !== 'executor-result') throw new Error('ATTRIBUTION_UNAVAILABLE'); reference(ref, catalog, taskId); }
+ for (const ref of value.executor_results.items) { if (ref.type !== 'executor-result') throw new Error('ATTRIBUTION_UNAVAILABLE'); reference(ref, catalog, parents); }
  for (const accepted of value.accepted_results.items) {
-  if (accepted.reference.type !== 'accepted-task-result') throw new Error('ATTRIBUTION_UNAVAILABLE'); reference(accepted.reference, catalog, taskId);
-  if (accepted.acceptance_commit.state === 'known') { if (accepted.acceptance_commit.value.review.type !== 'implementation-review') throw new Error('ATTRIBUTION_UNAVAILABLE'); reference(accepted.acceptance_commit.value.review, catalog, taskId); }
+  if (accepted.reference.type !== 'accepted-task-result') throw new Error('ATTRIBUTION_UNAVAILABLE'); reference(accepted.reference, catalog, parents);
+  if (accepted.acceptance_commit.state === 'known') { if (accepted.acceptance_commit.value.review.type !== 'implementation-review') throw new Error('ATTRIBUTION_UNAVAILABLE'); reference(accepted.acceptance_commit.value.review, catalog, parents); }
  }
- if (value.activity_at.state === 'known' && value.activity_at.value.source === 'accepted-result') reference(value.activity_at.value.reference, catalog, taskId);
+ if (value.activity_at.state === 'known' && value.activity_at.value.source === 'accepted-result') {
+  if (value.activity_at.value.reference.type !== 'accepted-task-result') throw new Error('ATTRIBUTION_UNAVAILABLE');
+  reference(value.activity_at.value.reference, catalog, parents);
+ }
 }
 function safeScalars(value: unknown, depth = 0): void {
  if (depth > 32) throw new Error('ATTRIBUTION_UNAVAILABLE');

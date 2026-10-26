@@ -2,17 +2,18 @@ import { decodeSelection, encodeSelection, type Selection as OpaqueSelection } f
 import type { Artifact, TimelinePlan, TimelineTask, ElapsedEstimate, Note, Snapshot } from '../shared/contracts.ts';
 
 export type Operation = import('../shared/navigation.ts').WorkspaceView;
-export interface Selection { view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string; specificationPath:string; specificationFamily:string; artifactPath:string; artifactFamily:string; planPath:string; phasePath:string; taskPath:string; breadcrumbs:string[]; recordKey:string; specificationKey:string; taskKey:string; agendaTab:'entries'|'sprints'; agendaLayout:'list'|'board'; agendaStatus:string; sprintId:string; stageId:string; activityKey:string }
-export const initialSelection:Selection={view:'dashboard',workspaceId:'',operation:'overview',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',agendaTab:'entries',agendaLayout:'list',agendaStatus:'',sprintId:'',stageId:'',activityKey:''};
-const operations:Operation[]=['overview','agenda','specifications','knowledge','rules','credentials'];
+export interface Selection { view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string; specificationPath:string; specificationFamily:string; artifactPath:string; artifactFamily:string; planPath:string; phasePath:string; taskPath:string; breadcrumbs:string[]; recordKey:string; specificationKey:string; taskKey:string; agendaTab:'entries'|'sprints'; agendaLayout:'list'|'board'; agendaStatus:string; sprintId:string; stageId:string; activityKey:string;repositoryId:string;itemKey:string;commit:string;path:string }
+export const initialSelection:Selection={view:'dashboard',workspaceId:'',operation:'overview',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',agendaTab:'entries',agendaLayout:'list',agendaStatus:'',sprintId:'',stageId:'',activityKey:'',repositoryId:'',itemKey:'',commit:'',path:''};
+const operations:Operation[]=['overview','agenda','specifications','knowledge','rules','credentials','repository'];
 export function readSelection(hash:string):Selection {
- const opaque=decodeSelection(hash);if(opaque)return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'specifications',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??''};
+ const opaque=decodeSelection(hash);if(opaque)return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'specifications',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''};
  const [route,query='']=hash.replace(/^#/,'').split('?');const p=new URLSearchParams(query);
  return {...initialSelection,view:route==='/workspace'?'workspace':'dashboard',workspaceId:p.get('workspace')??'',operation:operations.includes(p.get('op') as Operation)?p.get('op') as Operation:'overview',specificationId:p.get('spec')??'',taskId:p.get('task')??'',category:p.get('category')??'',itemRef:p.get('item')??'',noteId:p.get('note')??'',knowledgeView:p.get('kview')==='tags'?'tags':'notes',knowledgeTag:p.get('tag')??'',agendaTab:p.get('atab')==='sprints'?'sprints':'entries',agendaLayout:p.get('layout')==='board'?'board':'list',agendaStatus:p.get('status')??'',sprintId:p.get('sprint')??'',stageId:p.get('stage')??'',activityKey:p.get('activity')??'',...Object.fromEntries(exactFields.map(key=>[key,p.get(key)??''])),breadcrumbs:readBreadcrumbs(p.get('trail'))};
 }
 const exactFields=['specificationPath','specificationFamily','artifactPath','artifactFamily','planPath','phasePath','taskPath'] as const;
 function readBreadcrumbs(raw:string|null):string[]{try{const v=JSON.parse(raw??'[]');return Array.isArray(v)&&v.every(x=>typeof x==='string')?v:[]}catch{return []}}
 export function selectionHash(s:Selection):string {
+ if(s.view==='workspace'&&s.operation==='repository')return encodeSelection({workspaceId:s.workspaceId,workspaceView:'repository',...(s.repositoryId?{repositoryId:s.repositoryId}:{}),...(s.itemKey?{itemKey:s.itemKey}:{}),...(s.commit?{commit:s.commit}:{}),...(s.path?{path:s.path}:{})});
  if(s.view==='workspace'&&(s.recordKey||s.specificationKey||s.taskKey))return encodeSelection({workspaceId:s.workspaceId,workspaceView:s.operation,...(s.recordKey?{recordKey:s.recordKey}:{}),...(s.specificationKey?{specificationKey:s.specificationKey}:{}),...(s.taskKey?{taskKey:s.taskKey}:{}),...(s.itemRef?{contentRef:s.itemRef}:{})});
  const p=new URLSearchParams();for(const [key,value] of Object.entries({workspace:s.workspaceId,op:s.operation==='overview'?'':s.operation,spec:s.specificationId,task:s.taskId,category:s.category,item:s.itemRef,note:s.noteId,kview:s.knowledgeView==='notes'?'':s.knowledgeView,tag:s.knowledgeTag,atab:s.agendaTab==='entries'?'':s.agendaTab,layout:s.agendaLayout==='list'?'':s.agendaLayout,status:s.agendaStatus,sprint:s.sprintId,stage:s.stageId,activity:s.activityKey}))if(value)p.set(key,value);
  for(const key of exactFields)if(s[key])p.set(key,s[key]);if(s.breadcrumbs.length)p.set('trail',JSON.stringify(s.breadcrumbs));
@@ -32,7 +33,7 @@ export function elapsedLabel(estimate:ElapsedEstimate|undefined):string {
 /** Quick Operations order: two per row in the sidebar grid, so Visible Rules and Credentials share the last row. */
 export const QUICK_OPERATIONS=['overview','specifications','knowledge','agenda','rules','credentials'] as const satisfies readonly Operation[];
 export function admittedSelection(fragment:string):OpaqueSelection|null{return decodeSelection(fragment)}
-export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',stageId:'',activityKey:''};
+export const clearExploration={specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',stageId:'',activityKey:'',repositoryId:'',itemKey:'',commit:'',path:''};
 // Preserve equal branches at every depth so polling cannot remount viewers or reset a scene.
 function share(old:unknown,next:unknown):unknown {
  if(Object.is(old,next))return old;
@@ -150,4 +151,40 @@ export class SprintHistoryReader {
  }
  cancel(){this.generation++;this.manual?.abort();this.manual=null;this.paused=true;this.sync();this.options.onBusy(false)}
  dispose(){this.disposed=true;this.generation++;this.manual?.abort();this.policyLoop.dispose();this.historyLoop.dispose()}
+}
+
+/** One selection-bound read slot. Clear before loading; even non-cooperative transports cannot publish late results. */
+export class RepositoryReadSlot<T> {
+ private generation=0;private controller:AbortController|null=null;
+ constructor(private commit:(value:T|null)=>void,private fail:(error:unknown)=>void=()=>{}){}
+ cancel(){this.generation++;this.controller?.abort();this.controller=null;}
+ async read(load:(signal:AbortSignal)=>Promise<T>):Promise<void>{
+  this.cancel();const generation=this.generation,controller=new AbortController();this.controller=controller;this.commit(null);
+  try{const value=await load(controller.signal);if(!controller.signal.aborted&&generation===this.generation)this.commit(value)}
+  catch(error){if(!controller.signal.aborted&&generation===this.generation)this.fail(error)}
+ }
+ dispose(){this.cancel();}
+}
+
+/** Cost follows explicit selection. Inventory and Overview are loaded separately. */
+export function repositoryReadIntents(selection:Pick<Selection,'workspaceId'|'repositoryId'|'itemKey'|'commit'|'path'>):import('../shared/repository.ts').RepositoryQuery[]{
+ const {workspaceId,repositoryId,itemKey,commit,path}=selection;if(!repositoryId)return [];
+ const result:import('../shared/repository.ts').RepositoryQuery[]=[];
+ if(itemKey)result.push({workspaceId,repositoryId,operation:'log',itemKey});
+ if(commit){result.push({workspaceId,repositoryId,operation:'commit',commit});const directory=path.endsWith('/')?path.slice(0,-1):path.includes('/')?path.slice(0,path.lastIndexOf('/')):'';result.push({workspaceId,repositoryId,operation:'tree',commit,...(directory?{directory}:{})});if(path&&!path.endsWith('/'))result.push({workspaceId,repositoryId,operation:'blob',commit,path,offset:0,maxChars:65536});}
+ return result;
+}
+
+/** Display options only. Selecting one still requires fresh server admission. */
+export function repositoryOptions(workspace:Pick<import('../shared/contracts.ts').Workspace,'repositories'|'metadata'>):string[]{
+ const declared=Array.isArray(workspace.metadata.source_repositories)?workspace.metadata.source_repositories:[];
+ return [...new Set([...workspace.repositories.map(r=>r.id),...declared.flatMap(value=>value&&typeof value==='object'&&'id'in value&&typeof value.id==='string'?[value.id]:[])])].filter(id=>/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(id));
+}
+
+export interface RepositoryInventoryPage {scope:string;cursor?:string;anchor?:string}
+/** One current inventory position; this stores navigation selectors, never repository data or admission. */
+export class RepositoryInventoryPager {
+ constructor(private page:RepositoryInventoryPage){}
+ current(scope:string,itemKey:string):RepositoryInventoryPage{if(this.page.scope!==scope)this.page={scope,anchor:itemKey||undefined};return this.page;}
+ set(page:RepositoryInventoryPage):void{this.page=page;}
 }

@@ -59,7 +59,7 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
    if(!presentation.granted)throw new Error('PRESENTATION_GRANT_REQUIRED');
    const deadline=Date.now()+5000,signal=context.mcpReq.signal;
    const handle=await discover({deadline,signal});
-   const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef},handle.origin),deadline,signal);
+   const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path},handle.origin,signal),deadline,signal);
    if(signal?.aborted)throw new Error('PRESENTATION_CANCELLED');
    if(Date.now()>=deadline)throw new Error('PRESENTATION_EXPIRED');
    if(!presentation.publish)return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PUBLISHER_UNAVAILABLE'}}};

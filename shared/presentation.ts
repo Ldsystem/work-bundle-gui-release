@@ -1,20 +1,21 @@
 import * as z from 'zod/v4';
-import { contentRefSchema,recordKeySchema,selectionSchema,workspaceIdSchema,workspaceViewSchema } from './navigation.ts';
+import { contentRefSchema,recordKeySchema,selectionSchema,workspaceIdSchema,workspaceViewSchema,repositorySelectionFields,validRepositoryTarget } from './navigation.ts';
 
 const error='INVALID_ARGUMENTS';
 export const presentationClientIdSchema=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[A-Za-z0-9_-]+$/,{error});
-export const presentationTargetSchema=z.strictObject({recordKey:recordKeySchema.optional(),contentRef:contentRefSchema.optional()},{error})
- .refine(target=>target.recordKey===undefined||target.contentRef===undefined,{error});
+export const presentationTargetSchema=z.strictObject({recordKey:recordKeySchema.optional(),contentRef:contentRefSchema.optional(),...repositorySelectionFields},{error})
+ .refine(target=>(target.recordKey===undefined||target.contentRef===undefined)&&validRepositoryTarget(target),{error});
 export const presentationInputSchema=z.strictObject({
  workspaceId:workspaceIdSchema,
  view:workspaceViewSchema,
  recordKey:recordKeySchema.optional(),
  contentRef:contentRefSchema.optional(),
+ ...repositorySelectionFields,
  clientId:presentationClientIdSchema.optional(),
-},{error}).refine(input=>input.recordKey===undefined||input.contentRef===undefined,{error});
+},{error}).refine(input=>(input.recordKey===undefined||input.contentRef===undefined)&&validRepositoryTarget(input)&&(!input.repositoryId||input.view==='repository')&&(input.view!=='repository'||!input.recordKey&&!input.contentRef),{error});
 export type PresentationInput=z.output<typeof presentationInputSchema>;
 export type PresentationTarget=z.output<typeof presentationTargetSchema>;
-export const presentationSelectionSchema=selectionSchema.extend({workspaceView:workspaceViewSchema});
+export const presentationSelectionSchema=selectionSchema.safeExtend({workspaceView:workspaceViewSchema});
 export type PresentationSelection=z.output<typeof presentationSelectionSchema>;
 export const presentationDeliverySchema=z.strictObject({
  status:z.enum(['applied','not_delivered','rejected','unknown']),

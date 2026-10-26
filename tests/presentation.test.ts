@@ -50,3 +50,28 @@ test('a refused TCP connection is not delivered while sent-then-lost and timeout
  }finally{await f.close()}});
 
 test('private locator binds the selected runtime instance and cleanup preserves a replacement',async()=>{const f=await fixture();try{const path=join(f.stateRoot,'presentation-'+new URL(f.origin).port+'.json');const locator=JSON.parse(readFileSync(path,'utf8'));assert.deepEqual(Object.keys(locator).sort(),['capability','instance_id','origin']);assert.equal(locator.instance_id,'fixture-instance');let calls=0;await f.page(()=>{calls++;return {status:'applied'}});const wrong=createPresentationPublisher(f.stateRoot,f.origin,'replacement-instance');const refused=await wrong({workspaceId:'wb-a',view:'overview'},f.destination);assert.deepEqual(refused.data.delivery,{status:'not_delivered',reason:'PUBLISHER_UNAVAILABLE'});assert.equal(calls,0);assert.equal(JSON.stringify(refused).includes(locator.capability),false);writeFileSync(path,JSON.stringify({...locator,instance_id:'replacement-instance'}));await f.closeApp();assert.equal(JSON.parse(readFileSync(path,'utf8')).instance_id,'replacement-instance')}finally{await f.close()}});
+
+import {execFileSync} from 'node:child_process';
+import {realpathSync,mkdirSync} from 'node:fs';
+import {ObservationFacade as RepositoryFacade} from '../server/facade.ts';
+import {repositoryItemKey,type RepositoryContext} from '../server/repository.ts';
+test('repository presentation admits bare item without graph/status/producer/history and reads only explicitly selected content',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'wb-repository-present-'));
+ const git=(args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0'}}).trim();
+ try{
+  git(['init','-b','main']);writeFileSync(join(root,'file.ts'),'export const fixture = true;\n');git(['add','file.ts']);git(['-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid','commit','-m','synthetic']);
+  const commit=git(['rev-parse','HEAD']),context:RepositoryContext={workspaceId:'wb-a',workspaceRoot:root,toolkit:root,configRoot:root,catalog:{} as any,members:[{id:'member',root,expectedCommonDir:realpathSync(join(root,'.git')),defaultBranch:'main'}]};
+  const facade=new RepositoryFacade({configRoot:join(root,'absent'),repository:{producer:async()=>assert.fail('presentation must not resolve producer')}});
+  let metadataReads=0;facade.snapshot=async()=>assert.fail('repository presentation must not traverse the graph');
+  facade.reader.snapshot=async(_id,projection)=>{assert.equal(projection,'registry');metadataReads++;return {workspaces:[{id:'wb-a',available:true}]} as any;};
+  facade.reader.repositoryContext=()=>context;
+  const reads:any[]=[];facade.repositories.read=async(query,_context,signal)=>{reads.push(query);assert.ok(!signal?.aborted);return {state:'available',provenance:{},data:{} as any};};
+  const itemKey=repositoryItemKey(context,'member','refs/heads/main');
+  const bare=await facade.presentDestination('wb-a','repository',{repositoryId:'member',itemKey});assert.equal(bare.data.selection.itemKey,itemKey);assert.equal(reads.length,0);assert.equal(metadataReads,1);
+  await facade.presentDestination('wb-a','repository',{repositoryId:'member',itemKey,commit});assert.equal(reads.at(-1).operation,'commit');
+  await facade.presentDestination('wb-a','repository',{repositoryId:'member',itemKey,commit,path:'src/'});assert.deepEqual(reads.at(-1),{workspaceId:'wb-a',repositoryId:'member',operation:'tree',commit,directory:'src',limit:1});
+  await facade.presentDestination('wb-a','repository',{repositoryId:'member',itemKey,commit,path:'file.ts'});assert.equal(reads.at(-1).operation,'blob');assert.equal(reads.at(-1).maxChars,1);assert.ok(reads.every(q=>q.operation!=='log'));
+  const count=reads.length;await assert.rejects(()=>facade.presentDestination('wb-a','repository',{repositoryId:'member',itemKey:'f'.repeat(64)}));assert.equal(reads.length,count);
+  await assert.rejects(()=>facade.presentDestination('wb-a','overview',{repositoryId:'member'}));
+ }finally{rmSync(root,{recursive:true,force:true})}
+});

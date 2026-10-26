@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, mkdir, writeFile, readFile, rm, symlink, unlink } from 'node:fs/promises';
+import { mkdtemp, realpath, mkdir, writeFile, readFile, rm, symlink, unlink, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -35,6 +35,14 @@ test('safe deleted historical text is exact and protected/hostile reads never ru
   const start=calls.length;assert.equal((await f.read({operation:'blob',commit:first,path:'credentials/private.txt'})).state,'unavailable');assert.equal(calls.length,start,'deny protected selector before any Git child');
   await assert.rejects(()=>readFile(marker),{code:'ENOENT'});assert.deepEqual(await readFile(join(f.member,'.git/index')),before);assert.ok(calls.every(args=>!args.includes('status')),'history does not load status');
  } finally {await f.clean()}
+});
+test('a hardlinked current counterpart blocks historical blob bodies while safe deletion remains eligible',async()=>{
+ let bodyReads=0;const f=await fixture({git:{spawn:(command,args,options)=>{if(args.includes('cat-file')&&args.includes('blob'))bodyReads++;return spawn(command,[...args],options)}}});
+ try{
+  const commit=await f.commit('safe.txt','Historical safe text');await unlink(join(f.member,'safe.txt'));await mkdir(join(f.member,'credentials'));await writeFile(join(f.member,'credentials/synthetic.txt'),'SYNTHETIC_PROTECTED_FIXTURE');await link(join(f.member,'credentials/synthetic.txt'),join(f.member,'safe.txt'));
+  const denied=await f.read({operation:'blob',commit,path:'safe.txt'});assert.equal(denied.state,'unavailable');assert.equal(denied.reason,'CONTENT_EXCLUDED');assert.equal(bodyReads,0,'current hardlink refusal precedes Git blob body access');
+  await unlink(join(f.member,'safe.txt'));const deleted=await f.read({operation:'blob',commit,path:'safe.txt'});assert.equal(deleted.state,'available');assert.ok((deleted.data as any).text==='Historical safe text');assert.equal(bodyReads,1);
+ }finally{await f.clean()}
 });
 test('topological pages retain captured roots beyond 100 commits and reject substituted or unreachable cursors',async()=>{
  const f=await fixture();try{

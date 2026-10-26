@@ -1,3 +1,5 @@
+import {useRepositoryRead,type RepositorySummaryPage} from '../repository/RepositoryController.tsx';
+import {RepositoryInventoryMetric} from '../repository/RepositoryInventoryMetric.tsx';
 import {BookOpen, ChevronRight, FileText, GitBranch, GitCommitHorizontal, KeyRound, ShieldCheck} from 'lucide-react';
 import type {Workspace} from '../../../shared/contracts.ts';
 import {repositoryState, ruleDistribution} from '../../dashboard.ts';
@@ -13,10 +15,12 @@ import {StackedBar} from '../viz/StackedBar.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
 import {RepositoryHealth, repositoryLabel, repositoryTone} from './repository.tsx';
 
-function Repositories({workspace:w}:{workspace:Workspace}){
+function Repositories({workspace:w,navigate,refresh}:{workspace:Workspace;navigate:(p:Partial<Selection>)=>void;refresh:string}){
+ const summaries=useRepositoryRead<RepositorySummaryPage>({workspaceId:w.id,operation:'summary'},refresh,'items');
  return <HudPanel id="repositories" title="Source repositories" icon={GitBranch} className="repo-panel" aside={<RepositoryHealth repositories={w.repositories}/>}>
   {!w.repositories.length?<p className="empty">No source members are declared.</p>:<ul className="bounded-list repo-list">{w.repositories.map(r=>{const state=repositoryState(r),commit=r.latestCommit;return <li className="repo-row" key={r.id}>
-   <div className="repo-id"><Clip text={r.id} className="catalog-title"/><Badge tone={repositoryTone[state]} dot><span className="sr-only">{state==='unavailable'?'Repository: ':'Working tree: '}</span>{repositoryLabel[state]}</Badge></div>
+   <div className="repo-id"><button className="catalog-title" onClick={()=>navigate({operation:'repository',repositoryId:r.id,itemKey:'',commit:'',path:''})}><Clip text={r.id} focusable={false}/></button><Badge tone={repositoryTone[state]} dot><span className="sr-only">{state==='unavailable'?'Repository: ':'Working tree: '}</span>{repositoryLabel[state]}</Badge></div>
+   <RepositoryInventoryMetric counts={summaries.value?.items.find(v=>v.repositoryId===r.id)?.counts} loading={summaries.busy}/>
    {!r.available?<p className="warning repo-reason">{r.reason??'Reason unavailable'}</p>:<>
     <dl className="repo-facts">
      <div><dt>Branch</dt><dd><Clip text={r.branch??'Unavailable'} className="mono"/></dd></div>
@@ -41,7 +45,7 @@ function SpecificationState({workspace:w,onExplore}:{workspace:Workspace;onExplo
  </HudPanel>;
 }
 
-export function Overview({workspace:w,navigate}:{workspace:Workspace;navigate:(p:Partial<Selection>)=>void}){
+export function Overview({workspace:w,navigate,refresh=''}:{workspace:Workspace;navigate:(p:Partial<Selection>)=>void;refresh?:string}){
  const rules=ruleDistribution(w.rules),rulesMatch=w.counts.rules!==null&&w.counts.rules===rules.total&&rules.total>0;
  const credentials=w.credentials.state==='unavailable'?'Index unavailable':w.credentials.generatedAt?'Generated '+shortDate(w.credentials.generatedAt):'Generation time unavailable';
  return <div className="workspace-view">
@@ -56,7 +60,7 @@ export function Overview({workspace:w,navigate}:{workspace:Workspace;navigate:(p
    <KpiTile label="Credential index entries" icon={KeyRound} tone="amber" value={formatCount(w.counts.credentials)} detail={credentials}/>
   </dl>
   <div className="overview-grid">
-   <Repositories workspace={w}/>
+   <Repositories workspace={w} navigate={navigate} refresh={refresh}/>
    <SpecificationState workspace={w} onExplore={()=>navigate({operation:'specifications'})}/>
   </div>
   <SprintTimeline key={w.id} workspace={w}/>

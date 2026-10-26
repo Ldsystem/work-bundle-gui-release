@@ -1,3 +1,4 @@
+import {repositoryDataSchema,type RepositoryQuery,type RepositoryData} from '../shared/repository.ts';
 import type {BrowserObservation} from '../shared/observation.ts';
 import type { Observation, SprintPolicy, SprintHistoryPage, SprintHistoryQuery, Content, GitDiff, GitHistory, GitRevision, Invocations, Session, Snapshot } from '../shared/contracts.ts';
 import type { ObservationFacade } from '../server/facade.ts';
@@ -8,6 +9,7 @@ export async function request<T>(path:string,signal?:AbortSignal,body?:unknown):
  const value=await response.json();if(!response.ok){if(response.status===401&&typeof window!=='undefined')window.dispatchEvent(new Event('wb-auth-expired'));throw new ApiError(response.status,value.error??'REQUEST_FAILED');}return value as T;
 }
 export const api={
+ repository:async(query:RepositoryQuery,signal:AbortSignal):Promise<Observation<RepositoryData>>=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query))if(value!==undefined)params.set(key,String(value));const value=await request<Observation<RepositoryData>>('/api/repository?'+params,signal);const data=repositoryDataSchema.parse(value.data);if(value.state!=='unavailable'){const matches=query.operation==='summary'?'items'in data&&!('repositoryId'in data):'repositoryId'in data&&data.repositoryId===query.repositoryId&&(query.operation==='inventory'?'producerCoverage'in data:query.operation==='log'?'commits'in data:'commit'in data&&data.commit===query.commit&&(query.operation==='commit'?'changes'in data:query.operation==='tree'?'entries'in data&&data.directory===(query.directory??''):'text'in data&&data.path===query.path));if(!matches)throw new Error('REPOSITORY_UNAVAILABLE');}return {...value,data};},
  session:(signal?:AbortSignal)=>request<Session>('/api/session',signal),
  login:(username:string,password:string)=>request<Session>('/api/auth/login',undefined,{username,password}),
  logout:()=>request<Session>('/api/auth/logout',undefined,{}),

@@ -1,3 +1,4 @@
+import {admitRepositoryHistorySelection} from './repository-history.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { SnapshotReader, unloadedInvocations, type ReaderOptions } from './registry.ts';
 import { RepositoryService } from './repository.ts';
@@ -114,12 +115,27 @@ export class ObservationFacade {
   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
  }
  /** Admission only: presentation delivery is owned by the server/page adapter. */
- async presentDestination(workspaceId:string,view:WorkspaceView,target:PresentationTarget={},origin='http://127.0.0.1:4311'):Promise<Observation<PresentDestination>> {
+ async presentDestination(workspaceId:string,view:WorkspaceView,target:PresentationTarget={},origin='http://127.0.0.1:4311',signal?:AbortSignal):Promise<Observation<PresentDestination>> {
   if(!workspaceIdSchema.safeParse(workspaceId).success)throw new Error('WORKSPACE_UNAVAILABLE');
   if(!workspaceViewSchema.safeParse(view).success)throw new Error('VIEW_UNAVAILABLE');
   const parsedTarget=presentationTargetSchema.safeParse(target);if(!parsedTarget.success)throw new Error('TARGET_UNAVAILABLE');
   const localOrigin=this.localOrigin(origin);if(new URL(localOrigin).hostname==='[::1]')throw new Error('ORIGIN_UNAVAILABLE');
-  const {snapshot,workspace}=await this.workspace(workspaceId),selection:PresentationSelection={workspaceId,workspaceView:view,...parsedTarget.data};
+  const selection:PresentationSelection={workspaceId,workspaceView:view,...parsedTarget.data};
+  if(view==='repository'){
+   if(selection.recordKey||selection.contentRef)throw new Error('TARGET_UNAVAILABLE');
+   const {snapshot}=await this.workspace(workspaceId,true),context=this.reader.repositoryContext(workspaceId,snapshot);if(!context)throw new Error('WORKSPACE_UNAVAILABLE');
+   if(selection.repositoryId){
+    const member=context.members.find(member=>member.id===selection.repositoryId);if(!member)throw new Error('REPOSITORY_UNAVAILABLE');
+    await admitRepositoryHistorySelection(context,member,selection.itemKey,{signal});
+    if(selection.commit){
+     const query:RepositoryQuery=selection.path?(selection.path.endsWith('/')?{workspaceId,repositoryId:selection.repositoryId,operation:'tree',commit:selection.commit,directory:selection.path.slice(0,-1),limit:1}:{workspaceId,repositoryId:selection.repositoryId,operation:'blob',commit:selection.commit,path:selection.path,maxChars:1}):{workspaceId,repositoryId:selection.repositoryId,operation:'commit',commit:selection.commit,limit:1};
+     const admitted=await this.repositories.read(query,context,signal);if(admitted.state==='unavailable')throw new Error('TARGET_UNAVAILABLE');
+    }
+   }
+   signal?.throwIfAborted();return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+  }
+  if(selection.repositoryId||selection.itemKey||selection.commit||selection.path)throw new Error('TARGET_UNAVAILABLE');
+  const {snapshot,workspace}=await this.workspace(workspaceId);
   if(selection.recordKey){
    const row=this.recordSelection(workspace,snapshot,selection.recordKey,selection);
    const views:Record<RecordCollection,WorkspaceView>={artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'};

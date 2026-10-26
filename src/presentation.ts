@@ -22,6 +22,7 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  const opaque=selectionSchema.parse(input);
  const w=snapshot.workspaces.find(workspace=>workspace.id===opaque.workspaceId);
  if(!w?.available)throw new Error('WORKSPACE_UNAVAILABLE');
+ if(opaque.workspaceView==='repository')return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'repository',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''},viewer:null};
  const keys=[...new Set([opaque.recordKey,opaque.specificationKey,opaque.taskKey].filter((key):key is string=>!!key))];
  const records=await Promise.all(keys.map(async key=>{
   const result=await readers.record(w.id,key,signal);

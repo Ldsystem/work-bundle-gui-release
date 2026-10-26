@@ -1,3 +1,4 @@
+import type {Count,Fact as LiveFact,RepositoryInventory,RepositoryLog,CommitDetail,RepositoryTree,RepositoryBlob,OwnerChain as LiveChain,RepositoryItem as LiveItem} from '../../shared/repository.ts';
 import type {Tone} from '../components/viz/Badge.tsx';
 import type {Acceptance, CheckoutKind, CommitNode, ItemOwner, OwnerChain, RepositoryItem, RepositoryObservationDraft} from './model.ts';
 
@@ -49,7 +50,7 @@ export function inventoryMetricText(summary:InventorySummary):string{
  return parts.length?parts.map(p=>p.text).join(' · '):'No branches or checkouts';
 }
 
-export const kindLabel:Record<CheckoutKind,string>={'member-checkout':'Member checkout','execution-worktree':'Execution worktree','linked-worktree':'Linked worktree','branch-only':'Branch only'};
+export const kindLabel:Record<CheckoutKind,string>={'member-checkout':'Member checkout','execution-worktree':'Execution worktree','linked-worktree':'Linked worktree','branch-only':'Branch only','unknown':'Checkouts'};
 export const ownerLabel:Record<ItemOwner,string>={'work-bundle':'WorkBundle','harness':'Harness','user':'User','unknown':'Unknown'};
 
 const acceptanceFacts:Record<Acceptance,Fact>={
@@ -71,7 +72,7 @@ export function workingTreeFact(item:RepositoryItem):Fact{
 }
 
 export function integrationFact(item:RepositoryItem,defaultBranch:string):Fact{
- if(isDefault(item,defaultBranch))return {label:'Is default branch',tone:'cyan'};
+ if(item.live?item.live.mandatoryRoles.includes('default'):isDefault(item,defaultBranch))return {label:'Is default branch',tone:'cyan'};
  if(item.integration.state!=='known')return {label:'Unknown',tone:'muted'};
  const {containedInDefault,ahead,behind}=item.integration.value;
  return containedInDefault?{label:`Integrated into ${defaultBranch}`,tone:'cyan'}:{label:`Ahead ${ahead} · Behind ${behind} of ${defaultBranch}`,tone:'outline'};
@@ -131,4 +132,36 @@ export function laneLayout(commits:CommitNode[]):{rows:LaneRow[];width:number}{
   lanes=next;
  }
  return {rows,width};
+}
+
+export function countText(count:Count):string {return count.state==='known'?String(count.value):count.state==='partial'?count.minimum+'+':count.state==='not-loaded'?'Not loaded':'Unavailable';}
+export function liveMetricParts(counts:RepositoryInventory['counts']):{key:string;text:string}[]{
+ const names=[['checkouts','checkouts'],['branches','branches'],['changed','with changes'],['unattributed','unattributed'],['unknownAttribution','attribution unknown']] as const;
+ return names.filter(([key])=>key==='unknownAttribution'?(counts[key].state==='known'?counts[key].value>0:counts[key].state==='partial'):counts[key].state!=='known'||counts[key].value>0).map(([key,label])=>({key,text:key==='unattributed'&&counts[key].state==='not-loaded'?'Attribution not loaded':countText(counts[key])+' '+(counts[key].state==='known'&&counts[key].value===1&&['checkouts','branches'].includes(key)?key==='checkouts'?'checkout':'branch':label)}));
+}
+const displayRef=(ref:string)=>ref.replace(/^refs\/heads\//,'');
+function viewFact<T,U>(fact:LiveFact<T>,map:(v:T)=>U):import('./model.ts').Known<U>{return fact.state==='known'?{state:'known',value:map(fact.value)}:{state:'unknown',reason:fact.state==='not-applicable'?'Not applicable':'Unavailable'};}
+export function projectRepository(inventory:RepositoryInventory,selection:{itemKey:string;commit:string;path:string},log:RepositoryLog|null=null,detail:CommitDetail|null=null,tree:RepositoryTree|null=null,blob:RepositoryBlob|null=null):RepositoryObservationDraft {
+ const chain=(c:LiveChain,historical:boolean):OwnerChain=>{
+  const one=(value:LiveFact<{id:string} | null>)=>value.state==='known'?value.value?.id:undefined;
+  const references=[c.outline,c.specification,c.plan,c.phase,c.task].flatMap(f=>f.state==='known'&&f.value?[f.value]:[]).concat(c.executor_results.items,c.accepted_results.items.map(a=>a.reference));
+  return {outlineId:one(c.outline),specificationId:one(c.specification),planId:one(c.plan),phaseId:one(c.phase),taskId:one(c.task),source:'toolkit-reader',references,historical,
+   acceptedEntries:c.accepted_results.items.map(a=>({reference:a.reference,acceptedAt:a.accepted_at.state==='known'?a.accepted_at.value:undefined,recordedDate:a.recorded_date??undefined})),acceptedResultId:c.accepted_results.items[0]?.reference.id,acceptedAt:c.accepted_results.items.find(a=>a.accepted_at.state==='known')?.accepted_at.state==='known'?(c.accepted_results.items.find(a=>a.accepted_at.state==='known')!.accepted_at as {state:'known';value:string}).value:undefined};
+ };
+ const items:RepositoryItem[]=inventory.items.map(i=>{
+  const checkouts=i.checkouts.items,current=i.associations.items.filter(a=>a.relation==='current-checkout'),owners=current.flatMap(a=>a.nativeOwner.state==='known'?[a.nativeOwner.value]:[]),owner=checkouts.length===1&&current.length>0&&current.every(a=>a.nativeOwner.state==='known')&&i.associations.coverage.state==='complete'&&new Set(owners).size===1?owners[0]:'unknown';
+  const chains=i.associations.items.flatMap(a=>a.chains.items.map(c=>({...chain(c,a.relation==='historical-branch'),association:a})));
+  const attribution=i.associations.coverage.state==='complete'||chains.length>0?{state:'known' as const,value:chains}:{state:'unknown' as const,reason:i.associations.coverage.state==='not-loaded'?'Not loaded':'Attribution unavailable'};
+  const checkout=checkouts.length===1?checkouts[0]:undefined;
+  return {key:i.itemKey,live:i,kind:i.rowKind==='branch-only'?'branch-only':checkout?.type.state==='known'?checkout.type.value:'unknown',branch:viewFact(i.branch,v=>v===null?null:displayRef(v)),path:checkout?.path,
+   head:viewFact(i.tip,v=>v??'Unborn'),workingTree:i.status.state==='not-applicable'?{state:'not-checked-out'}:viewFact(i.status,v=>v),owner,attribution,
+   acceptance:i.acceptance.state==='known'?(i.acceptance.value?'accepted-result':inventory.detail==='summary'?'unavailable':chains.length?'no-accepted-result':i.mandatoryRoles.includes('default')?'not-applicable':'not-attributed'):'unavailable',
+   integration:viewFact(i.ancestry,v=>({containedInDefault:v.contained,ahead:v.ahead,behind:v.behind})),upstream:viewFact(i.upstream,v=>v&&({...v,ref:displayRef(v.ref)})),
+   drift:checkouts.flatMap(c=>c.drift.filter(d=>d.state==='differs').map(d=>({field:checkouts.length>1?c.path+' · '+d.field:d.field,recorded:String(d.recorded),live:String(d.live)}))),lastCommit:{state:'unknown',reason:'Not loaded'}};
+ });
+ const member=inventory.member.state==='known'?inventory.member.value:null,checkout=member?items.flatMap(i=>i.live?.checkouts.items??[]).find(c=>c.checkoutKey===member.checkoutKey):undefined;
+ return {repositoryId:inventory.repositoryId,inventory,remote:inventory.remoteHost.state==='known'?inventory.remoteHost.value:undefined,defaultBranch:inventory.defaultBranch.state==='known'?displayRef(inventory.defaultBranch.value):'Unavailable',available:{state:'known',value:true},
+ member:{branch:member?viewFact(member.branch,v=>v===null?null:displayRef(v)):{state:'unknown',reason:'Unavailable'},head:member?viewFact(member.tip,v=>v??'Unborn'):{state:'unknown',reason:'Unavailable'},workingTree:checkout?viewFact(checkout.status,v=>v):{state:'unknown',reason:'Unavailable'}},
+ mandatory:inventory.mandatoryBranches.items.map(m=>({name:displayRef(m.ref),role:m.roles.includes('default')?'default':'release',roles:m.roles,exists:viewFact(m.present,v=>v),upstream:{state:'unknown',reason:'Unavailable'}})),releaseConvention:'',items,retiredRecords:inventory.counts.retiredOrMissing.state==='known'?{state:'known',value:inventory.counts.retiredOrMissing.value}:{state:'unknown',reason:'Unavailable'},observedAt:inventory.observedAt,selectedKey:selection.itemKey,
+ commits:log?.commits.map(c=>({...c,date:c.committedAt}))??[],selectedCommit:selection.commit,selectedCommitFiles:detail?.changes.items.map(c=>({path:c.path,status:c.status as 'A'|'M'|'D'|'R'}))??[],tree:tree?.entries.items.map(e=>({path:e.path,type:e.kind==='tree'?'tree':e.kind==='unavailable'?'unavailable':'blob'}))??[],preview:{path:blob?.path??'',text:blob?.text??''}};
 }

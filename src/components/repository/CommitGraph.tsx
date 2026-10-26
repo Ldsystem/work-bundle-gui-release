@@ -22,13 +22,13 @@ function RowEdges({row,width}:{row:LaneRow;width:number}){
 }
 
 /** Bounded lane graph of recent commits, newest first; the selected commit is marked, not navigable. */
-export function CommitGraph({commits,selected,limit=50}:{commits:CommitNode[];selected:string;limit?:number}){
+export function CommitGraph({commits,selected,limit=100,onSelect}:{commits:CommitNode[];selected:string;limit?:number;onSelect?:(id:string)=>void}){
  const shown=commits.slice(0,limit),{rows,width}=laneLayout(shown);
  if(!shown.length)return <p className="empty">No commits observed.</p>;
  return <ol className="commit-graph" aria-label="Recent commits, newest first">
   {rows.map((row,i)=>{const c=shown[i];const isSelected=c.id===selected;return <li key={c.id} className={'commit-row'+(isSelected?' is-selected':'')} aria-current={isSelected||undefined}>
    <RowEdges row={row} width={width}/>
-   <span className="commit-sha mono">{shortSha(c.id)}</span>
+   {onSelect?<button className="commit-sha mono" aria-pressed={isSelected} onClick={()=>onSelect(c.id)}>{shortSha(c.id)}</button>:<span className="commit-sha mono">{shortSha(c.id)}</span>}
    <span className="commit-subject"><Clip text={c.subject}/>{c.refs.map(r=><span key={r} className={'chip ref-chip'+(r==='main'?' is-default':'')}>{r}</span>)}</span>
    <time className="commit-date mono" dateTime={c.date}>{shortDate(c.date)}</time>
    {isSelected&&<span className="sr-only">Selected commit</span>}

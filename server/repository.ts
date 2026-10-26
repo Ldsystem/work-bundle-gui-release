@@ -95,6 +95,7 @@ function driftFor(record: ExecutionRecord, checkout: GitCheckout, git: GitObserv
 }
 function aggregateStatus(checkouts: RepositoryCheckout[], coverage: Coverage): Fact<StatusCounts> {
  if (coverage.state !== 'complete' || checkouts.some(checkout => checkout.status.state !== 'known')) return unknown();
+ if(!checkouts.length)return {state:'not-applicable'};
  const sum: StatusCounts = { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 };
  for (const checkout of checkouts) if (checkout.status.state === 'known') for (const field of Object.keys(sum) as (keyof StatusCounts)[]) sum[field] += checkout.status.value[field];
  return known(sum);
@@ -104,8 +105,8 @@ export class RepositoryService {
  private cursors = new Map<string, { signature: string; offset: number }>();
  private history = new RepositoryHistory();
  constructor(private options: RepositoryServiceOptions = {}) {}
- private page<T>(items: T[], signature: string, limit: number, cursor?: string) {
-  let offset = 0;
+ private page<T>(items: T[], signature: string, limit: number, cursor?: string, initialOffset=0) {
+  let offset = initialOffset;
   if (cursor) { const bound = this.cursors.get(cursor); if (!bound || bound.signature !== signature) throw new Error('CURSOR_UNAVAILABLE'); offset = bound.offset; }
   let nextCursor: string | null = null;
   if (offset + limit < items.length) { nextCursor = randomBytes(24).toString('hex'); if (this.cursors.size >= 1000) this.cursors.delete(this.cursors.keys().next().value!); this.cursors.set(nextCursor, { signature, offset: offset + limit }); }
@@ -135,7 +136,10 @@ export class RepositoryService {
   }
   const observed = await this.inventory(context, member, query.detail ?? 'summary', signal, budget);
   if (signal?.aborted) throw new Error('REPOSITORY_READ_CANCELLED');
-  const page = this.page(observed.data.items, key([context.workspaceId, context.workspaceRoot, member.id, query.detail ?? 'summary', query.limit ?? 50, observed.signature]), query.limit ?? 50, query.cursor);
+  const limit=query.limit??50;
+  let initialOffset=0;
+  if(query.itemKey!==undefined){const index=observed.data.items.findIndex(item=>item.itemKey===query.itemKey);if(index<0)throw new Error('SELECTION_UNAVAILABLE');initialOffset=Math.floor(index/limit)*limit;}
+  const page = this.page(observed.data.items, key([context.workspaceId, context.workspaceRoot, member.id, query.detail ?? 'summary', limit, observed.signature]), limit, query.cursor,initialOffset);
   return { state: observed.data.coverage.state === 'unavailable' ? 'unavailable' : 'available', provenance: { ...provenance, repositoryId: member.id, detail: query.detail ?? 'summary' }, data: { ...observed.data, ...page } };
  }
  private summary(data: RepositoryInventory): RepositorySummary {
@@ -189,18 +193,22 @@ export class RepositoryService {
    return { checkout, row, owned };
   });
   const defaultTip = git.branches.find(branch => branch.ref === defaultRef)?.tip;
+  // The captured immutable pairs repeat across branch-only rows. Share their
+  // traversal within this observation only; every request still admits afresh.
+  const ancestryReads=new Map<string,ReturnType<typeof readAncestry>>();
+  const ancestryFor=(tip:string|null,base:string|undefined)=>{const pair=JSON.stringify([tip,base]);let read=ancestryReads.get(pair);if(!read){read=readAncestry(git.identity.root,tip,base,options);ancestryReads.set(pair,read)}return read};
   const makeItem = async (ref: string | null, tip: string | null, rows: RepositoryCheckout[], upstreamRef?: string | null): Promise<RepositoryItem> => {
    const branchOnly = rows.length === 0 && git.checkoutCoverage.state === 'complete';
    const historical = branchOnly && ref ? records.filter(record => recordIdentity(record, git) && record.recorded_identity.branch_ref.state === 'known' && record.recorded_identity.branch_ref.value === ref).map(record => association(record, 'historical-branch', context)) : [];
    const associations = [...rows.flatMap(row => row.associations.items), ...historical];
    const historicalConflict = branchOnly && records.some(record => record.recorded_identity.branch_ref.state === 'known' && record.recorded_identity.branch_ref.value === ref && !recordIdentity(record, git));
    const associationCoverage = historicalConflict ? { state: 'partial' as const, reason: 'WB_EXECUTION_INVENTORY_IDENTITY_MISMATCH' as const } : mergeCoverage([ownerCoverage, ...rows.map(row => row.associations.coverage)]);
-   const ancestry = await readAncestry(git.identity.root, tip, defaultTip, options);
+   const ancestry = await ancestryFor(tip, defaultTip);
    let upstream: RepositoryItem['upstream'] = upstreamRef ? unknown() : known(null);
    if (upstreamRef && tip) {
     try {
      const upstreamTip = (await runRepositoryGit(git.identity.root, ['rev-parse', '--verify', upstreamRef + '^{commit}'], options)).toString('utf8').trim();
-     const counts = await readAncestry(git.identity.root, tip, upstreamTip, options);
+     const counts = await ancestryFor(tip, upstreamTip);
      if (counts.state === 'known') upstream = known({ ref: upstreamRef, ahead: counts.value.ahead, behind: counts.value.behind, basis: 'as of last fetch' });
     } catch (error) { if (signal?.aborted) throw error; }
    }
@@ -229,8 +237,8 @@ export class RepositoryService {
    : coveredTotal(checkoutRows.map(value => value.owned), mergeCoverage([git.checkoutCoverage, producer.coverage.runtime_records]));
   const counts = { branches: git.branchCoverage.state === 'complete' ? number(git.branches.length) : emptyCount, checkouts: git.checkoutCoverage.state === 'complete' ? number(git.checkouts.length) : emptyCount,
    ownedCheckouts,
-   changed: coveredTotal(items.map(item => item.status.state === 'known' ? known(Object.values(item.status.value).some(value => value > 0)) : unknown()), coverage),
-   integrated: coveredTotal(items.map(item => item.ancestry.state === 'known' ? known(item.ancestry.value.contained) : unknown()), coverage),
+   changed: coveredTotal(items.map(item => item.status.state === 'known' ? known(Object.values(item.status.value).some(value => value > 0)) : item.status.state==='not-applicable'?item.status:unknown()), coverage),
+   integrated: coveredTotal(items.filter(item=>!item.mandatoryRoles.includes('default')).map(item => item.ancestry.state === 'known' ? known(item.ancestry.value.contained) : unknown()), coverage),
    accepted: detail === 'owners' ? coveredTotal(items.map(item => item.acceptance), coverage) : { state: 'not-loaded' as const },
    attributed: detail === 'owners' ? coveredTotal(attribution, coverage) : { state: 'not-loaded' as const },
    unattributed: detail === 'owners' ? coveredTotal(attribution.map(fact => fact.state === 'known' ? known(!fact.value) : fact), coverage) : { state: 'not-loaded' as const },

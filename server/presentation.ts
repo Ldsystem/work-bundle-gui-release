@@ -44,7 +44,7 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
  async function present(input:PresentationInput,deadline=Date.now()+5000,signal?:AbortSignal):Promise<Observation<PresentationData>>{
   const remaining=()=>Math.max(0,deadline-Date.now());
   if(!Number.isFinite(deadline)||remaining()<=0)throw new Error('PRESENTATION_EXPIRED');
-  const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef},publishedOrigin!),deadline,signal);
+  const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path},publishedOrigin!,signal),deadline,signal);
   const result=(delivery:PresentationData['delivery'],choices?:PresentationClient[])=>({...destination,data:{...destination.data,delivery,...(choices?{clients:choices}:{})}});
   if(signal?.aborted||remaining()<=0)return result({status:'not_delivered',reason:signal?.aborted?'PRESENTATION_CANCELLED':'PRESENTATION_EXPIRED'});
   let clients:PresentationClient[];

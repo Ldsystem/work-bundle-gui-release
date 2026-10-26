@@ -38,7 +38,7 @@ const base = { workspaceId: workspaceIdSchema };
 const repository = { ...base, repositoryId: id };
 export const repositoryQuerySchema = z.discriminatedUnion('operation', [
  z.object({ ...base, operation: z.literal('summary'), cursor, limit }).strict(),
- z.object({ ...repository, operation: z.literal('inventory'), detail: z.enum(['summary', 'owners']).optional(), cursor, limit }).strict(),
+ z.object({ ...repository, operation: z.literal('inventory'), detail: z.enum(['summary', 'owners']).optional(), itemKey: opaque.optional(), cursor, limit }).strict().refine(value=>value.itemKey===undefined||value.cursor===undefined,{message:'INVALID_REPOSITORY_QUERY'}),
  z.object({ ...repository, operation: z.literal('log'), itemKey: opaque, cursor, limit }).strict(),
  z.object({ ...repository, operation: z.literal('commit'), commit: commitSchema, cursor, limit }).strict(),
  z.object({ ...repository, operation: z.literal('tree'), commit: commitSchema, directory: path.optional(), cursor, limit }).strict(),

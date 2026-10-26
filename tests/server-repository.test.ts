@@ -91,6 +91,42 @@ test('inventory retains duplicate, detached, missing and branch-only checkouts w
  }finally{await f.clean()}
 });
 
+test('proven branch-only rows have no checkout status and do not make changed totals unknown',async()=>{
+ const f=await fixture({producer:async()=>undefined});try{
+  git(f.member,'branch','branch-only');const query={operation:'inventory' as const,workspaceId:'wb-a',repositoryId:'member'};
+  const clean:any=await f.facade.getRepository(query),branch=clean.data.items.find((item:any)=>item.branch.value==='refs/heads/branch-only');
+  assert.equal(branch.rowKind,'branch-only');assert.deepEqual(branch.checkouts,{items:[],coverage:complete});assert.deepEqual(branch.status,{state:'not-applicable'});assert.deepEqual(clean.data.counts.changed,{state:'known',value:0});
+  await writeFile(join(f.member,'tracked.txt'),'Changed synthetic source');const changed:any=await f.facade.getRepository(query);
+  assert.deepEqual(changed.data.counts.changed,{state:'known',value:1});assert.deepEqual(changed.data.items.find((item:any)=>item.branch.value==='refs/heads/branch-only').status,{state:'not-applicable'});
+ }finally{await f.clean()}
+});
+
+test('integrated totals exclude the default row while preserving its own ancestry and status',async()=>{
+ const f=await fixture({producer:async()=>undefined});try{
+  const query={operation:'inventory' as const,workspaceId:'wb-a',repositoryId:'member'},mainOnly:any=await f.facade.getRepository(query);
+  assert.deepEqual(mainOnly.data.counts.integrated,{state:'known',value:0});
+  git(f.member,'branch','branch-only');const result:any=await f.facade.getRepository(query),main=result.data.items.find((item:any)=>item.branch.value==='refs/heads/main');
+  assert.deepEqual(result.data.counts.integrated,{state:'known',value:1});assert.ok(main.mandatoryRoles.includes('default'));assert.deepEqual(main.ancestry,{state:'known',value:{ahead:0,behind:0,contained:true}});assert.deepEqual(main.status,{state:'known',value:{staged:0,unstaged:0,untracked:0,conflicted:0}});
+ }finally{await f.clean()}
+});
+
+test('incomplete checkout coverage leaves branch status and changed totals unknown rather than not applicable',async()=>{
+ const f=await fixture({producer:async()=>undefined,git:{spawn:(command,args,options)=>args.includes('worktree')&&args.includes('list')?spawn(process.execPath,['-e','process.exit(1)'],options):spawn(command,args,options)}});
+ try{
+  git(f.member,'branch','branch-only');const result:any=await f.facade.getRepository({operation:'inventory',workspaceId:'wb-a',repositoryId:'member'}),branch=result.data.items.find((item:any)=>item.branch.value==='refs/heads/branch-only');
+  assert.notEqual(branch.checkouts.coverage.state,'complete');assert.notEqual(branch.rowKind,'branch-only');assert.equal(branch.status.state,'unknown');assert.equal(result.data.counts.changed.state,'partial');assert.equal(result.data.counts.changed.minimum,0);assert.ok(result.data.counts.changed.unknownItems>0);
+ }finally{await f.clean()}
+});
+
+test('repeated exact ancestry pairs share one command per inventory operation and are refreshed next request',async()=>{
+ let ancestryCalls=0;const f=await fixture({producer:async()=>undefined,git:{spawn:(command,args,options)=>{if(args.includes('rev-list')&&args.includes('--left-right')&&args.includes('--count'))ancestryCalls++;return spawn(command,args,options)}}});
+ try{
+  for(let i=0;i<59;i++)git(f.member,'branch','same-tip-'+i);const query={operation:'inventory' as const,workspaceId:'wb-a',repositoryId:'member'};
+  const result:any=await f.facade.getRepository(query);assert.equal(result.data.items.length,50);assert.deepEqual(result.data.counts.branches,{state:'known',value:60});assert.equal(ancestryCalls,1,'sixty identical exact tip/default pairs need one Git traversal');
+  await f.facade.getRepository(query);assert.equal(ancestryCalls,2,'no persistent ancestry or admission cache');
+ }finally{await f.clean()}
+});
+
 test('empty repositories remain available and explicitly unborn',async()=>{
  const f=await fixture();try{
   const empty=join(f.workspace,'empty');await mkdir(empty);git(empty,'init','-q','-b','main');
@@ -109,6 +145,41 @@ test('inventory cursors bind exact sets, roots, detail mode and limit',async()=>
   await assert.rejects(()=>f.facade.getRepository({...query,cursor,limit:2}),/CURSOR_UNAVAILABLE/);
   git(f.member,'branch','three');await assert.rejects(()=>f.facade.getRepository({...query,cursor}),/CURSOR_UNAVAILABLE/);
   await assert.rejects(()=>f.facade.getRepository({...query,workspaceId:'wb-other'}),/WORKSPACE_UNAVAILABLE/);
+ }finally{await f.clean()}
+});
+
+test('an exact off-page inventory item seeks its canonical bounded page with whole counts and ordinary continuation',async()=>{
+ let producerReads=0;const childArgs:string[][]=[];
+ const f=await fixture({producer:async()=>{producerReads++;return undefined},git:{spawn:(command,args,options)=>{childArgs.push([...args]);return spawn(command,args,options)}}});
+ try{
+  for(let i=0;i<8;i++)git(f.member,'branch','seek-'+i);
+  const query={operation:'inventory' as const,workspaceId:'wb-a',repositoryId:'member',detail:'owners' as const};
+  const whole:any=await f.facade.getRepository({...query,limit:100});const ordered=whole.data.items.map((item:any)=>item.itemKey),selected=ordered[5];
+  producerReads=0;childArgs.length=0;
+  const sought:any=await f.facade.getRepository({...query,limit:2,itemKey:selected});
+  assert.deepEqual(sought.data.items.map((item:any)=>item.itemKey),ordered.slice(4,6),'seek returns the existing canonical page, not a singleton or a selected-first reorder');
+  assert.equal(sought.data.items.length,2);assert.deepEqual(sought.data.counts,whole.data.counts);assert.deepEqual(sought.data.coverage,whole.data.coverage);assert.deepEqual(sought.data.producerCoverage,whole.data.producerCoverage);assert.ok(sought.data.nextCursor);
+  assert.equal(producerReads,1,'one normal producer read for the one requested inventory');assert.ok(childArgs.every(args=>!args.some(arg=>['log','ls-tree','cat-file','diff-tree'].includes(arg))),'selection performs no history/content reads');
+  const continuation:any=await f.facade.getRepository({...query,limit:2,cursor:sought.data.nextCursor});assert.deepEqual(continuation.data.items.map((item:any)=>item.itemKey),ordered.slice(6,8));assert.deepEqual(continuation.data.counts,whole.data.counts);
+ }finally{await f.clean()}
+});
+
+test('inventory exact selectors reject incompatible forms, cross-scope keys, missing keys and fresh stale keys',async()=>{
+ let producerReads=0;const f=await fixture({producer:async()=>{producerReads++;return undefined}});
+ try{
+  git(f.member,'branch','to-delete');const query={operation:'inventory' as const,workspaceId:'wb-a',repositoryId:'member',limit:1};
+  const all:any=await f.facade.getRepository({...query,limit:100});const removed=all.data.items.find((item:any)=>item.branch.value==='refs/heads/to-delete').itemKey;
+  const first:any=await f.facade.getRepository(query);producerReads=0;
+  await assert.rejects(()=>f.facade.getRepository({...query,itemKey:removed,cursor:first.data.nextCursor}),/INVALID_REPOSITORY_QUERY/);assert.equal(producerReads,0,'incompatible selector rejected before inventory');
+  await assert.rejects(()=>f.facade.getRepository({...query,itemKey:'f'.repeat(64)}),/SELECTION_UNAVAILABLE/);
+  const snapshot=await f.facade.reader.snapshot('wb-a','registry'),context=f.facade.reader.repositoryContext('wb-a',snapshot)!;
+  await assert.rejects(()=>new RepositoryService({producer:async()=>undefined}).read({...query,workspaceId:'wb-other',itemKey:removed},{...context,workspaceId:'wb-other'}),/SELECTION_UNAVAILABLE/,'same branch/path cannot substitute a foreign workspace item key');
+  git(f.member,'branch','-D','to-delete');await assert.rejects(()=>f.facade.getRepository({...query,itemKey:removed}),/SELECTION_UNAVAILABLE/);
+  const opaque='a'.repeat(64);
+  assert.ok(repositoryQuerySchema.safeParse({...query,itemKey:opaque}).success);
+  assert.equal(repositoryQuerySchema.options.length,6,'the transport retains its six existing operations');
+  for(const input of [{...query,itemKey:opaque,cursor:'cursor'},{...query,itemKey:'refs/heads/main'},{operation:'summary',workspaceId:'wb-a',itemKey:opaque},{operation:'commit',workspaceId:'wb-a',repositoryId:'member',commit:'b'.repeat(40),itemKey:opaque}])assert.equal(repositoryQuerySchema.safeParse(input).success,false,JSON.stringify(input));
+  assert.deepEqual(parseRepositoryQuery(new URLSearchParams({...query,limit:'1',itemKey:opaque})),{...query,itemKey:opaque});
  }finally{await f.clean()}
 });
 

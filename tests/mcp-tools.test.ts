@@ -68,3 +68,12 @@ test('repository MCP rejects incompatible selectors before dispatch and carries 
   finally { await denied.close(); }
  } finally { await rm(root, {recursive: true, force: true}); }
 });
+
+test('repository presentation forwards exact closed selectors and cancellation through existing present tool',async()=>{
+ const calls:any[]=[];const facade={presentDestination:async(workspaceId:string,view:string,target:any,origin:string,signal:AbortSignal)=>{calls.push({workspaceId,view,target,origin,signal});return {state:'available',provenance:{},data:{url:origin+'/#admitted',selection:{workspaceId,workspaceView:view,...target}}};}} as unknown as ObservationFacade;
+ const c=await connect(facade,{granted:true});try{
+  const target={repositoryId:'member',itemKey:'a'.repeat(64),commit:'b'.repeat(40),path:'src/'};
+  const result=await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'repository',...target}});assert.ok(!result.isError);assert.deepEqual(JSON.parse(JSON.stringify(calls[0].target)),target);assert.ok(calls[0].signal instanceof AbortSignal);
+  for(const args of [{workspaceId:'wb-a',view:'overview',...target},{workspaceId:'wb-a',view:'repository',...target,recordKey:'c'.repeat(64)},{workspaceId:'wb-a',view:'repository',repositoryId:'member',path:'src/'}])assert.equal((await c.client.callTool({name:'wb_gui_present',arguments:args})).isError,true);assert.equal(calls.length,1);
+ }finally{await c.close()}
+});

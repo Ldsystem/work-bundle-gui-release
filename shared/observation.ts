@@ -21,5 +21,5 @@ export type ProjectionKind='registry'|'summary'|'detail'|z.infer<typeof workspac
 export function projectionFor(query:BrowserObservation|'registry'|undefined,id:string):ProjectionKind{
  if(query===undefined)return 'detail';if(query==='registry')return 'registry';
  if(query.view==='dashboard')return 'summary';if(query.workspaceId!==id)return 'registry';
- if(query.detail)return 'detail';return query.operation;
+ if(query.operation==='repository')return 'registry';if(query.detail)return 'detail';return query.operation;
 }

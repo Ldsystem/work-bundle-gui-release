@@ -19,7 +19,7 @@ export function historicalCounterpart(root:string,input:string,directory=false):
   try{stat=lstatSync(current)}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw new SafeReadError('CONTENT_EXCLUDED')}
   if(stat.isSymbolicLink()||realpathSync(current)!==current)throw new SafeReadError('CONTENT_EXCLUDED');
   if(current!==resolve(base,input)&&!stat.isDirectory())throw new SafeReadError('CONTENT_EXCLUDED');
-  if(current===resolve(base,input)&&(directory?!stat.isDirectory():!stat.isFile()))throw new SafeReadError('CONTENT_EXCLUDED');
+  if(current===resolve(base,input)&&(directory?!stat.isDirectory():!stat.isFile()||stat.nlink!==1))throw new SafeReadError('CONTENT_EXCLUDED');
  }
  return true;
 }
@@ -46,10 +46,14 @@ function openContained(root:string,input:string):number {
  let current=base;if(lstatSync(current).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED');
  for(const part of rel.split(sep)){current=resolve(current,part);if(lstatSync(current).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED')}
  const actual=realpathSync(target);if(actual!==target||relative(base,actual).startsWith('..'))throw new SafeReadError('CONTENT_EXCLUDED');
- const expected=lstatSync(target);if(!expected.isFile()||expected.size>LIMIT)throw new SafeReadError();
- const fd=openSync(target,constants.O_RDONLY|constants.O_NOFOLLOW);const opened=fstatSync(fd);
- if(opened.dev!==expected.dev||opened.ino!==expected.ino){closeSync(fd);throw new SafeReadError()}
- return fd;
+ const expected=lstatSync(target);if(!expected.isFile()||expected.size>LIMIT||expected.nlink!==1)throw new SafeReadError('CONTENT_EXCLUDED');
+ // Nonblocking open prevents a raced FIFO from blocking before descriptor
+ // admission. A hardlink alias shares identity, so identity alone is not enough.
+ const fd=openSync(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{const opened=fstatSync(fd);
+  if(!opened.isFile()||opened.size>LIMIT||opened.size!==expected.size||opened.nlink!==1||opened.dev!==expected.dev||opened.ino!==expected.ino)throw new SafeReadError('CONTENT_EXCLUDED');
+  return fd;
+ }catch(error){closeSync(fd);throw error}
 }
 export function frontmatter(text:string):{data:Record<string,unknown>;body:string} {const m=text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);if(!m)return {data:{},body:text};const d=parse(m[1]);return {data:d&&typeof d==='object'&&!Array.isArray(d)?d:{},body:text.slice(m[0].length)}}
 // Retain boundary lengths only, never metadata or permission decisions. Every
