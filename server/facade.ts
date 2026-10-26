@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SnapshotReader, unloadedInvocations, type ReaderOptions } from './registry.ts';
+import { RepositoryService } from './repository.ts';
+import { repositoryQuerySchema, repositoryDataSchema, type RepositoryQuery } from '../shared/repository.ts';
 import {browserObservationSchema,type BrowserObservation} from '../shared/observation.ts';
 import { emptyInvocations, readInvocations } from './invocations.ts';
 import { invocationRange } from '../shared/invocation-range.ts';
@@ -18,8 +20,9 @@ export interface TextPage {offset?:number;maxChars?:number}
 export interface GitQuery extends TextPage,BoundedPage {operation:'history'|'revision'|'diff';commit?:string;from?:string;to?:string}
 function integer(value:unknown,fallback:number,min:number,max:number):number {if(value===undefined)return fallback;if(typeof value!=='number'||!Number.isSafeInteger(value)||value<min||value>max)throw new Error('INVALID_BOUND');return value}
 export class ObservationFacade {
- readonly reader:SnapshotReader;private allowed?:Set<string>;private cursors=new Map<string,{scope:string;offset:number}>();
- constructor(options:ReaderOptions={}){this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.reader=new SnapshotReader(options)}
+ readonly reader:SnapshotReader;readonly repositories:RepositoryService;private allowed?:Set<string>;private cursors=new Map<string,{scope:string;offset:number}>();
+ constructor(options:ReaderOptions={}){this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.reader=new SnapshotReader(options);this.repositories=new RepositoryService(options.repository)}
+ async getRepository(input:RepositoryQuery,signal?:AbortSignal){const query=repositoryQuerySchema.safeParse(input);if(!query.success)throw new Error('INVALID_REPOSITORY_QUERY');const {snapshot}=await this.workspace(query.data.workspaceId,true);const context=this.reader.repositoryContext(query.data.workspaceId,snapshot);if(!context)throw new Error('WORKSPACE_UNAVAILABLE');const result=await this.repositories.read(query.data,context,signal);if(signal?.aborted)throw new Error('REPOSITORY_READ_CANCELLED');if(!repositoryDataSchema.safeParse(result.data).success)throw new Error('REPOSITORY_UNAVAILABLE');return result}
  async snapshot(workspaceId?:string):Promise<Snapshot>{const snapshot=await this.reader.snapshot(workspaceId);for(const w of snapshot.workspaces){const admitted=this.admitted(w,snapshot);for(const artifact of w.artifacts)artifact.recordKey=admitted.find(a=>a.path===artifact.path)?.recordKey;w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved)}return snapshot}
  async observe(input:BrowserObservation):Promise<Snapshot>{
   const query=browserObservationSchema.parse(input);if(query.view==='workspace')this.grant(query.workspaceId);

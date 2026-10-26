@@ -1,46 +1,48 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { TextDecoder } from 'node:util';
 import { realpathSync } from 'node:fs';
-import { assertSafeFile, validateRelative, type ProjectFile } from './safe-read.ts';
+import { assertSafeFile, validateRelative, historicalNoteMetadata, currentHistoricalNoteMetadata, type ProjectFile } from './safe-read.ts';
+import { runRepositoryGit, observeGit, repositoryEnvironment } from './repository-git.ts';
+import { readHistoricalNoteMetadata } from './repository-history.ts';
 import type { GitHistory, GitRevision, GitDiff } from '../shared/contracts.ts';
-const exec=promisify(execFile);
 const sha=/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const LIMIT=2*1024*1024;
-export function gitEnvironment():NodeJS.ProcessEnv {
- // Repository/config/trace overrides from the launching shell must not redirect
- // a bound member. Git still discovers the member's own .git/worktree metadata.
- const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
- return {...env,GIT_OPTIONAL_LOCKS:'0',GIT_CONFIG_NOSYSTEM:'1'};
-}
+export const gitEnvironment=repositoryEnvironment;
 async function run(file:ProjectFile,args:string[]):Promise<string> {
- const env=gitEnvironment();
- return (await exec('git',['--no-optional-locks','--literal-pathspecs','-c','core.fsmonitor=false','-C',file.root,...args],{env,timeout:5000,maxBuffer:LIMIT+65536})).stdout;
+ return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await runRepositoryGit(file.root,args,{maxBytes:LIMIT+65536}));
 }
 async function admit(file:ProjectFile):Promise<void> {
  // No Git process runs for excluded current or historical paths.
  validateRelative(file.path);assertSafeFile(file.root,file.path);
+ currentHistoricalNoteMetadata(file.root,file.path);
  if(!file.repositoryId||realpathSync((await run(file,['rev-parse','--show-toplevel'])).trim())!==realpathSync(file.root))throw new Error('HISTORY_UNAVAILABLE');
 }
 async function resolveCommit(file:ProjectFile,input:string):Promise<string> {
  if(!sha.test(input))throw new Error('HISTORY_UNAVAILABLE');
  const resolved=(await run(file,['rev-parse','--verify',input+'^{commit}'])).trim();
  if(resolved!==input)throw new Error('HISTORY_UNAVAILABLE');
- // Detached exact identities are admitted only when reachable from a repository ref.
- const refs=(await run(file,['for-each-ref','--contains='+resolved,'--format=%(refname)'])).trim();
- const head=(await run(file,['rev-parse','HEAD'])).trim();
- if(!refs&&head!==resolved)throw new Error('HISTORY_UNAVAILABLE');
+ const refs=(await run(file,['for-each-ref','--contains='+resolved,'--format=%(objectname)','refs/heads/','refs/tags/','refs/remotes/'])).trim();
+ if(!refs){
+  const observed=await observeGit(file.root,{includeStatus:false});let allowed=false;
+  for(const checkout of observed.checkouts)if(checkout.identity&&checkout.presence.state==='known'&&checkout.presence.value==='present'&&checkout.tip.state==='known'&&checkout.tip.value){try{await run(file,['merge-base','--is-ancestor',resolved,checkout.tip.value]);allowed=true;break}catch{}}
+  if(!allowed)throw new Error('HISTORY_UNAVAILABLE');
+ }
  return resolved;
 }
 async function blob(file:ProjectFile,commit:string):Promise<string> {
  validateRelative(file.path);
- const entry=(await run(file,['ls-tree','-z',commit,'--',file.path])).split('\0').filter(Boolean);
- if(entry.length!==1)throw new Error('HISTORY_UNAVAILABLE');
- const match=/^(100644|100755) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(entry[0]);
- if(!match||match[3]!==file.path)throw new Error('HISTORY_UNAVAILABLE');
- const size=Number((await run(file,['cat-file','-s',match[2]])).trim());
+ let tree=(await run(file,['rev-parse','--verify',commit+'^{tree}'])).trim(),oid='';const parts=file.path.split('/');
+ for(let i=0;i<parts.length;i++){
+  const rows=(await run(file,['ls-tree','-z',tree,'--',parts[i]])).split('\0').filter(Boolean),entry=rows.length===1?/^(\d{6}) (blob|tree|commit) ([a-f0-9]+)\t([\s\S]+)$/.exec(rows[0]):null;
+  if(!entry||entry[4]!==parts[i]||!sha.test(entry[3]))throw new Error('HISTORY_UNAVAILABLE');
+  if(i<parts.length-1){if(entry[1]!=='040000'||entry[2]!=='tree')throw new Error('HISTORY_UNAVAILABLE');tree=entry[3]}
+  else{if(!['100644','100755'].includes(entry[1])||entry[2]!=='blob')throw new Error('HISTORY_UNAVAILABLE');oid=entry[3]}
+ }
+ const size=Number((await run(file,['cat-file','-s',oid])).trim());
  if(!Number.isSafeInteger(size)||size<0||size>LIMIT)throw new Error('HISTORY_UNAVAILABLE');
- const text=await run(file,['cat-file','blob',match[2]]);
+ await readHistoricalNoteMetadata(file.root,oid,file.path);
+ const text=await run(file,['cat-file','blob',oid]);
  if(text.includes('\0')||Buffer.byteLength(text)>LIMIT)throw new Error('HISTORY_UNAVAILABLE');
+ historicalNoteMetadata(text,file.path);
  return text;
 }
 export async function readHistory(file:ProjectFile):Promise<GitHistory> {

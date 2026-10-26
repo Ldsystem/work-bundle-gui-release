@@ -9,7 +9,7 @@ test('every HTTP data route denies absent and expired sessions before adapter ac
   app.reader.store.get=async()=>{reads++;throw new Error('should not read')};
   app.reader.store.project=()=>{reads++;throw new Error('should not read')};
   app.facade.browserInvocations=async()=>{reads++;throw new Error('should not read')};
-  const routes:[string,string][]=[['/api/snapshot','GET'],['/api/invocations?from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z','GET'],['/api/record/wb-selected/'+'a'.repeat(64),'GET'],['/api/content/'+'a'.repeat(32)+'?workspaceId=wb-selected','GET'],['/api/content/'+'a'.repeat(32),'GET'],['/api/git/'+'a'.repeat(32)+'/history','GET'],['/api/git/'+'a'.repeat(32)+'/revision?commit='+'a'.repeat(40),'GET'],['/api/git/'+'a'.repeat(32)+'/diff?from='+'a'.repeat(40)+'&to='+'b'.repeat(40),'GET'],['/api/preferences','GET'],['/api/preferences','PUT'],['/api/auth/logout','POST']];
+  const routes:[string,string][]=[['/api/repository?operation=summary&workspaceId=wb-selected','GET'],['/api/snapshot','GET'],['/api/invocations?from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z','GET'],['/api/record/wb-selected/'+'a'.repeat(64),'GET'],['/api/content/'+'a'.repeat(32)+'?workspaceId=wb-selected','GET'],['/api/content/'+'a'.repeat(32),'GET'],['/api/git/'+'a'.repeat(32)+'/history','GET'],['/api/git/'+'a'.repeat(32)+'/revision?commit='+'a'.repeat(40),'GET'],['/api/git/'+'a'.repeat(32)+'/diff?from='+'a'.repeat(40)+'&to='+'b'.repeat(40),'GET'],['/api/preferences','GET'],['/api/preferences','PUT'],['/api/auth/logout','POST']];
   for(const [path,method] of routes){const response=await fetch(base+path,{method});assert.equal(response.status,401,path);assert.deepEqual(await response.json(),{error:'AUTH_REQUIRED'})}
   app.auth.create('alice','synthetic-long-password');const token=app.auth.login('alice','synthetic-long-password')!;now+=8*60*60*1000;
   for(const [path,method] of routes){const response=await fetch(base+path,{method,headers:{Cookie:'wb_session='+token}});assert.equal(response.status,401,path)}
@@ -64,4 +64,31 @@ test('authenticated observation selectors are closed and invalid queries never t
   for(const query of ['view=dashboard&view=dashboard','view=dashboard&path=anything','view=workspace&workspaceId=wb-a&operation=rules&detail=1'])assert.equal((await fetch(base+'/api/snapshot?'+query,{headers})).status,400);
   assert.equal(reads,0);assert.equal((await fetch(base+'/api/snapshot?view=dashboard',{headers})).status,200);assert.equal(reads,1);assert.equal((await fetch(base+'/api/snapshot',{headers})).status,200);assert.equal(reads,2);
  }finally{await app.close();rmSync(root,{recursive:true,force:true})}
+});
+
+test('repository HTTP shares closed bounds, origin and cancellation with the facade', async () => {
+ const root = mkdtempSync(join(tmpdir(), 'wb-repository-http-'));
+ const app = createApp({ statePath: join(root, 'gui.sqlite'), configRoot: join(root, 'absent-config') });
+ try {
+  await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + (app.server.address() as {port: number}).port;
+  app.auth.create('test', 'synthetic-long-password');
+  const headers = { Cookie: 'wb_session=' + app.auth.login('test', 'synthetic-long-password') };
+  let reads = 0;
+  app.facade.getRepository = async query => { reads++; return { state: 'available', provenance: {workspaceId: query.workspaceId}, data: {schemaVersion: 1, items: [], coverage: {state: 'complete', reason: null}, nextCursor: null} }; };
+  const valid = 'operation=summary&workspaceId=wb-selected&limit=100';
+  for (const query of [valid + '&detail=owners', valid + '&limit=1', valid + '&offset=0', valid + '&root=/tmp', 'operation=inventory&workspaceId=wb-selected', 'operation=blob&workspaceId=wb-selected&repositoryId=member&commit=' + 'a'.repeat(40) + '&path=x.ts&maxChars=65537']) assert.equal((await fetch(base + '/api/repository?' + query, {headers})).status, 400);
+  assert.equal((await fetch(base + '/api/repository?' + valid, {headers: {...headers, Origin: 'http://other.invalid'}})).status, 403);
+  assert.equal(reads, 0);
+  assert.equal((await fetch(base + '/api/repository?' + valid, {headers})).status, 200); assert.equal(reads, 1);
+  assert.equal((await fetch(base + '/api/repository?' + valid, {method: 'POST', headers})).status, 404);
+  let signal: AbortSignal | undefined, started!: () => void;
+  const observed = new Promise<void>(resolve => started = resolve);
+  app.facade.getRepository = async (_query, cancellation) => { signal = cancellation; started(); await new Promise(resolve => setTimeout(resolve, 100)); return {state: 'unavailable', provenance: {}, reason: 'REPOSITORY_READ_CANCELLED', data: {schemaVersion: 1, operation: 'summary', coverage: {state: 'unavailable', reason: 'REPOSITORY_READ_CANCELLED'}}}; };
+  const controller = new AbortController();
+  const pending = fetch(base + '/api/repository?' + valid, {headers, signal: controller.signal}).catch(() => undefined);
+  await observed; controller.abort(); await pending;
+  for (let i = 0; i < 100 && !signal?.aborted; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(signal?.aborted, true);
+ } finally { await app.close(); rmSync(root, {recursive: true, force: true}); }
 });

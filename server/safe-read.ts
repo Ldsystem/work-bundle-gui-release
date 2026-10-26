@@ -7,7 +7,39 @@ const LIMIT=2*1024*1024;
 const blocked=/^(?:credentials?|runtime|\.git|\.local|node_modules|\.env(?:\..*)?|.*\.(?:pem|key|p12|sqlite3?|db))$/i;
 const extensions=new Set(['.md','.yaml','.yml','.json','.jsonl','.ts','.tsx','.js','.mjs','.css','.html','.txt','.vue','.py','.sh','.sql']);
 export class SafeReadError extends Error { constructor(public code='CONTENT_UNAVAILABLE'){super(code)} }
-export function validateRelative(input:string):void {if(!input||isAbsolute(input)||input.includes('\\')||input.includes('\0')||input.split('/').some(p=>p==='..'||p==='.'||blocked.test(p))||!extensions.has(extname(input).toLowerCase()))throw new SafeReadError('CONTENT_EXCLUDED')}
+export function validateComponents(input:string,allowRoot=false):void {if(allowRoot&&input==='')return;if(!input||input.length>4096||isAbsolute(input)||input.includes('\\')||/[\x00-\x1f\x7f]/.test(input)||input.split('/').some(p=>!p||p==='..'||p==='.'||blocked.test(p)))throw new SafeReadError('CONTENT_EXCLUDED')}
+export function validateRelative(input:string):void {validateComponents(input);if(!extensions.has(extname(input).toLowerCase()))throw new SafeReadError('CONTENT_EXCLUDED')}
+/** Historical eligibility does not require a current file. Existing components
+ * still receive the current containment/link checks before object content opens. */
+export function historicalCounterpart(root:string,input:string,directory=false):boolean {
+ if(directory)validateComponents(input,true);else validateRelative(input);
+ const base=safeDirectory(root,'');let current=base;
+ for(const part of input.split('/').filter(Boolean)){
+  current=resolve(current,part);let stat;
+  try{stat=lstatSync(current)}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw new SafeReadError('CONTENT_EXCLUDED')}
+  if(stat.isSymbolicLink()||realpathSync(current)!==current)throw new SafeReadError('CONTENT_EXCLUDED');
+  if(current!==resolve(base,input)&&!stat.isDirectory())throw new SafeReadError('CONTENT_EXCLUDED');
+  if(current===resolve(base,input)&&(directory?!stat.isDirectory():!stat.isFile()))throw new SafeReadError('CONTENT_EXCLUDED');
+ }
+ return true;
+}
+export const historicalNotePath=(input:string)=>/^\.work-bundle\/knowledge\/notes\/.+\.md$/.test(input);
+const noteSensitivities=['normal','public','internal','confidential','secret'];
+export function currentHistoricalNoteMetadata(root:string,input:string):void {
+ if(!historicalNotePath(input))return;
+ const data=noteMetadata(root,input);
+ if(typeof data.sensitivity!=='string'||!noteSensitivities.includes(data.sensitivity))throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');
+}
+export function historicalNoteMetadata(text:string,input:string):void {
+ if(!/\.md$/i.test(input))return;
+ const required=historicalNotePath(input),starts=/^---\r?\n/.test(text);
+ if(!starts){if(required)throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');return}
+ const header=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+ if(!header||Buffer.byteLength(header[0])>32768){if(required)throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');return}
+ let data:Record<string,unknown>;try{data=frontmatter(header[0]).data}catch{if(required)throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');return}
+ if(required&&(typeof data.sensitivity!=='string'||!noteSensitivities.includes(data.sensitivity)))throw new SafeReadError('NOTE_METADATA_UNAVAILABLE');
+ if(['secret','confidential'].includes(String(data.sensitivity)))throw new SafeReadError('NOTE_EXCLUDED');
+}
 function openContained(root:string,input:string):number {
  validateRelative(input);if(resolve(root).split(sep).some(part=>blocked.test(part))||lstatSync(root).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED');const base=realpathSync(root),target=resolve(base,input);if(base.split(sep).some(part=>blocked.test(part)))throw new SafeReadError('CONTENT_EXCLUDED');const rel=relative(base,target);
  if(rel.startsWith('..'+sep)||isAbsolute(rel))throw new SafeReadError('CONTENT_EXCLUDED');
@@ -51,4 +83,4 @@ export class ContentStore {
  clear(){this.refs.clear()}
 }
 
-export function safeDirectory(root:string,input:string):string {if(isAbsolute(input)||input.includes('\\')||input.split('/').some(p=>p==='..'||p==='.'||blocked.test(p))||resolve(root).split(sep).some(p=>blocked.test(p))||lstatSync(root).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED');const base=realpathSync(root);if(base.split(sep).some(p=>blocked.test(p)))throw new SafeReadError('CONTENT_EXCLUDED');let path=base;for(const part of input.split('/').filter(Boolean)){path=resolve(path,part);if(lstatSync(path).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED')}return path}
+export function safeDirectory(root:string,input:string):string {validateComponents(input,true);if(resolve(root).split(sep).some(p=>blocked.test(p))||lstatSync(root).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED');const base=realpathSync(root);if(base.split(sep).some(p=>blocked.test(p)))throw new SafeReadError('CONTENT_EXCLUDED');let path=base;for(const part of input.split('/').filter(Boolean)){path=resolve(path,part);if(lstatSync(path).isSymbolicLink())throw new SafeReadError('CONTENT_EXCLUDED')}return path}

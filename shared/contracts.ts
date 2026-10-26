@@ -34,6 +34,7 @@ export interface ContentLink {label:string;workspaceId:string;contentRef?:string
 export interface ElapsedEstimate {state:Availability;totalMs:number|null;endpoints:{startedAt:string;acceptedAt:string}|null;basis:string;sources:string[];reason?:string}
 export interface Observation<T> {state:Availability|'empty';provenance:Record<string,unknown>;reason?:string;data:T}
 export interface BoundedPage {limit?:number;cursor?:string}
+export type { RepositoryQuery, RepositoryData, RepositorySummary, RepositoryInventory, RepositoryItem, RepositoryCheckout, RepositoryLog, CommitDetail, RepositoryTree, RepositoryBlob } from './repository.ts';
 export type RecordCollection = 'specifications'|'artifacts'|'notes'|'rules'|'defects'|'credentials';
 export interface TypedPlanningReference {type:string;id:string;bindings?:Record<string,string>}
 export interface PlanningProgress {acceptedResults:Artifact[];closures:Artifact[];currentAmendment:boolean|null;unresolved?:Unresolved[]}

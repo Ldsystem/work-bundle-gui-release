@@ -1,0 +1,217 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { realpathSync, lstatSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { isIP } from 'node:net';
+import { branchRefSchema, commitSchema, complete, known, unknown, unavailable, type Coverage, type Fact, type StatusCounts } from '../shared/repository.ts';
+import { safeDirectory, SafeReadError } from './safe-read.ts';
+
+export const INVENTORY_LIMIT = 8 * 1024 * 1024;
+export class RepositoryReadError extends Error {
+ constructor(readonly code: 'REPOSITORY_UNAVAILABLE' | 'REPOSITORY_IDENTITY_MISMATCH' | 'REPOSITORY_READ_LIMIT' | 'REPOSITORY_READ_CANCELLED' = 'REPOSITORY_UNAVAILABLE') { super(code); }
+}
+export function repositoryEnvironment(): NodeJS.ProcessEnv {
+ // Deliberately build an environment, rather than filtering a credential-bearing
+ // parent environment. Global/system Git configuration and lazy fetch are off.
+ return {
+  PATH: ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/opt/homebrew/bin', join(homedir(), '.local/bin')].join(':'),
+  HOME: homedir(), TMPDIR: tmpdir(), LANG: 'C.UTF-8', LC_ALL: 'C',
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
+  GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_GRAFT_FILE: '/dev/null', GIT_ALLOW_PROTOCOL: '',
+ };
+}
+export interface SpawnOptions { cwd: string; env: NodeJS.ProcessEnv; stdio: ['ignore', 'pipe', 'pipe'] }
+export type RepositorySpawner = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+let active = 0;
+const waiting: (() => void)[] = [];
+async function acquire(signal?: AbortSignal): Promise<() => void> {
+ if (signal?.aborted) throw new RepositoryReadError('REPOSITORY_READ_CANCELLED');
+ if (active >= 4) await new Promise<void>((resolveWait, reject) => {
+  const ready = () => { signal?.removeEventListener('abort', cancel); resolveWait(); };
+  const cancel = () => { const index = waiting.indexOf(ready); if (index >= 0) waiting.splice(index, 1); reject(new RepositoryReadError('REPOSITORY_READ_CANCELLED')); };
+  waiting.push(ready); signal?.addEventListener('abort', cancel, { once: true });
+ });
+ // A released slot is reserved for its waiter, including across microtasks.
+ else active++;
+ if (signal?.aborted) { release(); throw new RepositoryReadError('REPOSITORY_READ_CANCELLED'); }
+ return release;
+}
+function release() { const next = waiting.shift(); if (next) next(); else active--; }
+export interface BoundedCommandOptions {
+ cwd: string; signal?: AbortSignal; maxBytes?: number; timeoutMs?: number; spawn?: RepositorySpawner; env?: NodeJS.ProcessEnv; budget?: { remaining: number };
+ /** Internal metadata-only read. Stop the child after a validated bounded
+  * prefix; no bytes after that boundary are retained or returned. */
+ prefix?: { maxBytes: number; end(buffer: Buffer): number | undefined };
+}
+export async function boundedCommand(command: string, args: readonly string[], options: BoundedCommandOptions): Promise<Buffer> {
+ const done = await acquire(options.signal);
+ try {
+  return await new Promise<Buffer>((resolveRead, reject) => {
+   let child: ChildProcess, settled = false, size = 0, stopped: RepositoryReadError | undefined, prefixComplete=false;
+   let chunks: Buffer[] = [];
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const finish = (error?: RepositoryReadError) => {
+    if (settled) return; settled = true; if (timer) clearTimeout(timer); options.signal?.removeEventListener('abort', cancel);
+    if (error) reject(error); else resolveRead(Buffer.concat(chunks));
+   };
+   const stop = (error: RepositoryReadError) => { if (!stopped) stopped = error; child?.kill('SIGKILL'); };
+   const cancel = () => stop(new RepositoryReadError('REPOSITORY_READ_CANCELLED'));
+   try {
+    child = (options.spawn ?? spawn)(command, args, { cwd: options.cwd, env: options.env ?? repositoryEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] });
+   } catch { finish(new RepositoryReadError()); return; }
+   const bytes = (chunk: Buffer, stdout: boolean) => {
+    if(stdout&&prefixComplete)return;
+    size += chunk.length; if (options.budget) options.budget.remaining -= chunk.length;
+    if (size > (options.maxBytes ?? INVENTORY_LIMIT) || options.budget && options.budget.remaining < 0) stop(new RepositoryReadError('REPOSITORY_READ_LIMIT'));
+    else if (stdout) {
+     if(!options.prefix){chunks.push(Buffer.from(chunk));return}
+     try{
+      const previous=Buffer.concat(chunks),buffer=Buffer.concat([previous,chunk.subarray(0,Math.max(0,options.prefix.maxBytes-previous.length))]);
+      const boundary=options.prefix.end(buffer);
+      if(boundary!==undefined){if(!Number.isSafeInteger(boundary)||boundary<0||boundary>buffer.length)throw new RepositoryReadError();chunks=[Buffer.from(buffer.subarray(0,boundary))];prefixComplete=true;child.kill('SIGKILL');}
+      else if(buffer.length>=options.prefix.maxBytes)stop(new RepositoryReadError('REPOSITORY_READ_LIMIT'));
+      else chunks=[buffer];
+     }catch{stop(new RepositoryReadError())}
+    }
+   };
+   child.stdout?.on('data', chunk => bytes(chunk, true));
+   // Consume and structurally discard stderr. It never enters an Error/log.
+   child.stderr?.on('data', chunk => bytes(chunk, false));
+   child.once('error', () => finish(new RepositoryReadError()));
+   child.once('close', code => finish(stopped ?? (prefixComplete||code === 0 ? undefined : new RepositoryReadError())));
+   timer = setTimeout(() => stop(new RepositoryReadError('REPOSITORY_READ_LIMIT')), options.timeoutMs ?? 5000);
+   options.signal?.addEventListener('abort', cancel, { once: true });
+   if (options.signal?.aborted) cancel();
+  });
+ } finally { done(); }
+}
+const gitFlags = ['--no-optional-locks', '--no-replace-objects', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.helper=', '-c', 'core.askPass=', '-c', 'protocol.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'log.showSignature=false', '-c', 'diff.external='];
+/** Internal fixed-operation boundary; no transport accepts argv. History readers
+ * use this same limiter/environment and validate selectors before calling it. */
+export async function runRepositoryGit(root: string, args: readonly string[], options: Omit<BoundedCommandOptions, 'cwd' | 'env'> = {}): Promise<Buffer> {
+ return boundedCommand('git', [...gitFlags, '-C', root, ...args], { ...options, cwd: root });
+}
+export function canonicalPath(path: string): string | undefined {
+ try { if (!isAbsolute(path) || lstatSync(path).isSymbolicLink()) return undefined; return realpathSync(path); } catch { return undefined; }
+}
+export interface GitIdentity { root: string; gitDir: string; commonDir: string }
+export type RepositoryGitReadOptions = Omit<BoundedCommandOptions, 'cwd' | 'env'> & { expectedCommonDir?: string; includeStatus?: boolean };
+export async function admitRepository(root: string, options: RepositoryGitReadOptions = {}): Promise<GitIdentity> {
+ try {
+  safeDirectory(root, '');
+  const values = (await runRepositoryGit(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'], options)).toString('utf8').trimEnd().split('\n');
+  const [top, dir, common] = values.map(canonicalPath);
+  if (values.length !== 3 || !top || !dir || !common || top !== canonicalPath(root)) throw new RepositoryReadError('REPOSITORY_IDENTITY_MISMATCH');
+  // Expected identity is trusted binding data, compared without following its
+  // path or silently replacing it with today's observation.
+  if (options.expectedCommonDir !== undefined && (!isAbsolute(options.expectedCommonDir) || resolve(options.expectedCommonDir) !== common)) throw new RepositoryReadError('REPOSITORY_IDENTITY_MISMATCH');
+  return { root: top, gitDir: dir, commonDir: common };
+ } catch (error) { if (error instanceof RepositoryReadError) throw error; throw new RepositoryReadError('REPOSITORY_IDENTITY_MISMATCH'); }
+}
+export interface GitBranch { ref: string; tip: string; upstream: string | null }
+export interface GitCheckout { path: string; registeredTip: string | null; registeredBranch: string | null; identity?: GitIdentity; presence: Fact<'present' | 'missing'>; branch: Fact<string | null>; tip: Fact<string | null>; status: Fact<StatusCounts> }
+export interface GitObservation { identity: GitIdentity; branches: GitBranch[]; checkouts: GitCheckout[]; branchCoverage: Coverage; checkoutCoverage: Coverage; signature: string }
+function checkoutPresence(path: string): Fact<'present' | 'missing'> {
+ try {
+  // Exclusion and root-symlink checks precede realpath/Git admission. Only an
+  // actual absence error establishes missing; other failures remain unknown.
+  safeDirectory(path, '');
+  return lstatSync(path).isDirectory() ? known('present') : unknown('CONTENT_EXCLUDED');
+ } catch (error) {
+  if (error instanceof SafeReadError) return unknown(error.code === 'CONTENT_EXCLUDED' ? 'CONTENT_EXCLUDED' : 'REPOSITORY_UNAVAILABLE');
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR' ? known('missing') : unknown();
+ }
+}
+export function parsePorcelain(buffer: Buffer): StatusCounts {
+ const text = buffer.toString('utf8');
+ if (text && !text.endsWith('\0')) throw new RepositoryReadError();
+ const fields = text.split('\0'); fields.pop();
+ const counts: StatusCounts = { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 };
+ for (let index = 0; index < fields.length; index++) {
+  const field = fields[index], code = field.slice(0, 2);
+  if (field.length < 4 || field[2] !== ' ' || code === '  ') throw new RepositoryReadError();
+  if (['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(code)) counts.conflicted++;
+  else if (code === '??') counts.untracked++;
+  else if (code !== '!!') { if (!/^[ MTADRC][ MTDRC]$/.test(code)) throw new RepositoryReadError(); if (code[0] !== ' ') counts.staged++; if (code[1] !== ' ') counts.unstaged++; }
+  if (code.includes('R') || code.includes('C')) { if (++index >= fields.length || !fields[index]) throw new RepositoryReadError(); }
+ }
+ return counts;
+}
+function parseBranches(buffer: Buffer): GitBranch[] {
+ const text = buffer.toString('utf8');
+ const rows = text.split('\n').filter(Boolean).map(line => {
+  const parts = line.split('\0');
+  if (parts.length !== 4 || parts[3] !== '' || !branchRefSchema.safeParse(parts[0]).success || !commitSchema.safeParse(parts[1]).success || parts[2] && !/^refs\/[^\x00-\x20\x7f]+$/.test(parts[2])) throw new RepositoryReadError();
+  return { ref: parts[0], tip: parts[1], upstream: parts[2] || null };
+ });
+ if (new Set(rows.map(row => row.ref)).size !== rows.length) throw new RepositoryReadError();
+ return rows.sort((a, b) => a.ref.localeCompare(b.ref));
+}
+function parseWorktrees(buffer: Buffer): Pick<GitCheckout, 'path' | 'registeredTip' | 'registeredBranch'>[] {
+ const text = buffer.toString('utf8');
+ if (!text.endsWith('\0\0')) throw new RepositoryReadError();
+ return text.split('\0\0').filter(Boolean).map(record => {
+  const fields = record.split('\0'), path = fields[0].slice(9);
+  if (!fields[0].startsWith('worktree ') || !isAbsolute(path) || /[\x00-\x1f\x7f]/.test(path) || fields.includes('bare')) throw new RepositoryReadError();
+  const head = fields.find(field => field.startsWith('HEAD '))?.slice(5);
+  const branch = fields.find(field => field.startsWith('branch '))?.slice(7) ?? null;
+  if (head && !commitSchema.safeParse(head).success || branch && !branchRefSchema.safeParse(branch).success) throw new RepositoryReadError();
+  return { path, registeredTip: head && !/^0+$/.test(head) ? head : null, registeredBranch: branch };
+ });
+}
+export async function observeGit(root: string, options: RepositoryGitReadOptions = {}): Promise<GitObservation> {
+ const identity = await admitRepository(root, options);
+ let branches: GitBranch[] = [], entries: ReturnType<typeof parseWorktrees> = [], branchCoverage: Coverage = complete, checkoutCoverage: Coverage = complete;
+ try { branches = parseBranches(await runRepositoryGit(root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)%00', 'refs/heads/'], options)); }
+ catch (error) { if (options.signal?.aborted) throw error; branchCoverage = unavailable(error instanceof RepositoryReadError ? error.code : 'REPOSITORY_UNAVAILABLE'); }
+ try { entries = parseWorktrees(await runRepositoryGit(root, ['worktree', 'list', '--porcelain', '-z'], options)); }
+ catch (error) { if (options.signal?.aborted) throw error; checkoutCoverage = unavailable(error instanceof RepositoryReadError ? error.code : 'REPOSITORY_UNAVAILABLE'); }
+ const checkouts = await Promise.all(entries.map(async entry => {
+  const checkout: GitCheckout = { ...entry, presence: checkoutPresence(entry.path), branch: unknown(), tip: unknown(), status: unknown() };
+  if (checkout.presence.state === 'known' && checkout.presence.value === 'missing') { checkout.branch = known(entry.registeredBranch); checkout.tip = known(entry.registeredTip); return checkout; }
+  if (checkout.presence.state !== 'known') { const reason=checkout.presence.state==='unknown'?checkout.presence.reason:'REPOSITORY_UNAVAILABLE';checkout.branch=unknown(reason);checkout.tip=unknown(reason);checkout.status=unknown(reason);return checkout; }
+  try {
+   const admitted = await admitRepository(entry.path, options);
+   if (admitted.commonDir !== identity.commonDir) throw new RepositoryReadError('REPOSITORY_IDENTITY_MISMATCH');
+   checkout.identity = admitted;
+   checkout.branch = known(entry.registeredBranch); checkout.tip = known(entry.registeredTip);
+   if(options.includeStatus===false){
+    // Worktree administrative HEADs can be stale. Historical reachability uses
+    // the HEAD of the freshly admitted live checkout, including its ancestors.
+    if(entry.registeredTip!==null){const head=(await runRepositoryGit(entry.path,['rev-parse','--verify','HEAD^{commit}'],options)).toString('utf8').trim();
+    if(!commitSchema.safeParse(head).success)throw new RepositoryReadError();checkout.tip=known(head);}
+   }else checkout.status = known(parsePorcelain(await runRepositoryGit(entry.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all'], options)));
+  } catch (error) { if (options.signal?.aborted) throw error; const reason = error instanceof RepositoryReadError ? error.code : 'REPOSITORY_UNAVAILABLE'; checkout.status = unknown(reason); if(options.includeStatus===false)checkout.tip=unknown(reason);if (!checkout.identity) { checkout.presence = unknown(reason); checkout.branch = unknown(reason); checkout.tip = unknown(reason); } }
+  return checkout;
+ }));
+ const signature = JSON.stringify([identity, branches, entries.sort((a, b) => a.path.localeCompare(b.path))]);
+ return { identity, branches, checkouts, branchCoverage, checkoutCoverage, signature };
+}
+export async function readAncestry(root: string, tip: string | null, base: string | undefined, options: Omit<BoundedCommandOptions, 'cwd' | 'env'> = {}): Promise<Fact<{ ahead: number; behind: number; contained: boolean }>> {
+ if (!tip || !base) return unknown();
+ try {
+  if (!commitSchema.safeParse(tip).success || !commitSchema.safeParse(base).success) return unknown();
+  const parts = (await runRepositoryGit(root, ['rev-list', '--left-right', '--count', tip + '...' + base], options)).toString('utf8').trim().split(/\s+/).map(Number);
+  if (parts.length !== 2 || parts.some(value => !Number.isSafeInteger(value) || value < 0)) return unknown();
+  return known({ ahead: parts[0], behind: parts[1], contained: parts[0] === 0 });
+ } catch (error) { if (options.signal?.aborted) throw error; return unknown(error instanceof RepositoryReadError ? error.code : 'REPOSITORY_UNAVAILABLE'); }
+}
+/** Remote values are display input only; never passed to Git or a helper. */
+export function remoteAuthorityHost(value: unknown): string | undefined {
+ if (typeof value !== 'string' || !value || value.length > 4096 || /[\x00-\x20\x7f\\]/.test(value)) return undefined;
+ try {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) {
+   const url = new URL(value);
+   if (!['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol) || !safeHost(url.hostname)) return undefined;
+   return url.hostname.toLowerCase();
+  }
+  const match = /^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):([^?#]+)$/.exec(value);
+  if (!match || !match[1].includes('.') || !safeHost(match[1])) return undefined;
+  return match[1].toLowerCase();
+ } catch { return undefined; }
+}
+function safeHost(host: string): boolean {
+ if (host.startsWith('[') && host.endsWith(']')) return isIP(host.slice(1, -1)) === 6;
+ return host.length <= 253 && host.replace(/\.$/, '').split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}

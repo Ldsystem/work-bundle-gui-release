@@ -12,10 +12,10 @@ import { registerMcpTools,type PresentationToolOptions,type RuntimeToolClient } 
 import { specification } from './fixtures.ts';
 const runtime:RuntimeToolClient={discover:async()=>({ok:true,handle:{schema_version:1,pid:1,instance_id:"fixture-instance",origin:"http://127.0.0.1:4311",installation_root:"/synthetic",config_root:"/synthetic-config"}}),ensure:async()=>({ok:false,reason:"RUNTIME_UNAVAILABLE"})};
 async function connect(facade:ObservationFacade,presentation?:PresentationToolOptions){const server=new McpServer({name:'wb-test',version:'1'}, {capabilities:{tools:{}}});registerMcpTools(server,facade,runtime,presentation);const client=new Client({name:'wb-test-client',version:'1'});const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);return {client,close:async()=>{await client.close();await server.close()}}}
-const names=['wb_gui_list_workspaces','wb_gui_list_records','wb_gui_get_sprint_policy','wb_gui_list_sprint_entries','wb_gui_get_record','wb_gui_get_invocations','wb_gui_get_content','wb_gui_git','wb_gui_deep_link'];
+const names=['wb_gui_list_workspaces','wb_gui_list_records','wb_gui_get_sprint_policy','wb_gui_list_sprint_entries','wb_gui_get_record','wb_gui_repository','wb_gui_get_invocations','wb_gui_get_content','wb_gui_git','wb_gui_deep_link'];
 test('SDK discovery preserves closed read tools and advertises truthful presentation effects; unsafe args never reach facade',async()=>{
  let calls=0;const spy=new Proxy({}, {get:()=>async()=>{calls++;return {state:'empty',provenance:{},data:{items:[],nextCursor:null}}}}) as ObservationFacade;const c=await connect(spy);try{
- const listed=await c.client.listTools();assert.deepEqual(listed.tools.map(t=>t.name),[...names,'wb_gui_ensure_runtime','wb_gui_present']);for(const t of listed.tools){const effect=['wb_gui_present','wb_gui_ensure_runtime'].includes(t.name);assert.equal(t.inputSchema.additionalProperties,false);assert.deepEqual(t.annotations,{readOnlyHint:!effect,destructiveHint:false,idempotentHint:!effect,openWorldHint:false})}
+ const listed=await c.client.listTools();assert.deepEqual(listed.tools.map(t=>t.name),[...names,'wb_gui_ensure_runtime','wb_gui_present']);for(const t of listed.tools){const effect=['wb_gui_present','wb_gui_ensure_runtime'].includes(t.name);assert.equal(t.inputSchema.type,'object');if(t.name==='wb_gui_repository'){const branches=(t.inputSchema as any).oneOf??(t.inputSchema as any).anyOf;assert.ok(branches,JSON.stringify(t.inputSchema));assert.equal(branches.length,6);for(const branch of branches)assert.equal(branch.additionalProperties,false)}else assert.equal(t.inputSchema.additionalProperties,false);assert.deepEqual(t.annotations,{readOnlyHint:!effect,destructiveHint:false,idempotentHint:!effect,openWorldHint:false})}
  for(const [name,args] of [['wb_gui_list_records',{collection:'notes'}],['wb_gui_get_record',{recordKey:'a'.repeat(64)}],['wb_gui_get_invocations',{section:'frequency'}],['wb_gui_get_content',{contentRef:'a'.repeat(32)}],['wb_gui_git',{contentRef:'a'.repeat(32),operation:'history'}],['wb_gui_deep_link',{recordKey:'a'.repeat(64)}],['wb_gui_present',{view:'overview'}]]){const r=await c.client.callTool({name:name as string,arguments:args as Record<string,unknown>});assert.equal(r.isError,true,name as string)}assert.equal(calls,0,'every scoped tool requires an explicit workspaceId before the handler');
  for(const [name,args] of [['wb_gui_list_workspaces',{limit:101}],['wb_gui_list_records',{workspaceId:'wb-a',collection:'notes',family:'task'}],['wb_gui_list_records',{workspaceId:'wb-a',collection:'credentials',path:'credentials/credentials.yaml'}],['wb_gui_get_content',{workspaceId:'wb-a',contentRef:'a'.repeat(32),offset:-1}],['wb_gui_get_content',{workspaceId:'wb-a',contentRef:'a'.repeat(32),maxChars:65537}],['wb_gui_git',{workspaceId:'wb-a',contentRef:'a'.repeat(32),operation:'history',commit:'a'.repeat(40)}],['wb_gui_git',{workspaceId:'wb-a',contentRef:'a'.repeat(32),operation:'revision',commit:'HEAD'}],['wb_gui_deep_link',{workspaceId:'wb-a',recordKey:'a'.repeat(64),contentRef:'a'.repeat(32)}],['wb_gui_get_invocations',{workspaceId:'wb-a',section:'latency',workspace_root:'/tmp'}]]){const r=await c.client.callTool({name:name as string,arguments:args as Record<string,unknown>});assert.equal(r.isError,true,name as string)}assert.equal(calls,0);
  for(const range of [{from:'2026-10-01T00:00:00Z'},{to:'2026-10-01T00:00:00Z'},{from:'2026-10-02T00:00:00Z',to:'2026-10-01T00:00:00Z'},{from:'2026-02-30T00:00:00Z',to:'2026-03-01T00:00:00Z'},{from:'2026-10-01T00:00:00+00:00',to:'2026-10-02T00:00:00Z'},{from:'2026-10-01',to:'2026-10-02'},{from:'2026-10-01T00:00:00.0001Z',to:'2026-10-02T00:00:00Z'},{from:1,to:2}]){const r=await c.client.callTool({name:'wb_gui_get_invocations',arguments:{workspaceId:'wb-a',section:'latency',...range}});assert.equal(r.isError,true,JSON.stringify(range))}assert.equal(calls,0,'invalid ranges are refused before the facade');
@@ -43,4 +43,28 @@ test('presentation requires its effect grant before destination and refuses unkn
  for(const args of [{workspaceId:'wb-a',view:'overview',url:'http://other/'},{workspaceId:'wb-a',view:'overview',recordKey:'a'.repeat(64),contentRef:'b'.repeat(32)},{workspaceId:'wb-a',view:'overview',clientId:'../page'}]){const result=await allowed.client.callTool({name:'wb_gui_present',arguments:args});assert.equal(result.isError,true)}assert.equal(resolutions,0);assert.equal(publishes,0);
  const result=await allowed.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'overview'}});assert.deepEqual((result.structuredContent as any).data.delivery,{status:'applied',clientId:'server-page'});assert.equal(resolutions,1);assert.equal(publishes,1);
  }finally{await allowed.close()}
+});
+
+test('repository MCP rejects incompatible selectors before dispatch and carries cancellation', async () => {
+ let calls = 0;
+ const facade = {getRepository: async (query: unknown, signal?: AbortSignal) => { calls++; assert.ok(signal instanceof AbortSignal); return {state: 'available', provenance: {}, data: query}; }} as unknown as ObservationFacade;
+ const c = await connect(facade);
+ try {
+  for (const args of [
+   {operation: 'summary'}, {operation: 'summary', workspaceId: 'wb-a', detail: 'owners'},
+   {operation: 'inventory', workspaceId: 'wb-a', repositoryId: 'member', limit: 101},
+   {operation: 'inventory', workspaceId: 'wb-a', repositoryId: 'member', offset: 0},
+   {operation: 'log', workspaceId: 'wb-a', repositoryId: 'member', itemKey: 'a'.repeat(64), path: 'x.ts'},
+   {operation: 'blob', workspaceId: 'wb-a', repositoryId: 'member', commit: 'a'.repeat(40), path: 'x.ts', cursor: 'x'},
+  ]) assert.equal((await c.client.callTool({name: 'wb_gui_repository', arguments: args})).isError, true);
+  assert.equal(calls, 0);
+  const result = await c.client.callTool({name: 'wb_gui_repository', arguments: {operation: 'inventory', workspaceId: 'wb-a', repositoryId: 'member', detail: 'owners'}});
+  assert.ok(!result.isError); assert.equal(calls, 1); assert.equal((result.structuredContent as any).data.detail, 'owners');
+ } finally { await c.close(); }
+ const root = await mkdtemp(join(tmpdir(), 'wb-repository-grant-'));
+ try {
+  const denied = await connect(new ObservationFacade({configRoot: root, allowedWorkspaceIds: ['wb-a']}));
+  try { const result = await denied.client.callTool({name: 'wb_gui_repository', arguments: {operation: 'summary', workspaceId: 'wb-b'}}); assert.equal(result.isError, true); assert.equal((result.content as any)[0].text, 'WORKSPACE_UNAVAILABLE'); }
+  finally { await denied.close(); }
+ } finally { await rm(root, {recursive: true, force: true}); }
 });
