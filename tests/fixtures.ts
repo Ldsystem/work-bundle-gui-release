@@ -1,4 +1,27 @@
+import assert from 'node:assert/strict';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { parse } from 'yaml';
 import type { Artifact } from '../shared/contracts.ts';import type { Catalog } from '../server/orchestration.ts';
+
+export async function resolveTestToolkitRoot():Promise<string> {
+ const override = process.env.WB_GUI_TEST_TOOLKIT_ROOT;
+ const selection = override === undefined ? 'bootstrap.work_bundle_root' : 'WB_GUI_TEST_TOOLKIT_ROOT';
+ let selectedToolkit: unknown = override;
+ if (override === undefined) {
+  const configRoot = process.env.WB_GUI_CONFIG_ROOT ?? join(homedir(), '.work-bundle');
+  try { selectedToolkit = parse(await readFile(join(configRoot, 'bootstrap.yaml'), 'utf8'))?.work_bundle_root; }
+  catch (error) { throw new Error('Real toolkit prerequisite: configure WB_GUI_CONFIG_ROOT with a readable bootstrap.yaml or set WB_GUI_TEST_TOOLKIT_ROOT to an absolute compatible toolkit root', { cause: error }); }
+ }
+ assert.ok(typeof selectedToolkit === 'string' && isAbsolute(selectedToolkit), selection + ' must select an absolute actual toolkit root');
+ try {
+  const toolkit = await realpath(selectedToolkit);
+  assert.ok((await stat(toolkit)).isDirectory());
+  return toolkit;
+ } catch (error) { throw new Error(selection + ' must select an existing actual toolkit directory', { cause: error }); }
+}
+
 export const familyCatalog:Catalog={catalog_id:'test-current',families:[{name:'specification',schema:{id:'specification-v1',path:''},representation:'markdown-front-matter',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active','archived']},relationships:{bindings:[]}},{name:'root-plan',schema:{id:'plan-v1',path:''},representation:'yaml',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active']},relationships:{bindings:[{name:'source_spec',field:'source_spec_id',required:true}]}},{name:'task',schema:{id:'task-v3',path:''},representation:'yaml',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active']},relationships:{bindings:[{name:'plan',field:'plan_id',required:true},{name:'phase',field:'phase_id',required:true}]}},{name:'phase',schema:{id:'phase-v2',path:''},representation:'yaml',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active']},relationships:{bindings:[{name:'plan',field:'plan_id',required:true}]}}]};
 export function artifact(family:string,id:string,data:Record<string,unknown>={}):Artifact{return {family,id,artifactType:family,title:id,path:family+'/'+id,schemaVersion:1,status:null,lifecycle:'active',data,references:[]}}
 export function specification(id:string){return {artifact_type:'specification',schema_version:1,id,title:id,project:'test',status:'verified',date_created:'2026-10-01',last_updated:'2026-10-02',purpose:'Fixture purpose',component:'test',version:'1',source_knowledge:[],related_handoffs:[],tags:[],execution_workspace:{isolation:'existing',profile:'default',cleanup:'manual'}}}

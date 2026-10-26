@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, realpath, mkdir, writeFile, readFile, rm, symlink, unlink, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { RepositoryService, repositoryItemKey, type RepositoryContext, type RepositoryServiceOptions } from '../server/repository.ts';
 import type { RepositoryQuery } from '../shared/repository.ts';
@@ -11,6 +11,7 @@ import { createApp } from '../server/index.ts';
 import { McpServer } from '@modelcontextprotocol/server';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { registerMcpTools } from '../server/mcp-tools.ts';
+import { resolveTestToolkitRoot } from './fixtures.ts';
 
 const git = (root:string,...args:string[]) => execFileSync('git',['-C',root,...args],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:tmpdir(),GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}}).trim();
 async function fixture(options:RepositoryServiceOptions={},format:'sha1'|'sha256'='sha1') {
@@ -100,21 +101,39 @@ test('historical modes, UTF-8, size, current links and managed note sensitivity 
 });
 test('HTTP and MCP open the same exact historical content and re-admit replaced bindings and workspace grants',async()=>{
  const f=await fixture();const config=join(f.root,'config');
+ const producerDetails:string[]=[],gitReads:string[][]=[];
  const yaml=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
  let app:ReturnType<typeof createApp>|undefined,client:Client|undefined,server:McpServer|undefined;
  try{
+  const toolkit=await resolveTestToolkitRoot();
   const commit=await f.commit('deleted.txt','historical');await unlink(join(f.member,'deleted.txt'));git(f.member,'add','-u');git(f.member,'commit','-qm','Delete');
   await yaml(join(f.root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-history',slug:'History',mode:'multi-repository'},source_repositories:[{id:'member',default_branch:'main',workspace_binding:{type:'member',name:'member'}}]});
-  await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+  await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:toolkit,project_registry:'$work_bundle_config_root/registry/projects.yaml'});
   const registry=(common:string)=>({projects:[],device_bindings:{'wb-history':{workspace_root:f.root,repositories:{member:{project_root:f.member,git_common_dir:common}}}}});
   await yaml(join(config,'registry/projects.yaml'),registry(f.context.members[0].expectedCommonDir!));
-  app=createApp({configRoot:config,statePath:join(f.root,'synthetic.sqlite'),presentationStateRoot:join(f.root,'synthetic-runtime'),allowedWorkspaceIds:['wb-history'],ttlMs:0,repository:{producer:async()=>{throw new Error('unexpected producer')}}});
+  app=createApp({configRoot:config,statePath:join(f.root,'synthetic.sqlite'),presentationStateRoot:join(f.root,'synthetic-runtime'),allowedWorkspaceIds:['wb-history'],ttlMs:0,repository:{producer:async(_context,detail)=>{producerDetails.push(detail);return undefined},git:{spawn:(command,args,options)=>{gitReads.push([...args]);return spawn(command,[...args],options)}}}});
   await new Promise<void>(done=>app!.server.listen(0,'127.0.0.1',done));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
   app.auth.create('synthetic','synthetic-password');const headers={Cookie:'wb_session='+app.auth.login('synthetic','synthetic-password')};
   server=new McpServer({name:'history-test',version:'1'});registerMcpTools(server,app.facade,{discover:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'}),ensure:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'})});
   client=new Client({name:'history-test',version:'1'});const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);
   const query={operation:'blob',workspaceId:'wb-history',repositoryId:'member',commit,path:'deleted.txt',maxChars:4};
   const request=async(q:Record<string,unknown>)=>fetch(origin+'/api/repository?'+new URLSearchParams(Object.entries(q).map(([k,v])=>[k,String(v)])),{headers});
+  const withoutObservationTime=({observedAt,...value}:any)=>{assert.ok(Number.isFinite(Date.parse(observedAt)),'each read retains its own observation time');return value};
+  const paired=async(q:Record<string,unknown>,payload:(data:any)=>unknown=data=>data)=>{
+   const response=await request(q),http=await response.json(),mcp=await client!.callTool({name:'wb_gui_repository',arguments:q}),observation=mcp.structuredContent as any;
+   assert.equal(response.status,200);assert.equal(mcp.isError,undefined);assert.equal(http.state,'available');assert.equal(observation.state,'available');
+   assert.equal(observation.provenance.workspaceId,'wb-history');assert.equal(observation.provenance.source,'live-local-repository');
+   assert.deepEqual(withoutObservationTime(observation.provenance),withoutObservationTime(http.provenance));assert.deepEqual(payload(observation.data),payload(http.data));return observation.data;
+  };
+  const scope={workspaceId:'wb-history',repositoryId:'member'},tip=git(f.member,'rev-parse','HEAD');
+  const summary=await paired({operation:'summary',workspaceId:scope.workspaceId},data=>({...data,items:data.items.map(withoutObservationTime)}));
+  assert.deepEqual(summary.items.map((item:any)=>item.repositoryId),['member']);assert.deepEqual(summary.items[0].member.value.tip,{state:'known',value:tip});assert.deepEqual(producerDetails,[],'workspace summary never requests toolkit attribution');
+  const inventory=await paired({operation:'inventory',...scope},withoutObservationTime);
+  assert.equal(inventory.repositoryId,'member');assert.equal(inventory.detail,'summary');assert.deepEqual(producerDetails,['summary','summary'],'default inventory leaves owner detail deferred');
+  assert.ok(gitReads.every(args=>!args.some(arg=>['log','diff-tree','ls-tree','cat-file'].includes(arg))),'summary and inventory do not open commit history, trees or blob bodies');
+  const item=inventory.items.find((item:any)=>item.branch.state==='known'&&item.branch.value==='refs/heads/main');assert.ok(item,'inventory issues the selected branch key');
+  const log=await paired({operation:'log',...scope,itemKey:item.itemKey});
+  assert.deepEqual(log.tips,[tip]);assert.deepEqual(log.commits.map((entry:any)=>entry.id),[tip,commit]);assert.equal(log.nextCursor,null);assert.ok(gitReads.some(args=>args.includes('log')),'explicit log selection opens history');assert.deepEqual(producerDetails,['summary','summary']);
   const http=await (await request(query)).json(),mcp=await client.callTool({name:'wb_gui_repository',arguments:query});assert.equal(http.state,'available');assert.equal(http.data.text,'hist');assert.deepEqual((mcp.structuredContent as any).data,http.data);
   const offset={...query,offset:4};assert.equal((await (await request(offset)).json()).data.text,'oric');
   for(const operation of ['commit','tree']){const q={operation,workspaceId:'wb-history',repositoryId:'member',commit};assert.equal((await (await request(q)).json()).state,'available');assert.equal((await client.callTool({name:'wb_gui_repository',arguments:q})).isError,undefined)}

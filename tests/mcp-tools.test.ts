@@ -54,6 +54,7 @@ test('repository MCP rejects incompatible selectors before dispatch and carries 
    {operation: 'summary'}, {operation: 'summary', workspaceId: 'wb-a', detail: 'owners'},
    {operation: 'inventory', workspaceId: 'wb-a', repositoryId: 'member', limit: 101},
    {operation: 'inventory', workspaceId: 'wb-a', repositoryId: 'member', offset: 0},
+   {operation: 'inventory', workspaceId: 'wb-a', repositoryId: 'member', itemKey: 'a'.repeat(64), cursor: 'issued-cursor'},
    {operation: 'log', workspaceId: 'wb-a', repositoryId: 'member', itemKey: 'a'.repeat(64), path: 'x.ts'},
    {operation: 'blob', workspaceId: 'wb-a', repositoryId: 'member', commit: 'a'.repeat(40), path: 'x.ts', cursor: 'x'},
   ]) assert.equal((await c.client.callTool({name: 'wb_gui_repository', arguments: args})).isError, true);

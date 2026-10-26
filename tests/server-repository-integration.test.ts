@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, writeFile, realpath, readdir, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { stringify } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -13,7 +13,7 @@ import { ObservationFacade } from '../server/facade.ts';
 import { readExecutionInventory, validateExecutionInventory, type ExecutionInventoryContext } from '../server/execution-inventory.ts';
 import { boundedCommand, repositoryEnvironment } from '../server/repository-git.ts';
 import type { ExecutionInventoryV1, OwnerChain, RepositoryInventory } from '../shared/repository.ts';
-import { specification, plan, phase, task } from './fixtures.ts';
+import { specification, plan, phase, task, resolveTestToolkitRoot } from './fixtures.ts';
 
 const workspaceId = 'wb-integration';
 const repositoryId = 'repo-main';
@@ -33,9 +33,7 @@ function ajv() {
 }
 
 async function fixture() {
- const selectedToolkit = process.env.WB_GUI_TEST_TOOLKIT_ROOT;
- assert.ok(selectedToolkit && isAbsolute(selectedToolkit), 'WB_GUI_TEST_TOOLKIT_ROOT must select the accepted actual toolkit candidate');
- const toolkit = await realpath(selectedToolkit);
+ const toolkit = await resolveTestToolkitRoot();
  const root = await realpath(await mkdtemp(join(tmpdir(), 'wb-real-producer-')));
  const workspace = join(root, 'workspace'), source = join(workspace, repositoryId), config = join(root, 'config');
  const runtime = join(config, 'worktrees');
