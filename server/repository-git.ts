@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { realpathSync, lstatSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, win32 } from 'node:path';
 import { isIP } from 'node:net';
 import { branchRefSchema, commitSchema, complete, known, unknown, unavailable, type Coverage, type Fact, type StatusCounts } from '../shared/repository.ts';
 import { safeDirectory, SafeReadError } from './safe-read.ts';
@@ -20,8 +20,16 @@ export function repositoryEnvironment(): NodeJS.ProcessEnv {
   GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_GRAFT_FILE: '/dev/null', GIT_ALLOW_PROTOCOL: '',
  };
 }
-export interface SpawnOptions { cwd: string; env: NodeJS.ProcessEnv; stdio: ['ignore', 'pipe', 'pipe'] }
+export interface SpawnOptions { cwd: string; env: NodeJS.ProcessEnv; stdio: ['ignore', 'pipe'|'ignore', 'pipe'|'ignore']; detached: boolean; shell: false; windowsHide: true }
 export type RepositorySpawner = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+/** Fixed native Windows control, exclusively for a PID returned by our spawn.
+ * The OS root is launching-process metadata, never repository/query input. */
+export function windowsTreeKillCommand(pid:number,systemRoot:string|undefined):{command:string;args:string[]}{
+ if(!Number.isSafeInteger(pid)||pid<=0||!systemRoot)throw new RepositoryReadError();
+ const root=systemRoot.replaceAll('/','\\');
+ if(!/^[A-Za-z]:\\/.test(root)||root.slice(3).split('\\').some(part=>!part||part==='.'||part==='..'||/[\x00-\x1f\x7f<>:"|?*]/.test(part)))throw new RepositoryReadError();
+ return {command:win32.join(root,'System32','taskkill.exe'),args:['/PID',String(pid),'/T','/F']};
+}
 let active = 0;
 const waiting: (() => void)[] = [];
 async function acquire(signal?: AbortSignal): Promise<() => void> {
@@ -44,20 +52,45 @@ export interface BoundedCommandOptions {
  prefix?: { maxBytes: number; end(buffer: Buffer): number | undefined };
 }
 export async function boundedCommand(command: string, args: readonly string[], options: BoundedCommandOptions): Promise<Buffer> {
+ const windows=process.platform==='win32',systemRoot=windows?process.env.SystemRoot:undefined;
+ if(windows)windowsTreeKillCommand(1,systemRoot); // Refuse before launching if native tree control cannot be located safely.
  const done = await acquire(options.signal);
  try {
   return await new Promise<Buffer>((resolveRead, reject) => {
-   let child: ChildProcess, settled = false, size = 0, stopped: RepositoryReadError | undefined, prefixComplete=false;
+   let child: ChildProcess, settled = false, size = 0, stopped: RepositoryReadError | undefined, prefixComplete=false,groupStopFailed=false;
    let chunks: Buffer[] = [];
-   let timer: ReturnType<typeof setTimeout> | undefined;
+   let timer: ReturnType<typeof setTimeout> | undefined,termination:Promise<void>|undefined;
    const finish = (error?: RepositoryReadError) => {
     if (settled) return; settled = true; if (timer) clearTimeout(timer); options.signal?.removeEventListener('abort', cancel);
     if (error) reject(error); else resolveRead(Buffer.concat(chunks));
    };
-   const stop = (error: RepositoryReadError) => { if (!stopped) stopped = error; child?.kill('SIGKILL'); };
+   const terminate=():Promise<void>=>{
+    if(termination)return termination;
+    const pid=child?.pid;
+    if(!windows){
+     // Every POSIX reader starts its own group. uv retains a Python parent/child
+     // tree and does not forward SIGKILL, so stopping only uv leaves work alive.
+     if(typeof pid==='number'&&Number.isSafeInteger(pid)&&pid>0)try{process.kill(-pid,'SIGKILL')}catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')groupStopFailed=true}
+     child?.kill('SIGKILL');termination=Promise.resolve();return termination;
+    }
+    termination=new Promise<void>(resolveStop=>{
+     let control:ChildProcess|undefined,deadline:ReturnType<typeof setTimeout>|undefined,finished=false;
+     const finishControl=(ok:boolean)=>{if(finished)return;finished=true;if(deadline)clearTimeout(deadline);if(!ok){stopped=new RepositoryReadError();child?.kill('SIGKILL');child?.stdout?.destroy();child?.stderr?.destroy()}resolveStop()};
+     try{
+      const native=windowsTreeKillCommand(pid!,systemRoot);
+      // Tree teardown is native control, outside the four-reader pool; routing
+      // it through that pool could deadlock when all readers are being stopped.
+      control=(options.spawn??spawn)(native.command,native.args,{cwd:options.cwd,env:{...repositoryEnvironment(),SystemRoot:systemRoot!},stdio:['ignore','ignore','ignore'],detached:false,shell:false,windowsHide:true});
+      control.once('error',()=>finishControl(false));control.once('close',code=>finishControl(code===0));
+      deadline=setTimeout(()=>{control?.kill('SIGKILL');finishControl(false)},1000);
+     }catch{finishControl(false)}
+    });
+    return termination;
+   };
+   const stop = (error: RepositoryReadError) => { if (!stopped) stopped = error; void terminate(); };
    const cancel = () => stop(new RepositoryReadError('REPOSITORY_READ_CANCELLED'));
    try {
-    child = (options.spawn ?? spawn)(command, args, { cwd: options.cwd, env: options.env ?? repositoryEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] });
+    child = (options.spawn ?? spawn)(command, args, { cwd: options.cwd, env: {...(options.env ?? repositoryEnvironment()),...(windows?{SystemRoot:systemRoot!}:{})}, stdio: ['ignore', 'pipe', 'pipe'],detached:!windows,shell:false,windowsHide:true });
    } catch { finish(new RepositoryReadError()); return; }
    const bytes = (chunk: Buffer, stdout: boolean) => {
     if(stdout&&prefixComplete)return;
@@ -68,7 +101,7 @@ export async function boundedCommand(command: string, args: readonly string[], o
      try{
       const previous=Buffer.concat(chunks),buffer=Buffer.concat([previous,chunk.subarray(0,Math.max(0,options.prefix.maxBytes-previous.length))]);
       const boundary=options.prefix.end(buffer);
-      if(boundary!==undefined){if(!Number.isSafeInteger(boundary)||boundary<0||boundary>buffer.length)throw new RepositoryReadError();chunks=[Buffer.from(buffer.subarray(0,boundary))];prefixComplete=true;child.kill('SIGKILL');}
+      if(boundary!==undefined){if(!Number.isSafeInteger(boundary)||boundary<0||boundary>buffer.length)throw new RepositoryReadError();chunks=[Buffer.from(buffer.subarray(0,boundary))];prefixComplete=true;void terminate();}
       else if(buffer.length>=options.prefix.maxBytes)stop(new RepositoryReadError('REPOSITORY_READ_LIMIT'));
       else chunks=[buffer];
      }catch{stop(new RepositoryReadError())}
@@ -78,7 +111,13 @@ export async function boundedCommand(command: string, args: readonly string[], o
    // Consume and structurally discard stderr. It never enters an Error/log.
    child.stderr?.on('data', chunk => bytes(chunk, false));
    child.once('error', () => finish(new RepositoryReadError()));
-   child.once('close', code => finish(stopped ?? (prefixComplete||code === 0 ? undefined : new RepositoryReadError())));
+   child.once('close', code => {void (termination??Promise.resolve()).then(()=>{
+    // macOS can report EPERM for a short-lived Git group after natural exit,
+    // while its already-written prefix is still being delivered. Successful
+    // exit/closed pipes prove that case; live-tree termination failures refuse.
+    if(groupStopFailed&&!(command==='git'&&prefixComplete&&code===0))stopped=new RepositoryReadError();
+    finish(stopped ?? (prefixComplete||code === 0 ? undefined : new RepositoryReadError()));
+   })});
    timer = setTimeout(() => stop(new RepositoryReadError('REPOSITORY_READ_LIMIT')), options.timeoutMs ?? 5000);
    options.signal?.addEventListener('abort', cancel, { once: true });
    if (options.signal?.aborted) cancel();
@@ -185,7 +224,8 @@ export async function observeGit(root: string, options: RepositoryGitReadOptions
   } catch (error) { if (options.signal?.aborted) throw error; const reason = error instanceof RepositoryReadError ? error.code : 'REPOSITORY_UNAVAILABLE'; checkout.status = unknown(reason); if(options.includeStatus===false)checkout.tip=unknown(reason);if (!checkout.identity) { checkout.presence = unknown(reason); checkout.branch = unknown(reason); checkout.tip = unknown(reason); } }
   return checkout;
  }));
- const signature = JSON.stringify([identity, branches, entries.sort((a, b) => a.path.localeCompare(b.path))]);
+ const admittedCheckouts=checkouts.map(checkout=>({path:checkout.path,identity:checkout.identity??null,presence:checkout.presence})).sort((a,b)=>a.path.localeCompare(b.path));
+ const signature = JSON.stringify([identity, branches, entries.sort((a, b) => a.path.localeCompare(b.path)),admittedCheckouts]);
  return { identity, branches, checkouts, branchCoverage, checkoutCoverage, signature };
 }
 export async function readAncestry(root: string, tip: string | null, base: string | undefined, options: Omit<BoundedCommandOptions, 'cwd' | 'env'> = {}): Promise<Fact<{ ahead: number; behind: number; contained: boolean }>> {

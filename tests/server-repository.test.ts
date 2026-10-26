@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, copyFile, realpath, symlink, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdtemp, mkdir, writeFile, readFile, copyFile, realpath, symlink, rm, rename } from 'node:fs/promises';
+import { tmpdir, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse, stringify } from 'yaml';
@@ -9,7 +9,7 @@ import { ObservationFacade } from '../server/facade.ts';
 import { loadCatalog, type Catalog } from '../server/orchestration.ts';
 import { RepositoryService, type RepositoryServiceOptions } from '../server/repository.ts';
 import { parseRepositoryQuery, repositoryQuerySchema, known, unknown, complete, unloaded, type ExecutionInventoryV1, type ExecutionRecord, type OwnerChain, type OwnerReference } from '../shared/repository.ts';
-import { parsePorcelain, boundedCommand, remoteAuthorityHost, repositoryEnvironment, type RepositorySpawner } from '../server/repository-git.ts';
+import { parsePorcelain, boundedCommand, remoteAuthorityHost, repositoryEnvironment, windowsTreeKillCommand, type RepositorySpawner, type SpawnOptions } from '../server/repository-git.ts';
 import { readExecutionInventoryWith, validateExecutionInventory, type ExecutionInventoryContext } from '../server/execution-inventory.ts';
 import { spawn } from 'node:child_process';
 
@@ -146,6 +146,72 @@ test('inventory cursors bind exact sets, roots, detail mode and limit',async()=>
   git(f.member,'branch','three');await assert.rejects(()=>f.facade.getRepository({...query,cursor}),/CURSOR_UNAVAILABLE/);
   await assert.rejects(()=>f.facade.getRepository({...query,workspaceId:'wb-other'}),/WORKSPACE_UNAVAILABLE/);
  }finally{await f.clean()}
+});
+
+test('inventory cursors bind fresh registered checkout identity and presence without binding status churn',async()=>{
+ const f=await fixture({producer:async()=>undefined});try{
+  const linked=join(f.root,'linked'),held=join(f.root,'held'),foreign=join(f.root,'foreign');git(f.member,'worktree','add','-q','-b','linked',linked);await mkdir(foreign);git(foreign,'init','-q','-b','main');
+  const query={operation:'inventory' as const,workspaceId:'wb-a',repositoryId:'member',limit:1},first:any=await f.facade.getRepository(query),cursor=first.data.nextCursor;assert.ok(cursor);
+  await f.facade.getRepository({...query,cursor});await writeFile(join(linked,'tracked.txt'),'Changed checkout status');await f.facade.getRepository({...query,cursor});
+  const registration=git(f.member,'worktree','list','--porcelain','-z'),gitFile=await readFile(join(linked,'.git'));
+  await writeFile(join(linked,'.git'),'gitdir: '+join(foreign,'.git')+'\n');assert.equal(git(f.member,'worktree','list','--porcelain','-z'),registration,'administrative registration did not change');
+  await assert.rejects(()=>f.facade.getRepository({...query,cursor}),/CURSOR_UNAVAILABLE/,'same path with foreign live Git identity invalidates cursor');
+  await writeFile(join(linked,'.git'),gitFile);await f.facade.getRepository({...query,cursor});
+  await rename(linked,held);await assert.rejects(()=>f.facade.getRepository({...query,cursor}),/CURSOR_UNAVAILABLE/,'registered path disappearance invalidates cursor');
+  await rename(held,linked);await f.facade.getRepository({...query,cursor});
+ }finally{await f.clean()}
+});
+
+const ownedPidAlive=(pid:number)=>{try{process.kill(pid,0);return true}catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')return false;throw error}};
+for(const mode of ['cancel','timeout','prefix'] as const)test('actual warmed uv '+mode+' terminates its owned Python and Git descendants and releases pipes/pool',{skip:process.platform==='win32'},async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'wb-owned-uv-'))),script=join(root,'reader.py'),ready=join(root,'ready.json');
+ let uvPid:number|undefined,info:{python:number;git:number;pythonGroup:number;gitGroup:number}|undefined;
+ const validPid=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>1&&value!==process.pid;
+ const cleanup=()=>{for(const pid of [info?.git,info?.python,uvPid])if(validPid(pid))try{process.kill(pid,'SIGKILL')}catch{}};
+ const delay=(ms:number)=>new Promise<void>(done=>setTimeout(done,ms));
+ const controller=new AbortController();let emergency=false;
+ await writeFile(script,'# /// script\n# requires-python = ">=3.13"\n# dependencies = []\n# ///\nimport json, os, subprocess, time\nchild = subprocess.Popen(["git", "hash-object", "--stdin"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nwith open('+JSON.stringify(ready)+', "w") as stream:\n json.dump({"python": os.getpid(), "git": child.pid, "pythonGroup": os.getpgrp(), "gitGroup": os.getpgid(child.pid)}, stream)\ntry:\n time.sleep(0.05)\n'+(mode==='prefix'?' print("PREFIX_END", flush=True)\n':'')+' time.sleep(4)\nfinally:\n child.kill()\n child.wait()\n');
+ const observed=boundedCommand('uv',['--cache-dir',join(homedir(),'.cache/uv'),'run','--python','3.13','--script',script],{cwd:root,env:{...repositoryEnvironment(),UV_OFFLINE:'1'},signal:controller.signal,timeoutMs:mode==='timeout'?500:3000,spawn:(command,args,options)=>{const child=spawn(command,args,options);uvPid=child.pid;return child},...(mode==='prefix'?{prefix:{maxBytes:64,end:(buffer:Buffer)=>{const index=buffer.indexOf('PREFIX_END\n');return index<0?undefined:index+11}}}:{})}).then(bytes=>({state:'resolved' as const,prefix:bytes.equals(Buffer.from('PREFIX_END\n'))}),error=>({state:'rejected' as const,code:error instanceof Error?error.message:'UNAVAILABLE'}));
+ const watchdog=setTimeout(()=>{emergency=true;cleanup()},5000);
+ try{
+  for(let i=0;i<200&&!info;i++){try{info=JSON.parse(await readFile(ready,'utf8'))}catch{}if(!info)await delay(10)}
+  assert.ok(info&&validPid(info.python)&&validPid(info.git)&&validPid(uvPid),'actual warmed uv reader became ready');
+  const separatePython=info.python!==uvPid,ownedGroup=info.pythonGroup===uvPid&&info.gitGroup===uvPid;
+  if(mode==='cancel')controller.abort();
+  const outcome=await Promise.race([observed,delay(900).then(()=>({state:'watchdog' as const}))]);
+  let allGone=false;for(let i=0;i<100;i++){allGone=![uvPid,info.python,info.git].some(pid=>ownedPidAlive(pid));if(allGone)break;await delay(5)}
+  assert.notEqual(outcome.state,'watchdog','teardown must close descendant-held stdout pipes promptly');assert.equal(emergency,false);assert.ok(separatePython,'fixture exercises uv retaining a distinct Python child');assert.ok(ownedGroup,'uv, Python and normal Git child share the owned group');assert.ok(allGone,'all owned descendants exit before test cleanup');
+  assert.deepEqual(outcome,mode==='prefix'?{state:'resolved',prefix:true}:{state:'rejected',code:mode==='cancel'?'REPOSITORY_READ_CANCELLED':'REPOSITORY_READ_LIMIT'});
+  const slots=await Promise.all(Array.from({length:4},()=>boundedCommand(process.execPath,['-e','process.stdout.write("ok")'],{cwd:root,timeoutMs:1000})));assert.ok(slots.every(bytes=>bytes.equals(Buffer.from('ok'))));
+ }finally{clearTimeout(watchdog);cleanup();await observed;await rm(root,{recursive:true,force:true})}
+});
+
+test('Windows native tree-control selectors are fixed, bounded and fail closed without raw errors',async()=>{
+ assert.deepEqual(windowsTreeKillCommand(42,'C:\\Windows'),{command:'C:\\Windows\\System32\\taskkill.exe',args:['/PID','42','/T','/F']});
+ for(const pid of [0,-1,1.5,NaN,Infinity])assert.throws(()=>windowsTreeKillCommand(pid,'C:\\Windows'),/REPOSITORY_UNAVAILABLE/);
+ for(const root of [undefined,'relative','\\\\remote\\share','C:\\Windows\\..\\elsewhere','C:\\Windows\0'])assert.throws(()=>windowsTreeKillCommand(42,root),/REPOSITORY_UNAVAILABLE/);
+ // Execute the Windows control branch with an emulated native helper on this
+ // host. Actual Windows taskkill behavior is intentionally not claimed here.
+ const platform=Object.getOwnPropertyDescriptor(process,'platform')!,previousRoot=process.env.SystemRoot,root=await mkdtemp(join(tmpdir(),'wb-tree-control-'));
+ try{
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});process.env.SystemRoot='C:\\Windows';
+  for(const outcome of ['success','error','timeout'] as const){
+   const controller=new AbortController();let reader:ReturnType<typeof spawn>|undefined,control:ReturnType<typeof spawn>|undefined,captured:{args:readonly string[];options:SpawnOptions}|undefined;
+   try{
+    const pending=boundedCommand(process.execPath,['-e','setInterval(()=>{},1000)'],{cwd:root,signal:controller.signal,timeoutMs:3000,spawn:(command,args,options)=>{
+     if(command==='C:\\Windows\\System32\\taskkill.exe'){
+      captured={args,options};assert.ok(reader?.pid);assert.equal(args[1],String(reader!.pid));
+      if(outcome==='error')throw new Error('SYNTHETIC_WINDOWS_CONTROL_ERROR');
+      if(outcome==='success')reader!.kill('SIGKILL');
+      control=spawn(process.execPath,['-e',outcome==='success'?'process.exit(0)':'setInterval(()=>{},1000)'],options);return control;
+     }
+     reader=spawn(command,args,options);return reader;
+    }});
+    const observed=pending.then(()=>({code:'UNEXPECTED_SUCCESS'}),error=>({code:error instanceof Error?error.message:'UNAVAILABLE'}));setTimeout(()=>controller.abort(),10);
+    assert.deepEqual(await observed,{code:outcome==='success'?'REPOSITORY_READ_CANCELLED':'REPOSITORY_UNAVAILABLE'});assert.ok(captured);assert.deepEqual(captured.args,['/PID',String(reader!.pid),'/T','/F']);assert.equal(captured.options.shell,false);assert.equal(captured.options.windowsHide,true);assert.deepEqual(captured.options.stdio,['ignore','ignore','ignore']);assert.equal(reader!.exitCode!==null||reader!.signalCode!==null,true);
+   }finally{reader?.kill('SIGKILL');control?.kill('SIGKILL')}
+  }
+ }finally{Object.defineProperty(process,'platform',platform);if(previousRoot===undefined)delete process.env.SystemRoot;else process.env.SystemRoot=previousRoot;await rm(root,{recursive:true,force:true})}
 });
 
 test('an exact off-page inventory item seeks its canonical bounded page with whole counts and ordinary continuation',async()=>{
