@@ -17,6 +17,8 @@
  --warning:var(--amber-fg);--danger:var(--red-fg);
  --heat-1:color-mix(in srgb,var(--cyan) 28%,var(--track));--heat-2:color-mix(in srgb,var(--cyan) 52%,var(--track));--heat-3:color-mix(in srgb,var(--cyan) 78%,var(--track));--heat-4:var(--cyan-fg);
  --particle:rgba(34,211,238,.30);--grid-line:rgba(148,163,184,.05);
+ /* Range histogram: neutral outside the selection, cyan inside (both follow the active theme's tokens) */
+ --range-bar:color-mix(in srgb,var(--muted) 36%,transparent);--range-bar-selected:var(--heat-3);
  --shadow:0 10px 34px rgba(2,8,23,.6);--shadow-viewer:0 12px 40px rgba(2,8,23,.7);--shadow-tip:0 6px 20px rgba(2,8,23,.55);
  /* WebGL reads the --scene-* colours at runtime (KnowledgeScene scenePalette): keep them plain hex. */
  --scene-ground:#0B141E;--scene-sky:#E7FAFF;--scene-horizon:#192B47;--scene-note:#79D8DF;--scene-note-selected:#FFCB77;--scene-note-selected-glow:#231805;--scene-tag:#A9B2F0;--scene-tag-focused:#D3C5FF;--scene-tag-focused-glow:#181326;
@@ -67,6 +69,7 @@ figure{margin:0}
 .count{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
 .icon-button{width:36px;padding:6px}
 .header-actions{display:flex;align-items:center;gap:8px;margin-left:auto}.header-actions .icon-button{width:32px;min-height:32px;height:32px;padding:0}
+:is(.header-actions .icon-button,.range-reset.icon-button):not(:hover){border-color:transparent;background:transparent}:is(.header-actions .icon-button,.range-reset.icon-button):hover{border-color:transparent}
 .primary{background:var(--gradient-strong);color:var(--on-accent);border-color:transparent;font-weight:600}.primary:hover{background:var(--gradient-strong);color:var(--on-accent);opacity:.9}
 .empty{padding:22px 16px;color:var(--muted);min-height:90px}
 .skeleton{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px}
@@ -275,10 +278,30 @@ div.live-indicator{gap:0;padding:0;overflow:hidden}
 .heat-legend{gap:4px 8px;font-size:11px}.heat-step{display:inline-flex;align-items:center;gap:4px}.heat-legend .cell{width:10px;height:10px}
 .window{font-size:11.5px;color:var(--muted)}
 .surface-share{padding:14px 18px 0}
-.telemetry-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.telemetry-grid{--telemetry-list:380px;--range-block:110px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .telemetry-grid>section{min-width:0;padding:14px 18px;border-right:1px solid var(--border-soft)}.telemetry-grid>section:last-child{border-right:0}
-.telemetry-list{height:300px;max-height:300px}
-.latency-legend{gap:2px 10px;margin:-4px 0 10px;font-size:11px}.latency-list{height:276px;max-height:276px}
+.telemetry-list{height:var(--telemetry-list);max-height:var(--telemetry-list)}
+.latency-legend{gap:2px 10px;margin:-4px 0 10px;font-size:11px}.latency-list{height:calc(var(--telemetry-list) - 24px - var(--range-block) - 12px);max-height:calc(var(--telemetry-list) - 24px - var(--range-block) - 12px);transition:opacity var(--dur-fast)}
+.latency-list.is-stale{opacity:.5}
+.range-selector{display:grid;grid-template-rows:52px 18px 32px;row-gap:4px;height:var(--range-block);margin:0 0 12px;min-width:0}
+.range-slider{min-width:0;padding-inline:12px}
+.range-area{position:relative;height:52px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:pointer}
+.range-hist{position:absolute;inset:0 0 auto;height:30px;border-bottom:1px solid var(--border-soft)}
+.range-bar{position:absolute;bottom:0;min-height:2px;border-right:1px solid transparent;border-radius:2px 2px 0 0;background:var(--range-bar);background-clip:padding-box}.range-bar.selected{background-color:var(--range-bar-selected)}
+.range-rail{position:absolute;inset:auto 0 9px;height:4px;border-radius:var(--radius-pill);background:var(--track)}
+.range-band{position:absolute;top:0;bottom:0;left:var(--range-from);width:calc(var(--range-to) - var(--range-from));border-radius:3px;background:var(--accent-wash);cursor:grab}
+.range-band::after{content:'';position:absolute;inset:auto 0 9px;height:4px;border-radius:var(--radius-pill);background:var(--gradient-accent)}
+.range-area:active .range-band{cursor:grabbing}
+.range-handle{position:absolute;bottom:1px;z-index:1;width:12px;height:20px;background:var(--raised);border:1px solid var(--accent);cursor:ew-resize}
+.range-handle::before{content:'';position:absolute;inset:-13px -1px -7px -21px}.range-handle.to::before{inset:-13px -21px -7px -1px}
+.range-handle::after{content:'';position:absolute;top:5px;bottom:5px;left:50%;width:2px;margin-left:-1px;border-radius:1px;background:var(--accent)}
+.range-handle.from{left:var(--range-from);transform:translateX(-100%);border-radius:var(--radius-sm) 0 0 var(--radius-sm)}
+.range-handle.to{left:var(--range-to);border-radius:0 var(--radius-sm) var(--radius-sm) 0}
+.range-handle:focus-visible,.range-band:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.range-handle:focus-visible{z-index:2}
+.range-dates{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11.5px;line-height:18px}
+.range-facts{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
+.range-facts>.muted,.range-facts>.clip{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.range-facts b{color:var(--text);font-weight:500}
+.range-reset.icon-button{flex-shrink:0;width:32px;height:32px;min-height:32px;padding:0}
 .latency-value{color:var(--tone-fg,var(--text))}.latency-value.tone-amber,.latency-value.tone-red{font-weight:650}
 .bar-label .badge{flex-shrink:0;padding:0 7px;font-size:11px}
 .failure-rows{list-style:none;margin:0;padding:0 4px 0 0}
@@ -368,7 +391,8 @@ div.live-indicator{gap:0;padding:0;overflow:hidden}
 }
 @media(max-width:640px){.live-indicator time{display:none}.clock-time{font-size:26px}}
 @media(max-width:420px){.brand>span:last-child{display:none}}
-@media(forced-colors:active){.seg,.cell,.spark-bar,.ring-value,.dot,.swatch{forced-color-adjust:none}.track,.cell,.kpi,.hud-panel,.badge,.chip,.live-indicator{border:1px solid CanvasText}.clip:focus-visible{outline-color:Highlight}}
+@media(forced-colors:active){.range-band{border:1px solid Highlight}.range-handle:focus-visible,.range-band:focus-visible{outline-color:Highlight}}
+@media(forced-colors:active){.seg,.cell,.spark-bar,.ring-value,.dot,.swatch,.range-bar{forced-color-adjust:none}.track,.cell,.kpi,.hud-panel,.badge,.chip,.live-indicator{border:1px solid CanvasText}.clip:focus-visible{outline-color:Highlight}}
 
 
 /* ---------- Specifications ---------- */

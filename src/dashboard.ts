@@ -155,22 +155,22 @@ export function weeklyActivity(activity:readonly {date:string;count:number}[],en
 
 /** Mirrors the producer's most-recent failure row limit; a full page means older failures were not listed. */
 export const FAILURE_LIST_LIMIT=50;
-export interface InvocationSummary {samples:number;timedSamples:number;meanMs:number|null;failures:{listed:number;capped:boolean};surfaces:{surface:string;count:number}[]}
+export interface InvocationSummary {samples:number;timedSamples:number;medianMs:number|null;failures:{listed:number;capped:boolean};surfaces:{surface:string;count:number}[]}
+/** The overall median comes from the producer: medians of commands cannot be combined into one. */
 export function invocationSummary(inv:Invocations):InvocationSummary|null{
  if(inv.state==='unavailable')return null;
- const surfaces=new Map<string,number>();let samples=0,timedSamples=0,weighted=0;
+ const surfaces=new Map<string,number>();let samples=0;
  for(const f of inv.frequency){samples+=f.count;surfaces.set(f.surface,(surfaces.get(f.surface)??0)+f.count);}
- for(const l of inv.latency)if(l.meanMs!==null&&l.samples>0){timedSamples+=l.samples;weighted+=l.meanMs*l.samples;}
- return {samples,timedSamples,meanMs:timedSamples?weighted/timedSamples:null,failures:{listed:inv.failures.length,capped:inv.failures.length>=FAILURE_LIST_LIMIT},surfaces:[...surfaces].map(([surface,count])=>({surface,count})).sort((a,b)=>b.count-a.count||a.surface.localeCompare(b.surface))};
+ return {samples,timedSamples:inv.overall.samples,medianMs:inv.overall.samples>0&&inv.overall.medianMs!==null&&Number.isFinite(inv.overall.medianMs)?inv.overall.medianMs:null,failures:{listed:inv.failures.length,capped:inv.failures.length>=FAILURE_LIST_LIMIT},surfaces:[...surfaces].map(([surface,count])=>({surface,count})).sort((a,b)=>b.count-a.count||a.surface.localeCompare(b.surface))};
 }
 
 /** Latency bands, upper bounds exclusive: fast < 500 ms ≤ moderate < 2 s ≤ slow < 10 s ≤ very slow. */
 export const LATENCY_BANDS=[{band:'fast',below:500},{band:'moderate',below:2000},{band:'slow',below:10000},{band:'very-slow',below:Infinity}] as const;
 export type LatencyBand=typeof LATENCY_BANDS[number]['band'];
 export const latencyBand=(ms:number|null):LatencyBand|null=>ms===null||!Number.isFinite(ms)?null:LATENCY_BANDS.find(b=>ms<b.below)!.band;
-/** Slowest mean first; unknown means last; ties keep producer order. */
-export function latencyBySlowest<T extends {meanMs:number|null}>(rows:readonly T[]):T[]{
- return rows.map((row,index)=>({row,index})).sort((a,b)=>a.row.meanMs===b.row.meanMs?a.index-b.index:a.row.meanMs===null?1:b.row.meanMs===null?-1:b.row.meanMs-a.row.meanMs).map(r=>r.row);
+/** Slowest median first; unknown medians last; ties keep producer order. */
+export function latencyBySlowest<T extends {medianMs:number|null}>(rows:readonly T[]):T[]{
+ return rows.map((row,index)=>({row,index})).sort((a,b)=>a.row.medianMs===b.row.medianMs?a.index-b.index:a.row.medianMs===null?1:b.row.medianMs===null?-1:b.row.medianMs-a.row.medianMs).map(r=>r.row);
 }
 
 /** A fact identical on every record is stated once for the list; null when the list is empty or values differ. */

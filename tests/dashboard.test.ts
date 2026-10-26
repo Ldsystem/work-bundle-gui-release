@@ -88,15 +88,15 @@ test('weekly activity buckets by ISO week ending with the capture week and ignor
  assert.equal(weeklyActivity([],'unknown'),null);
 });
 
-test('invocation summary weights latency by timed samples and never infers failures beyond the listed page',()=>{
- const base:Invocations={state:'available',window:{from:null,to:null},frequency:[{surface:'wb',command:'a',count:3},{surface:'orch',command:'b',count:5},{surface:'wb',command:'c',count:4}],latency:[{command:'a',samples:1,meanMs:100},{command:'b',samples:3,meanMs:20},{command:'c',samples:0,meanMs:null}],failures:[],aggregation:''};
+test('invocation summary reports the producer overall median and never infers failures beyond the listed page',()=>{
+ const base:Invocations={state:'available',window:{from:null,to:null},range:null,activity:[],overall:{samples:4,medianMs:25},frequency:[{surface:'wb',command:'a',count:3},{surface:'orch',command:'b',count:5},{surface:'wb',command:'c',count:4}],latency:[{command:'a',samples:1,medianMs:100},{command:'b',samples:3,medianMs:20},{command:'c',samples:0,medianMs:null}],failures:[],aggregation:''};
  const s=invocationSummary(base)!;
- assert.equal(s.samples,12);assert.equal(s.timedSamples,4);assert.equal(s.meanMs,40);
+ assert.equal(s.samples,12);assert.equal(s.timedSamples,4);assert.equal(s.medianMs,25,'medians of commands are not recombined');
  assert.deepEqual(s.surfaces,[{surface:'wb',count:7},{surface:'orch',count:5}]);
  assert.deepEqual(s.failures,{listed:0,capped:false});
  const failure={surface:'wb',command:'a',time:'2026-10-24T00:00:00Z',code:null,message:null};
  assert.deepEqual(invocationSummary({...base,failures:Array(50).fill(failure)})!.failures,{listed:50,capped:true});
- assert.equal(invocationSummary({...base,latency:[{command:'a',samples:0,meanMs:null}]})!.meanMs,null);
+ assert.equal(invocationSummary({...base,overall:{samples:0,medianMs:null}})!.medianMs,null);
  assert.equal(invocationSummary({...base,state:'unavailable'}),null);
 });
 
@@ -116,8 +116,8 @@ test('window calendar zero-fills the whole bounded window and summarises weeks a
  assert.equal(calendarWeeks(activityCalendar([[]],'2026-10-14',3,'window')).busiest,null);
 });
 
-test('latency orders slowest first with unknown means last and bands by documented thresholds',()=>{
- const rows=[{command:'a',meanMs:120},{command:'b',meanMs:null},{command:'c',meanMs:12000},{command:'d',meanMs:120},{command:'e',meanMs:1999}];
+test('latency orders slowest median first with unknown medians last and bands by documented thresholds',()=>{
+ const rows=[{command:'a',medianMs:120},{command:'b',medianMs:null},{command:'c',medianMs:12000},{command:'d',medianMs:120},{command:'e',medianMs:1999}];
  assert.deepEqual(latencyBySlowest(rows).map(r=>r.command),['c','e','a','d','b']);
  assert.deepEqual([latencyBand(null),latencyBand(499),latencyBand(500),latencyBand(1999),latencyBand(2000),latencyBand(10000)],[null,'fast','moderate','moderate','slow','very-slow']);
 });

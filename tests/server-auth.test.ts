@@ -8,7 +8,8 @@ test('every HTTP data route denies absent and expired sessions before adapter ac
   app.reader.snapshot=async()=>{reads++;throw new Error('should not read')};
   app.reader.store.get=async()=>{reads++;throw new Error('should not read')};
   app.reader.store.project=()=>{reads++;throw new Error('should not read')};
-  const routes:[string,string][]=[['/api/snapshot','GET'],['/api/record/wb-selected/'+'a'.repeat(64),'GET'],['/api/content/'+'a'.repeat(32)+'?workspaceId=wb-selected','GET'],['/api/content/'+'a'.repeat(32),'GET'],['/api/git/'+'a'.repeat(32)+'/history','GET'],['/api/git/'+'a'.repeat(32)+'/revision?commit='+'a'.repeat(40),'GET'],['/api/git/'+'a'.repeat(32)+'/diff?from='+'a'.repeat(40)+'&to='+'b'.repeat(40),'GET'],['/api/preferences','GET'],['/api/preferences','PUT'],['/api/auth/logout','POST']];
+  app.facade.browserInvocations=async()=>{reads++;throw new Error('should not read')};
+  const routes:[string,string][]=[['/api/snapshot','GET'],['/api/invocations?from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z','GET'],['/api/record/wb-selected/'+'a'.repeat(64),'GET'],['/api/content/'+'a'.repeat(32)+'?workspaceId=wb-selected','GET'],['/api/content/'+'a'.repeat(32),'GET'],['/api/git/'+'a'.repeat(32)+'/history','GET'],['/api/git/'+'a'.repeat(32)+'/revision?commit='+'a'.repeat(40),'GET'],['/api/git/'+'a'.repeat(32)+'/diff?from='+'a'.repeat(40)+'&to='+'b'.repeat(40),'GET'],['/api/preferences','GET'],['/api/preferences','PUT'],['/api/auth/logout','POST']];
   for(const [path,method] of routes){const response=await fetch(base+path,{method});assert.equal(response.status,401,path);assert.deepEqual(await response.json(),{error:'AUTH_REQUIRED'})}
   app.auth.create('alice','synthetic-long-password');const token=app.auth.login('alice','synthetic-long-password')!;now+=8*60*60*1000;
   for(const [path,method] of routes){const response=await fetch(base+path,{method,headers:{Cookie:'wb_session='+token}});assert.equal(response.status,401,path)}
@@ -24,6 +25,17 @@ test('socket upgrade independently requires loopback host, exact Origin and curr
  try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;
  const denied=async(extraHeaders:Record<string,string>)=>{const socket=io(origin,{transports:['websocket'],reconnection:false,timeout:1000,extraHeaders});try{await new Promise<void>((resolve,reject)=>{socket.once('connect',()=>reject(new Error('unexpected authenticated connection')));socket.once('connect_error',()=>resolve())});assert.equal(socket.connected,false)}finally{socket.disconnect()}};
  await denied({});await denied({Origin:origin});await denied({Origin:'http://other.invalid',Cookie:'wb_session='+token});await denied({Origin:origin,Host:'other.invalid',Cookie:'wb_session='+token});await denied({Cookie:'wb_session='+token});now+=8*60*60*1000;await denied({Origin:origin,Cookie:'wb_session='+token});
+ }finally{await app.close();rmSync(root,{recursive:true,force:true})}
+});
+
+test('authenticated invocation range route accepts exactly one valid from/to pair before any read',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'wb-invocations-http-'));const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
+ try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const headers={Cookie:'wb_session='+app.auth.login('test','synthetic-long-password')};let reads=0;
+  app.facade.browserInvocations=async range=>{reads++;assert.deepEqual(range,{from:'2026-10-01T00:00:00Z',to:'2026-10-02T00:00:00.999Z'});return {state:'available',range} as any};
+  const valid='from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00.999Z';
+  for(const query of ['','from=2026-10-01T00:00:00Z',valid+'&from=2026-10-01T00:00:00Z',valid+'&workspaceId=wb-a','from=2026-10-02T00:00:00Z&to=2026-10-01T00:00:00Z','from=2026-10-01&to=2026-10-02','from=2026-10-01T00:00:00%2B00:00&to=2026-10-02T00:00:00Z'])assert.equal((await fetch(base+'/api/invocations?'+query,{headers})).status,400,query);
+  assert.equal(reads,0);const response=await fetch(base+'/api/invocations?'+valid,{headers});assert.equal(response.status,200);assert.equal(reads,1);assert.deepEqual((await response.json()).range,{from:'2026-10-01T00:00:00Z',to:'2026-10-02T00:00:00.999Z'});
+  assert.equal((await fetch(base+'/api/invocations?'+valid,{method:'POST',headers})).status,404);
  }finally{await app.close();rmSync(root,{recursive:true,force:true})}
 });
 

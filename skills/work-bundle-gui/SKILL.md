@@ -65,7 +65,7 @@ These nine supporting tools retain their existing behavior. `wb_gui_deep_link` r
 - `wb_gui_get_record({workspaceId,recordKey})`
 - `wb_gui_get_sprint_policy({workspaceId})`: shared effective policy; opens no history store.
 - `wb_gui_list_sprint_entries({workspaceId,recordKey?,stageId?,activityKey?,sprintId?,limit?,cursor?})`: chronological retained annotations, default100/max500. `stageId` requires an admitted outline `recordKey`; activity excludes artifact/stage. Omit target selectors for workspace-wide history. Follow the core-issued `next_cursor` for later entries; reverse/earlier-page queries are unavailable.
-- `wb_gui_get_invocations({workspaceId,section,cursor?,limit?})`: section frequency/latency/failures; selected-workspace retained rows are scoped before aggregates/failure selection. Browser defaults describe global retained rows.
+- `wb_gui_get_invocations({workspaceId,section,from?,to?,cursor?,limit?})`: section frequency/latency/failures; selected-workspace retained rows are scoped before aggregates/failure selection. Latency items are `{command,samples,medianMs}` (median of numeric durations). Optional `from`/`to` come together as UTC `YYYY-MM-DDTHH:MM:SSZ` (optionally 1–3 fractional-second digits) with from ≤ to and limit every section to `started_at_utc` within the inclusive range; provenance echoes `range`, `window` and `overall` (`samples`, `medianMs`). Cursors bind to the range that issued them. Browser defaults describe global retained rows.
 - `wb_gui_get_content({workspaceId,contentRef,offset?,maxChars?})`
 - `wb_gui_git({workspaceId,contentRef,operation,...})`: history takes cursor/limit; revision takes commit; diff takes from/to; only revision/diff take offset/maxChars. Never mix branch inputs.
 - `wb_gui_deep_link({workspaceId,recordKey? ,contentRef?})`: exactly one target, browser Auth still required.
@@ -76,7 +76,7 @@ Schemas are closed. Workspace IDs are exact/nonempty up to128 characters; record
 
 Keep `available`, `empty` and `unavailable` distinct, and report the envelope's provenance and safe reason. Credentials mean only explicit optional public-index entries (`id,severity,operation,credential_kind`), never protected values; absent index is unavailable, explicit zero entries is empty. Never read protected stores or regenerate/export an index during observation.
 
-Start-to-acceptance estimates use UTC task start and accepted-result endpoints, including waits/review. Metadata dates are separate; missing or ambiguous endpoints are unavailable. Invocation averages/counts/windows describe retained samples, not complete history. Canonical records own meaning; projections/status displays do not authorize effects.
+Start-to-acceptance estimates use UTC task start and accepted-result endpoints, including waits/review. Metadata dates are separate; missing or ambiguous endpoints are unavailable. Invocation medians/counts/windows describe retained samples, not complete history. Canonical records own meaning; projections/status displays do not authorize effects.
 
 Record only tested client/runtime/protocol limits; SDK mocks do not establish actual client compatibility. If setup/auth/model fails, report the specific limit without a success claim or unrequested global changes.
 

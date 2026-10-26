@@ -8,8 +8,9 @@
 - Header 72px (64px ≤ 900px): brand mark + word, nav pills, then the right-aligned `.header-actions`
   cluster, in order: refresh group, theme toggle, a 1px × 20px `--border` divider (`.account-group::before`),
   then the account group (username, Sign out). The cluster is dense: 8px gaps (6px ≤ 640px), header
-  icon buttons 32px square with 16px icons (never below the 32px hit target; focus-visible outline
-  unchanged). The username is hidden ≤ 640px; the divider and Sign out stay.
+  icon buttons 32px square with 16px icons, borderless and unfilled at rest with the `--accent-wash`
+  fill on hover (never below the 32px hit target; focus-visible outline unchanged). The latency range
+  reset uses the same borderless treatment. The username is hidden ≤ 640px; the divider and Sign out stay.
 - Refresh group (`div.live-indicator`, `role="group"`): one tone pill (green live, muted manual, amber
   failed) holding two 32px-tall buttons. The leading lucide `RefreshCw` button follows
   `refreshControl({live,inFlight})` (`src/refresh.tsx`, tested): in Manual mode it triggers the

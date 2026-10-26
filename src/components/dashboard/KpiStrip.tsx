@@ -34,6 +34,6 @@ export function KpiStrip({snapshot}:{snapshot:Snapshot}){
    visual={(!defectsPartial||defects.total>0)&&<StackedBar thin label={defectsPartial?'Returned defect index sections':'Defect index sections'} segments={[{key:'active',label:'Active',value:defects.lifecycle.active,tone:'amber'},{key:'archived',label:'Archived',value:defects.lifecycle.archived,tone:'muted'},{key:'other',label:'Other',value:defects.lifecycle.other,tone:'purple'}]}/>}/>
   <KpiTile label="Invocations" icon={Activity} tone="cyan"
    value={inv?formatCount(inv.samples):null}
-   detail={inv?<>samples · mean {formatMs(inv.meanMs)}<span className="kpi-fact"><Badge tone={inv.failures.listed?'red':'muted'} dot>Failures listed: <b className="mono">{inv.failures.capped?inv.failures.listed+'+':inv.failures.listed}</b></Badge></span></>:snapshot.invocations.reason??'Invocation store unavailable'}/>
+   detail={inv?<>samples · median {formatMs(inv.medianMs)}<span className="kpi-fact"><Badge tone={inv.failures.listed?'red':'muted'} dot>Failures listed: <b className="mono">{inv.failures.capped?inv.failures.listed+'+':inv.failures.listed}</b></Badge></span></>:snapshot.invocations.reason??'Invocation store unavailable'}/>
  </dl>;
 }

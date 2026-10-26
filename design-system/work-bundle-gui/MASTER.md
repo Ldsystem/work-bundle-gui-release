@@ -92,7 +92,8 @@ Supporting solids for gradients only: `--emerald #10B981`, `--orange #F97316`, `
 fills (`.primary`) use `--gradient-strong` (`#0E7490 → #1D4ED8`); `--gradient-accent` is for the
 brand mark, active icon tiles, nav underline and bars.
 
-Derived tokens: `--heat-1…4` (cyan mixed into `--track`), `--particle`, `--grid-line`, `--shadow`,
+Derived tokens: `--heat-1…4` (cyan mixed into `--track`), `--range-bar` (`--muted` 36%) and
+`--range-bar-selected` (`= --heat-3`) for the range histogram, `--particle`, `--grid-line`, `--shadow`,
 `--shadow-viewer`, `--shadow-tip`.
 
 **Tone classes.** Components take a tone (`cyan|blue|green|amber|red|purple|muted`) and apply
@@ -180,6 +181,7 @@ cannot read CSS (Monaco, WebGL) follow `useColorScheme()` in `src/theme.ts`.
 | Bar / track | `.track` + `.seg` | 8px pill track (`.thin` 6px); `.grad` uses tone→tone-2 gradient |
 | Stacked bar | `StackedBar` | proportional segments, 1px gaps; `scale` shares a maximum across rows; `role="img"` with full text label; optional legend |
 | Ranked bars | `BarList` | label + mono value as visible text; bar `aria-hidden` |
+| Time range | `RangeSlider` | dual-handle range over a daily histogram (`--range-bar`, selected days `--range-bar-selected`); handles and the draggable band are `role="slider"` with readable `aria-valuetext`; geometry and snapping live in `src/timeRange.ts`. Details in `pages/dashboard.md` |
 | Sparkline | `Sparkline` | fixed width/height columns + baseline; zero is a visible baseline, not absence |
 | Heatmap | `Heatmap`, `HeatmapLegend` | weeks × weekdays (Mon first); one CSS grid: a 28px weekday column plus `repeat(--weeks, minmax(0,1fr))` week tracks, month labels in row 1 on the same tracks; cells are square (`aspect-ratio: 1`) and fill the column, capped at ~30px (grid `max-width`) with a 10px floor before the scroller takes over; 3px gap; levels 0–4 relative to busiest day; legend shows exact count ranges; padding cells are blank, not zero. Month labels (`monthLabels`) need 3 columns of room: a closer label is skipped, except a crowded column-0 partial month yields to the next month. The grid is a single `role="img"` whose `aria-label` summarises range, total, active days and busiest day; cells carry a pointer `title` only and are never in the tab order. By user decision there is no per-day text disclosure (it replaces the earlier reviewer suggestion); the adjacent stat tiles carry the key numbers |
 | Ring | `Ring` | 36-unit viewBox, 4px stroke, part of a known whole only |
@@ -228,14 +230,17 @@ cannot read CSS (Monaco, WebGL) follow `useColorScheme()` in `src/theme.ts`.
 
 ### Latency threshold scale (`LATENCY_BANDS`, `latencyBand`)
 
-| Band | Mean latency | Tone | Row treatment |
+Bands apply to the per-command **median** duration (`medianMs`, middle value; mean of the two
+middle values for an even count). Means are not shown: a few very slow runs would dominate them.
+
+| Band | Median latency | Tone | Row treatment |
 |------|--------------|------|---------------|
 | Fast | < 500 ms | green | value in green-fg; band in sr-only text |
 | Moderate | 500 ms – < 2 s | cyan | value in cyan-fg; band in sr-only text |
 | Slow | 2 s – < 10 s | amber | bold amber-fg value + visible `Slow` badge |
 | Very slow | ≥ 10 s | red | bold red-fg value + visible `Very slow` badge |
 
-Unknown means have no band, no bar and sort last. Latency lists sort slowest first
+Unknown medians have no band, no bar and sort last. Latency lists sort slowest first
 (`latencyBySlowest`); the sample count stays visible on every row; a legend states the bands once.
 
 ### Sprint member evidence (`memberProgress`, `memberProgressCounts`)

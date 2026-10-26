@@ -7,7 +7,7 @@ import {KpiStrip} from '../src/components/dashboard/KpiStrip.tsx';
 import {RulePanel} from '../src/components/dashboard/RulePanel.tsx';
 import {DefectPanel} from '../src/components/dashboard/DefectPanel.tsx';
 
-const snapshot=(diagnostics:Snapshot['diagnostics']=[]):Snapshot=>({revision:'fixture',capturedAt:'2026-10-25T00:00:00Z',workspaces:[],rules:[],defects:[],invocations:{state:'unavailable',window:{from:null,to:null},frequency:[],latency:[],failures:[],aggregation:''},contracts:{catalog:'fixture',families:[]},diagnostics});
+const snapshot=(diagnostics:Snapshot['diagnostics']=[]):Snapshot=>({revision:'fixture',capturedAt:'2026-10-25T00:00:00Z',workspaces:[],rules:[],defects:[],invocations:{state:'unavailable',window:{from:null,to:null},range:null,activity:[],overall:{samples:0,medianMs:null},frequency:[],latency:[],failures:[],aggregation:''},contracts:{catalog:'fixture',families:[]},diagnostics});
 test('index failures show unavailable KPI values instead of claiming zero indexed records',()=>{
  const html=renderToStaticMarkup(createElement(KpiStrip,{snapshot:snapshot([{code:'RULE_INDEX_UNAVAILABLE',message:'Unreadable',source:'toolkit'},{code:'DEFECT_INDEX_UNAVAILABLE',message:'Unreadable'}])}));
  for(const label of ['Indexed rules','Indexed defects']){
