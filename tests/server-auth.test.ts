@@ -39,6 +39,24 @@ test('authenticated invocation range route accepts exactly one valid from/to pai
  }finally{await app.close();rmSync(root,{recursive:true,force:true})}
 });
 
+test('disconnecting an invocation range request aborts its facade read',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'wb-invocation-disconnect-'));
+ const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
+ try{
+  await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));
+  const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
+  app.auth.create('test','synthetic-long-password');const cookie='wb_session='+app.auth.login('test','synthetic-long-password');
+  let signal:AbortSignal|undefined,started!:()=>void;
+  const observed=new Promise<void>(r=>started=r);
+  app.facade.browserInvocations=async(...args:any[])=>{signal=args[1];started();await new Promise(r=>setTimeout(r,250));return {state:'unavailable'} as any;};
+  const controller=new AbortController();
+  const pending=fetch(base+'/api/invocations?from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z',{headers:{Cookie:cookie},signal:controller.signal}).catch(()=>undefined);
+  await observed;controller.abort();await pending;
+  for(let i=0;i<100&&!signal?.aborted;i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(signal?.aborted,true,'HTTP disconnect must reach the facade signal');
+ }finally{await app.close();rmSync(root,{recursive:true,force:true});}
+});
+
 test('authenticated observation selectors are closed and invalid queries never traverse',async()=>{
  const root=mkdtempSync(join(tmpdir(),'wb-observe-http-'));const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
  try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const headers={Cookie:'wb_session='+app.auth.login('test','synthetic-long-password')};let reads=0;

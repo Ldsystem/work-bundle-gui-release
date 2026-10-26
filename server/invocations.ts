@@ -15,7 +15,7 @@ async function observation(path:string) {
  return {db:await inspect(path),wal:await inspect(path+'-wal'),shm:await inspect(path+'-shm'),journal:await inspect(path+'-journal')};
 }
 /** `range` filters every section except `activity` to started_at_utc within [from,to] inclusive, compared as instants at millisecond precision; an invalid range throws INVALID_RANGE. */
-export async function readInvocations(configRoot:string,workspaceRoot?:string,range?:InvocationRange):Promise<Invocations> {
+export async function readInvocations(configRoot:string,workspaceRoot?:string,range?:InvocationRange,signal?:AbortSignal):Promise<Invocations> {
  const applied=range===undefined?null:invocationRange(range.from,range.to);
  const text=(workspaceRoot===undefined?aggregation:aggregation.replace('Global retained-row observation.','Selected-workspace retained-row observation.'))+(applied?` Frequency, latency, failures and window limited to started_at_utc from ${applied.from} to ${applied.to} inclusive; activity covers the full retained window.`:'');
  const missing=(reason:string):Invocations=>({...emptyInvocations(reason,text),range:applied});
@@ -42,7 +42,7 @@ export async function readInvocations(configRoot:string,workspaceRoot?:string,ra
    medians AS (SELECT command,avg(d) AS median FROM ranked WHERE rn IN ((n+1)/2,(n+2)/2) GROUP BY command),
    overall AS (SELECT numeric_duration AS d,row_number() OVER (ORDER BY numeric_duration) AS rn,count(*) OVER () AS n FROM scoped WHERE numeric_duration IS NOT NULL)
    SELECT json_object('section','schema','version',user_version) AS payload FROM pragma_user_version
-   UNION ALL SELECT json_object('section','window','start',min(started_at_utc),'end',max(started_at_utc)) FROM scoped
+   UNION ALL SELECT json_object('section','window','start',replace(strftime('%Y-%m-%dT%H:%M:%fZ',min(julianday(started_at_utc))),'.000Z','Z'),'end',replace(strftime('%Y-%m-%dT%H:%M:%fZ',max(julianday(started_at_utc))),'.000Z','Z')) FROM scoped
    UNION ALL SELECT json_object('section','activity','date',day,'count',count(*)) FROM (SELECT date(started_at_utc) AS day FROM safe) WHERE day IS NOT NULL GROUP BY day
    UNION ALL SELECT json_object('section','overall','samples',(SELECT count(*) FROM overall),'medianMs',(SELECT avg(d) FROM overall WHERE rn IN ((n+1)/2,(n+2)/2)))
    UNION ALL SELECT json_object('section','frequency','surface',surface,'command',command,'count',count(*)) FROM scoped GROUP BY surface,command
@@ -52,7 +52,7 @@ export async function readInvocations(configRoot:string,workspaceRoot?:string,ra
      'message',CASE WHEN diagnostic_safe=1 THEN nullif(json_extract(failure_diagnostic_json,'$.message'),'') END)
    FROM (SELECT * FROM scoped WHERE state='failed' ORDER BY started_at_utc DESC LIMIT 50);`;
   const parameters=[...(workspaceRoot===undefined?[]:[['@workspace',workspaceRoot]]),...(applied?[['@range_from',applied.from],['@range_to',applied.to]]:[])].flatMap(([name,value])=>['-cmd',`.parameter set ${name} ${hex(value)}`]);
-  const {stdout}=await run('sqlite3',['-readonly','-json',...parameters,'file:'+path.split('/').map(encodeURIComponent).join('/')+'?immutable=1',sql],{timeout:5000,maxBuffer:1024*1024});
+  const {stdout}=await run('sqlite3',['-readonly','-json',...parameters,'file:'+path.split('/').map(encodeURIComponent).join('/')+'?immutable=1',sql],{timeout:5000,maxBuffer:1024*1024,signal});
   const after=await observation(path);
   if(JSON.stringify(before)!==JSON.stringify(after))return missing('Invocation store changed during read; awaiting a stable checkpoint');
   const rows=(JSON.parse(stdout) as {payload:string}[]).map(row=>JSON.parse(row.payload));
@@ -64,5 +64,5 @@ export async function readInvocations(configRoot:string,workspaceRoot?:string,ra
    frequency:rows.filter(r=>r.section==='frequency').map(({surface,command,count})=>({surface,command,count})).sort((a,b)=>b.count-a.count||a.surface.localeCompare(b.surface)||a.command.localeCompare(b.command)),
    latency:rows.filter(r=>r.section==='latency').map(({command,samples,medianMs})=>({command,samples,medianMs:finite(medianMs)})).sort((a,b)=>a.command.localeCompare(b.command)),
    failures:rows.filter(r=>r.section==='failure').map(({surface,command,time,code,message})=>({surface,command,time,code:typeof code==='string'?code:null,message:typeof message==='string'?message:null})).sort((a,b)=>b.time.localeCompare(a.time)),aggregation:text};
- }catch{return missing('Invocation store unavailable or unsupported')}
+ }catch{return missing(signal?.aborted?'Invocation read cancelled':'Invocation store unavailable or unsupported')}
 }

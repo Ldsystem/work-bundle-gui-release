@@ -81,7 +81,7 @@ window, and the panel foot says so.
 - **Readout**: `start → end` (mono, browser local time), duration chip (`12 d 4 h`), `n timed samples`
   from the loaded result (`Loading…` while a new range is pending), and a compact 32px icon-only reset
   (`RotateCcw`, `aria-label`/`title` `Show full range`) that is disabled at the full window. A failed or unavailable range read replaces the sample count with an
-  amber `Clip` (`Range not loaded: reason. Showing the previous result.`) and keeps the last list.
+  amber `Clip` (`Range not loaded: reason. Showing the previous result.`) and keeps the last list. Loading, sample count and failure stay in the same polite status region.
 - **Default**: the selector opens on a rolling last day (`DEFAULT_RANGE`, `{recent: 1 day}`): the
   24 h ending at the window end, sliding forward with its duration kept as the window grows. A window
   shorter than a day shows in full. Any drag or key turns it into an ordinary selection; the reset shows
@@ -89,7 +89,7 @@ window, and the panel foot says so.
 - **Data flow**: the full window renders the snapshot. A custom range is fetched from
   `GET /api/invocations?from&to` (inclusive bounds; `to` is one millisecond before the half-open end)
   250 ms after the drag ends or the last key, aborting any earlier request, and again whenever the
-  snapshot capture changes (so live and manual loading are both followed). While the shown list belongs
+  snapshot capture changes (so live and manual loading are both followed). Obsolete requests propagate cancellation through HTTP/facade to the SQLite child. Retained window extrema use chronological instants and canonical UTC strings, independently of stored timestamp spelling. While the shown list belongs
   to another range it is dimmed (`.is-stale`) and `aria-busy`. When the window changes, the range is
   clamped into it; an end handle at the window end stays pinned to the latest end as the window grows;
   a range that covers the whole window becomes the full window (reset disabled, `Full range shown`).

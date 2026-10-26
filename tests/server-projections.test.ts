@@ -144,12 +144,23 @@ test('invocation medians take middle values and ranges filter instants inclusive
  const full=await readInvocations(root);assert.deepEqual(full.latency,[{command:'a',samples:3,medianMs:20},{command:'b',samples:2,medianMs:20},{command:'c',samples:0,medianMs:null}],'odd [10,20,900] and even [10,30] medians');assert.deepEqual(full.overall,{samples:5,medianMs:20});assert.equal(full.range,null);
  const activity=[{date:'2026-10-01',count:2},{date:'2026-10-02',count:2},{date:'2026-10-03',count:2}];assert.deepEqual(full.activity,activity);assert.match(full.aggregation,/Median of finite non-negative numeric duration_ms/);
  const ranged=await readInvocations(root,undefined,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.deepEqual(ranged.latency,[{command:'a',samples:2,medianMs:460}],'inclusive bounds match +00:00 and Z forms of one instant');assert.deepEqual(ranged.frequency,[{surface:'cli',command:'a',count:2}]);assert.deepEqual(ranged.overall,{samples:2,medianMs:460});assert.equal(ranged.failures.length,1);
- assert.deepEqual(ranged.window,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00+00:00'});assert.deepEqual(ranged.activity,activity,'activity ignores the range');assert.deepEqual(ranged.range,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.match(ranged.aggregation,/from 2026-10-01T12:00:00Z to 2026-10-02T00:00:00Z inclusive/);
+ assert.deepEqual(ranged.window,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.deepEqual(ranged.activity,activity,'activity ignores the range');assert.deepEqual(ranged.range,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.match(ranged.aggregation,/from 2026-10-01T12:00:00Z to 2026-10-02T00:00:00Z inclusive/);
  assert.deepEqual((await readInvocations(root,undefined,{from:'2026-10-02T00:00:00.500Z',to:'2026-10-02T00:00:00.500Z'})).latency,[{command:'b',samples:1,medianMs:10}],'millisecond bounds');
  assert.deepEqual((await readInvocations(root,undefined,{from:'2026-11-01T00:00:00Z',to:'2026-11-02T00:00:00Z'})).overall,{samples:0,medianMs:null});
  for(const [from,to] of [['2026-10-02T00:00:00Z','2026-10-01T00:00:00Z'],['2026-02-30T00:00:00Z','2026-03-01T00:00:00Z'],['2026-10-01 00:00:00','2026-10-02T00:00:00Z'],['2026-10-01T00:00:00+00:00','2026-10-02T00:00:00Z'],["2026-10-01T00:00:00Z' OR 1=1 --",'2026-10-02T00:00:00Z']])await assert.rejects(()=>readInvocations(root,undefined,{from,to}),/INVALID_RANGE/);
  assert.deepEqual(await readFile(path),before);
  }finally{await rm(root,{recursive:true,force:true})}
+});
+test('invocation window extrema use chronological order across same-second timestamp spellings',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-invocation-extrema-'));
+ try{
+  await mkdir(join(root,'usage'));const db=new DatabaseSync(join(root,'usage/invocations.sqlite3'));
+  db.exec('PRAGMA user_version=2; CREATE TABLE invocation(started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');
+  const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?)');
+  for(const instant of ['2026-10-02T00:00:00Z','2026-10-02T00:00:00.500Z','2026-10-02T00:00:00.250000+00:00'])insert.run(instant,'cli','read',10,'completed',null);
+  db.close();
+  assert.deepEqual((await readInvocations(root)).window,{from:'2026-10-02T00:00:00Z',to:'2026-10-02T00:00:00.500Z'});
+ }finally{await rm(root,{recursive:true,force:true});}
 });
 test('selected invocation rows are filtered before aggregates and preserve quoted exact roots; browser default is global',async()=>{
  const root=await mkdtemp(join(tmpdir(),'wb-invocation-scope-'));try{await mkdir(join(root,'usage'));const db=new DatabaseSync(join(root,'usage/invocations.sqlite3'));db.exec('PRAGMA user_version=2; CREATE TABLE invocation(workspace_root TEXT,started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?,?)');const a="/synthetic/A'quoted",b='/synthetic/B';

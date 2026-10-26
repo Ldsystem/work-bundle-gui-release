@@ -53,7 +53,7 @@ function LatencySection({inv,capturedAt}:{inv:Invocations;capturedAt:string}){
    <p className="range-dates mono"><time dateTime={new Date(value.from).toISOString()}>{rangePoint(value.from)}</time> → <time dateTime={new Date(value.to).toISOString()}>{rangePoint(value.to)}</time></p>
    <div className="range-facts">
     <Chip mono><span className="sr-only">Duration: </span>{formatDuration(value.to-value.from)}</Chip>
-    {failure?<Clip className="warning" text={`Range not loaded: ${failure}. Showing the previous result.`}/>:<span className="muted" aria-live="polite">{samples===null?'Loading…':<><b className="mono">{formatCount(samples)}</b> timed samples</>}</span>}
+    <span className="muted" role="status" aria-live="polite">{failure?<Clip className="warning" text={`Range not loaded: ${failure}. Showing the previous result.`}/>:samples===null?'Loading…':<><b className="mono">{formatCount(samples)}</b> timed samples</>}</span>
     <button type="button" className="icon-button range-reset" aria-label="Show full range" title={range?'Show full range':'Full range shown'} disabled={!range} onClick={()=>setSelection(null)}><RotateCcw size={14} aria-hidden="true"/></button>
    </div>
   </div>}
