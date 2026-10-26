@@ -1,10 +1,11 @@
 import {useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject} from 'react';
 export interface Offset{x:number;y:number}
 export interface Box{left:number;top:number;width:number;height:number}
-/** Keeps the dragged viewer's header reachable: its top stays on screen and at least `keep` px of it stays inside the viewport horizontally. `base` is the viewer box at zero offset. */
+/** Keeps the header reachable horizontally and reserves the viewer's 200px minimum plus its 20px bottom margin vertically. `base` is the viewer box at zero offset. */
 export function clampOffset(offset:Offset,base:Box,viewport:{width:number;height:number},keep=64):Offset{
  const x=Math.min(Math.max(offset.x,keep-base.left-base.width),viewport.width-keep-base.left);
- const y=Math.min(Math.max(offset.y,-base.top),viewport.height-keep-base.top);
+ const minHeight=Math.min(200,base.height,Math.max(0,viewport.height-20));
+ const y=Math.min(Math.max(offset.y,-base.top),viewport.height-20-minHeight-base.top);
  return {x:Math.round(x),y:Math.round(y)};
 }
 let remembered:Offset={x:0,y:0};

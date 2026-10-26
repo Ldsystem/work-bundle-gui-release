@@ -36,7 +36,14 @@ test('dragged viewers keep their header on screen with at least 64px reachable h
  const base={left:1356,top:90,width:760,height:1200},viewport={width:2136,height:1300};
  assert.deepEqual(clampOffset({x:-700,y:60},base,viewport),{x:-700,y:60});
  assert.deepEqual(clampOffset({x:-5000,y:-5000},base,viewport),{x:64-1356-760,y:-90});
- assert.deepEqual(clampOffset({x:5000,y:5000},base,viewport),{x:2136-64-1356,y:1300-64-90});
+ assert.deepEqual(clampOffset({x:5000,y:5000},base,viewport),{x:2136-64-1356,y:1300-20-200-90});
+});
+
+test('dragging down and resizing reserve the viewer minimum height and bottom margin',()=>{
+ const base={left:500,top:90,width:760,height:610};
+ assert.equal(clampOffset({x:0,y:1000},base,{width:1280,height:720}).y,410);
+ assert.equal(clampOffset({x:0,y:410},{...base,height:210},{width:1280,height:320}).y,10);
+ assert.equal(clampOffset({x:0,y:410},{...base,height:70},{width:1280,height:180}).y,0,'small viewports use the available viewer height');
 });
 
 test('long front-matter strings fold individually, including nested values, while short values stay inline',()=>{

@@ -11,9 +11,10 @@ mono `Read-only` mode and `Close`. Floating viewers use `--shadow-viewer`.
 
 Global and task viewers move by dragging the header (`useViewerDrag`, `src/components/viewerDrag.ts`;
 grab cursor, controls in the header are excluded). The offset is a CSS `translate`, clamped so the
-header top stays on screen and at least 64px of it stays in the viewport (`clampOffset`, tested).
+header top stays on screen and at least 64px of it stays in the viewport horizontally (`clampOffset`, tested).
 Moving down shrinks the viewer by the same amount (`--drag-y`, minimum 200px) so the footer stays
-visible. The position is kept for the session and reused by the next viewer; double-clicking the
+visible; the vertical drag limit reserves that minimum height and the 20px bottom margin (or the
+available viewer height in a smaller viewport). The position is kept for the session and reused by the next viewer; double-clicking the
 header restores the default. The global container passes pointer events through so the vacated
 area stays interactive. Scene viewers stay anchored to their note and do not drag.
 
