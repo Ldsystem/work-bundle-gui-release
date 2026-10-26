@@ -46,10 +46,9 @@ export function RepositoryController({workspaceId,repositoryIds,selection,naviga
   blobNext:blob.value?.nextOffset!==null&&blob.value?.nextOffset!==undefined?()=>setBlobPage({scope:blobScope,offset:blob.value!.nextOffset!}):undefined,
   blobBack:offset?()=>setBlobPage({scope:blobScope,offset:Math.max(0,offset-65536)}):undefined,
   busy:{inventory:inventory.busy,log:log.busy,detail:detail.busy,tree:tree.busy,blob:blob.busy},errors:{inventory:inventory.error,log:log.error,detail:detail.error,tree:tree.error,blob:blob.error},
-  selectedPath:path,blobOffset:offset,blobTotal:blob.value?.totalChars,parents:detail.value?.parents,
+  selectedPath:path,blobOffset:offset,blobTotal:blob.value?.totalChars,parents:detail.value?.parents,inventoryPaged:!!current.cursor,logPaged:!!logCursor,
  };
- return <>
-  <div className="view-heading"><label>Repository <select aria-label="Repository" value={repositoryId} onChange={e=>navigate({...clearExploration,operation:'repository',repositoryId:e.target.value})}><option value="">Select a repository</option>{repositoryId&&!repositoryIds.includes(repositoryId)&&<option value={repositoryId}>{repositoryId}</option>}{repositoryIds.map(id=><option key={id} value={id}>{id}</option>)}</select></label></div>
-  {!repositoryId?<div className="hud-panel panel-state"><p>Select a repository.</p></div>:inventory.value?<RepositoryView draft={projectRepository(inventory.value,{itemKey,commit,path},log.value,detail.value,tree.value,blob.value)} controls={controls}/>:<div className="hud-panel panel-state" aria-busy={inventory.busy}>{inventory.error?<p className="warning" role="alert">{inventory.error}</p>:<p role="status">Reading repository inventory…</p>}</div>}
- </>;
+ const picker=<label className="repository-picker"><span>Repository</span><select aria-label="Repository" value={repositoryId} onChange={e=>navigate({...clearExploration,operation:'repository',repositoryId:e.target.value})}><option value="">Select a repository</option>{repositoryId&&!repositoryIds.includes(repositoryId)&&<option value={repositoryId}>{repositoryId}</option>}{repositoryIds.map(id=><option key={id} value={id}>{id}</option>)}</select></label>;
+ const pending=!repositoryId?<div className="hud-panel panel-state"><p>Select a repository.</p></div>:<div className="hud-panel panel-state" aria-busy={inventory.busy}>{inventory.error?<p className="warning" role="alert">{inventory.error}</p>:<p role="status">Reading repository inventory…</p>}</div>;
+ return <RepositoryView draft={repositoryId&&inventory.value?projectRepository(inventory.value,{itemKey,commit,path},log.value,detail.value,tree.value,blob.value):null} title={repositoryId||'Repository'} pending={pending} controls={controls} picker={picker}/>;
 }

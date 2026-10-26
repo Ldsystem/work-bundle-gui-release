@@ -11,8 +11,7 @@ import {RepositoryHealth, repositoryLabel, repositoryTone} from '../workspace/re
 import {RepositoryInventoryMetric} from './RepositoryInventoryMetric.tsx';
 
 /**
- * Proposed Overview `Source repositories` panel: today's row facts plus the inventory metric.
- * Preview-only until stage 2 supplies live observations; production `Overview.tsx` is unchanged.
+ * Fixture rendering of the Overview `Source repositories` panel for the DEV-only preview; the live panel is `Overview.tsx`.
  */
 export function RepositoryOverviewSample({rows}:{rows:{repository:Repository;draft:RepositoryObservationDraft}[]}){
  const repositories=rows.map(r=>r.repository);

@@ -50,7 +50,9 @@ export function inventoryMetricText(summary:InventorySummary):string{
  return parts.length?parts.map(p=>p.text).join(' · '):'No branches or checkouts';
 }
 
-export const kindLabel:Record<CheckoutKind,string>={'member-checkout':'Member checkout','execution-worktree':'Execution worktree','linked-worktree':'Linked worktree','branch-only':'Branch only','unknown':'Checkouts'};
+export const kindLabel:Record<CheckoutKind,string>={'member-checkout':'Member checkout','execution-worktree':'Execution worktree','linked-worktree':'Linked worktree','branch-only':'Branch only','unknown':'Checkout'};
+/** Row kind label; a live branch held by several checkouts states how many instead of one type. */
+export const itemKindLabel=(item:RepositoryItem)=>item.kind==='unknown'&&(item.live?.checkouts.items.length??0)>1?`${item.live!.checkouts.items.length} checkouts`:kindLabel[item.kind];
 export const ownerLabel:Record<ItemOwner,string>={'work-bundle':'WorkBundle','harness':'Harness','user':'User','unknown':'Unknown'};
 
 const acceptanceFacts:Record<Acceptance,Fact>={
@@ -58,7 +60,7 @@ const acceptanceFacts:Record<Acceptance,Fact>={
  'no-accepted-result':{label:'No accepted result',tone:'outline'},
  'not-attributed':{label:'Unattributed',tone:'muted'},
  'not-applicable':{label:'Not applicable',tone:'muted'},
- 'unavailable':{label:'Unavailable',tone:'red'},
+ 'unavailable':{label:'Acceptance unavailable',tone:'muted'},
 };
 export const acceptanceFact=(item:RepositoryItem):Fact=>acceptanceFacts[item.acceptance];
 
@@ -135,11 +137,54 @@ export function laneLayout(commits:CommitNode[]):{rows:LaneRow[];width:number}{
 }
 
 export function countText(count:Count):string {return count.state==='known'?String(count.value):count.state==='partial'?count.minimum+'+':count.state==='not-loaded'?'Not loaded':'Unavailable';}
-export function liveMetricParts(counts:RepositoryInventory['counts']):{key:string;text:string}[]{
- const names=[['checkouts','checkouts'],['branches','branches'],['changed','with changes'],['unattributed','unattributed'],['unknownAttribution','attribution unknown']] as const;
- return names.filter(([key])=>key==='unknownAttribution'?(counts[key].state==='known'?counts[key].value>0:counts[key].state==='partial'):counts[key].state!=='known'||counts[key].value>0).map(([key,label])=>({key,text:key==='unattributed'&&counts[key].state==='not-loaded'?'Attribution not loaded':countText(counts[key])+' '+(counts[key].state==='known'&&counts[key].value===1&&['checkouts','branches'].includes(key)?key==='checkouts'?'checkout':'branch':label)}));
+/** A count usable as a headline: known, or a partial lower bound above zero. `null` reads as unavailable. */
+export function countValue(count:Count):string|null {return count.state==='known'?String(count.value):count.state==='partial'&&count.minimum>0?count.minimum+'+':null;}
+export const countNumber=(count:Count)=>count.state==='known'?count.value:null;
+/** Overview metric parts; unknown parts are flagged so the metric can mute them instead of reading as numbers. */
+export function liveMetricParts(counts:RepositoryInventory['counts']):{key:string;text:string;unknown?:boolean}[]{
+ const names=[['checkouts','checkout','checkouts','Checkouts'],['branches','branch','branches','Branches'],['changed','with changes','with changes','Changes'],['unattributed','unattributed','unattributed','Attribution'],['unknownAttribution','attribution unknown','attribution unknown','']] as const;
+ return names.filter(([key])=>key==='unknownAttribution'?(counts[key].state==='known'?counts[key].value>0:counts[key].state==='partial'&&counts[key].minimum>0):counts[key].state!=='known'||counts[key].value>0).map(([key,one,many,noun])=>{
+  const count=counts[key],value=countValue(count);
+  if(value!==null)return {key,text:value+' '+(count.state==='known'&&count.value===1?one:many)};
+  return {key,text:noun+(count.state==='not-loaded'?' not loaded':' unavailable'),unknown:true};
+ });
 }
-const displayRef=(ref:string)=>ref.replace(/^refs\/heads\//,'');
+/** Short ref for display: local, remote-tracking and tag prefixes are dropped. */
+export const displayRef=(ref:string)=>ref.replace(/^refs\/(heads|remotes|tags)\//,'');
+
+export interface Composition{key:string;label:string;value:number;tone:Tone}
+/** Kind, working-tree and integration composition of the observed rows (one inventory page). */
+export function inventoryComposition(draft:RepositoryObservationDraft):{kinds:Composition[];trees:Composition[];integration:Composition[]}{
+ const items=draft.items,count=(test:(item:RepositoryItem)=>boolean)=>items.filter(test).length;
+ const kinds:Composition[]=[
+  {key:'member-checkout',label:'Member checkout',value:count(i=>i.kind==='member-checkout'),tone:'cyan'},
+  {key:'execution-worktree',label:'Execution worktree',value:count(i=>i.kind==='execution-worktree'),tone:'blue'},
+  {key:'linked-worktree',label:'Linked worktree',value:count(i=>i.kind==='linked-worktree'),tone:'purple'},
+  {key:'unknown',label:'Other checkouts',value:count(i=>i.kind==='unknown'),tone:'amber'},
+  {key:'branch-only',label:'Branch only',value:count(i=>i.kind==='branch-only'),tone:'muted'},
+ ];
+ const checked=items.filter(i=>i.workingTree.state!=='not-checked-out');
+ const trees:Composition[]=[
+  {key:'clean',label:'Clean',value:checked.filter(i=>i.workingTree.state==='known'&&changeCount(i)===0).length,tone:'green'},
+  {key:'changes',label:'With changes',value:checked.filter(i=>changeCount(i)>0).length,tone:'amber'},
+  {key:'unknown',label:'Unavailable',value:checked.filter(i=>i.workingTree.state==='unknown').length,tone:'muted'},
+ ];
+ const isDefaultItem=(i:RepositoryItem)=>i.live?i.live.mandatoryRoles.includes('default'):isDefault(i,draft.defaultBranch);
+ const branches=items.filter(i=>i.branch.state==='known'&&i.branch.value!==null&&!isDefaultItem(i));
+ const integration:Composition[]=[
+  {key:'integrated',label:'Integrated',value:branches.filter(i=>i.integration.state==='known'&&i.integration.value.containedInDefault).length,tone:'cyan'},
+  {key:'diverged',label:'Not integrated',value:branches.filter(i=>i.integration.state==='known'&&!i.integration.value.containedInDefault).length,tone:'blue'},
+  {key:'unknown',label:'Unknown',value:branches.filter(i=>i.integration.state!=='known').length+items.filter(i=>i.branch.state!=='known').length,tone:'muted'},
+ ];
+ return {kinds:kinds.filter(k=>k.value>0),trees,integration};
+}
+
+/** Working-tree change total and its non-zero parts, for compact rows. */
+export function changeParts(item:RepositoryItem):{total:number;text:string}|null{
+ if(item.workingTree.state!=='known')return null;
+ const v=item.workingTree.value,parts=([['staged',v.staged],['unstaged',v.unstaged],['untracked',v.untracked],['conflicted',v.conflicted]] as const).filter(([,n])=>n>0);
+ return {total:changeCount(item),text:parts.map(([w,n])=>`${n} ${w}`).join(' · ')};
+}
 function viewFact<T,U>(fact:LiveFact<T>,map:(v:T)=>U):import('./model.ts').Known<U>{return fact.state==='known'?{state:'known',value:map(fact.value)}:{state:'unknown',reason:fact.state==='not-applicable'?'Not applicable':'Unavailable'};}
 export function projectRepository(inventory:RepositoryInventory,selection:{itemKey:string;commit:string;path:string},log:RepositoryLog|null=null,detail:CommitDetail|null=null,tree:RepositoryTree|null=null,blob:RepositoryBlob|null=null):RepositoryObservationDraft {
  const chain=(c:LiveChain,historical:boolean):OwnerChain=>{

@@ -1,61 +1,74 @@
 # Repository Observation Overrides
 
-> **SURFACE:** production `repository` workspace operation through Overview source links or exact presentation; inherited `RepositoryView.tsx` panels. Development preview remains DEV-only.
+> **SURFACE:** production `repository` workspace operation (`RepositoryController` → `RepositoryView`), reached through Overview source links or exact presentation. The DEV-only fixture preview (`#/preview/repository`) renders the same view without controls.
 >
-> **STATUS:** stage 2 wires accepted live repository DTOs and native keyboard-operable controls into the stage-1 structure. No CSS/token/theme redesign. Stage 3 presentation review remains separate.
+> **STATUS:** stage 3 presentation. Stage 2 contracts, reads and navigation are unchanged; this page owns layout, visual encoding and wording.
 
 ## Layout (`.workspace-view.repository-view`, 20px gaps)
 
-1. Page heading — repository id (`h1`), remote (mono, credential-free display form) · observed time.
-2. KPI strip — six tiles (3-up ≤ 1100px, 2-up ≤ 560px view container).
-3. `.repository-top` — Repository status | Mandatory branches.
-4. Branches and worktrees — inventory table plus the collapsed retired-records disclosure.
-5. `.repository-detail` — Selected item (1fr) | Commits lane graph (1.15fr).
-6. `.repository-files` — Commit files (changed + tree) | File preview.
-
-Paired grids stack to one column ≤ 1100px.
+1. Page heading — repository id (`h1`) with remote host, default branch and observed time as icon-led meta; the repository picker sits right (wraps below on narrow views). The heading stays mounted while an inventory loads, so the picker keeps focus.
+2. KPI strip — six `KpiTile`s (3-up ≤ 1100px, 2-up ≤ 560px view container).
+3. `.repository-top` — Repository (member facts + mandatory branches) | Composition; stacks ≤ 860px.
+4. Branches and worktrees — the inventory table, the primary element.
+5. Selected item — full width.
+6. Commits — full width.
+7. Files — one full-width panel. Top: `.file-changes` strip across the full width (heading + count, status `StackedBar` ≤ 520px, changed files in auto-fill columns of ≥ 300px capped at 188px, parent line). Below: `.file-lower` — a full-width head with the directory breadcrumbs only (`Tree at this commit` is an sr-only heading), then `.file-browser` — tree pane `clamp(210px,30%,300px)` | viewer (path head, code, `Characters a–b of n` foot), sharing a fixed `min(70dvh,600px)` height (min 360px) so picking a file never moves the page. ≤ 640px the tree (capped at 240px) stacks above a `min(60dvh,520px)` viewer.
 
 ## Widget inventory
 
-| Widget | Derivation | Text equivalent / truthful state |
-|--------|------------|----------------------------------|
-| Checkouts KPI | live `counts.checkouts` (checkout identities; draft oracle unchanged) | count; whole-observation `N WorkBundle-owned checkouts` |
-| Branches KPI | live `counts.branches` (branch rows) | count; `N integrated into <default>` (default branch excluded) |
-| With changes KPI | `.withChanges` (staged + unstaged + untracked + conflicted > 0) | count |
-| Accepted results KPI | live `counts.accepted` (item rows with accepted task results) | count |
-| Unattributed KPI | `.unattributed` | count; `N with drift` |
-| Retired or missing KPI | `.retired` | known/partial/unavailable/not-loaded count, never invented zero |
-| Repository status | member branch, HEAD, working tree, upstream | `Unavailable` per fact |
-| Mandatory branches | `mandatory[]` — default branch plus local branches matching the release convention | `Exists` / `Missing` badge; `Not checked out`; `Release branches: none matching release/*` when there are none |
-| Inventory table | one row per branch or detached checkout | see the fact map below; selected row carries `aria-current` |
-| Retired records | `retiredRecords` | whole-observation count; unsupported per-record bodies omitted live |
-| Selected item | `selectedKey` item | per-checkout facts, recorded association lifecycle, drift and exact task chains; unknown attribution stays unavailable |
-| Commits | `laneLayout(commits)`, one captured page (default50/max100) | SVG lanes are `aria-hidden`; native commit buttons carry selection, subject, refs and committed instant |
-| Commit files | `selectedCommitFiles`, `tree` | native exact-path/directory controls; status words for assistive tech; direct-child tree paging |
-| File preview | exact admitted bounded blob slice | existing lazy local read-only CodeViewer; offset/total and slice controls |
+| Widget | Derivation | Visual / text equivalent |
+|--------|------------|--------------------------|
+| Checkouts KPI | `counts.checkouts`, `ownedCheckouts` | count; `N WorkBundle-owned`; `Ring` owned/checkouts when both known |
+| Branches KPI | `counts.branches`, `integrated` | count; `N integrated into <default>`; `Ring` integrated/branches |
+| With changes KPI | `counts.changed`, `checkouts` | count; `of N checkouts`; amber `Ring` |
+| Accepted results KPI | `counts.accepted` | count; `Task acceptance recorded` |
+| Unattributed KPI | `unattributed`, `attributed`, `unknownAttribution` | count; `N attribution unknown`; thin `StackedBar` attributed/unattributed/unknown when known |
+| Retired or missing KPI | `retiredOrMissing` | count or `Unavailable` |
+| Repository | member branch, HEAD (short SHA), working tree, member upstream; `mandatory[]` | facts as text; mandatory rows: name, role chip, `Exists`/`Missing` badge or muted `Presence unavailable` |
+| Composition | `inventoryComposition(draft)` over the observed rows | three `StackedBar`s with legends: row kind, working tree (clean / with changes / unavailable), integration into default (integrated / not integrated / unknown). Zero `unknown` segments are dropped. Foot states the row scope (page vs all) and that integration excludes the default branch and detached checkouts |
+| Inventory table | one row per branch or detached checkout | five columns: branch/checkout · task · working tree · vs default · tip + upstream. When attribution is unavailable or not loaded for every row the task column is dropped and the foot says so once |
+| Selected item | `selectedKey` item | title (branch, kind chip, owner), fact grid, `Divergence`, per-checkout `.checkout-table`, task chains with `›` separators and accepted-result lines |
+| Commits | `laneLayout(commits)`, one bounded page | lane SVG `aria-hidden`; one short ref chip per row plus `+N` (sr-only list); the commit button names SHA and subject |
+| Files: changes strip | `selectedCommitFiles` | aside `at <sha> · <date>`; change `StackedBar` (non-zero statuses), status letters with sr-only words, parent links `· diff against the first parent` |
+| Files: tree | `tree` | lower-part head with directory breadcrumbs; direct-child tree in the left pane |
+| Files: viewer | bounded blob slice | sr-only `File preview` heading; lazy local `CodeViewer`; `Characters a–b of n`; `Previous part`/`Next part` only when available |
+
+## Visual encodings
+
+- **Divergence** (`Divergence.tsx`): ahead/behind against the default branch on one 6px track split at a centre hairline — behind grows left (`--range-bar`), ahead grows right (`--blue`). Rows share one scale (largest ahead/behind on the page); non-zero values get a minimum 8% so they stay visible. Visible `↓N ↑M` counts with sr-only `behind`/`ahead of <default>` carry the meaning; the bar is decorative.
+- **State lines** (`.state-line`): dot or icon + word in the tone foreground — `Clean` green, `N changes` amber (breakdown below as a muted `Clip`), `Integrated`/`Default branch` cyan, `At accepted commit` green, `Moved since acceptance` amber.
+- **Missing values** read as muted text (`.fact-muted`, `.muted`), never as pills: `Not checked out`, `Unavailable`, `Unknown`, `Upstream unavailable`, `Acceptance unavailable`.
 
 ## Fact map (tone ← fact)
 
 | Fact | Labels → tone |
 |------|---------------|
-| Working tree | `Clean` → green; `N staged · N unstaged · N untracked · N conflicted` → amber; `Not checked out`, `Working tree unavailable` → muted |
-| Acceptance | `Accepted result recorded` → blue; `No accepted result` → outline; `Unattributed`, `Not applicable` → muted; `Unavailable` → red |
-| Integration | `Is default branch`, `Integrated into <default>` → cyan; `Ahead N · Behind M of <default>` → outline; `Unknown` → muted |
-| Upstream | `<ref> ahead N · behind M · as of last fetch`, `In sync with <ref> · as of last fetch` → outline; `No upstream`, `Upstream unavailable` → muted |
-| Drift | `Drift · <field>: recorded <value>, live <value>` in the row and the detail note → purple |
+| Working tree | `Clean` → green; `N staged · N unstaged · N untracked · N conflicted` → amber; `Not checked out`, `Working tree unavailable` → muted text |
+| Acceptance | `Accepted result recorded` / row `Accepted` → blue; `No accepted result` → outline; `Unattributed`, `Not applicable`, `Acceptance unavailable` → muted text |
+| Integration | `Is default branch`, `Integrated into <default>` → cyan; `Ahead N · Behind M of <default>` → outline + divergence; `Unknown` → muted |
+| Upstream | row: short ref + `↑N ↓M` or green `in sync`; detail: `<ref> ahead N · behind M · as of last fetch` → outline; `No upstream`, `Upstream unavailable` → muted |
+| Drift | `Drift · <field>: recorded <value>, live <value>` (row `Clip`, detail note) → purple |
 | Mandatory | `Exists` → green; `Missing` → red |
 
-`outline` is `.badge-outline`: untinted, body text colour, edge `color-mix(in srgb,var(--muted) 55%,transparent)` (a `--border` edge disappears on dark panels). Acceptance counts item rows with accepted task results, including explicitly historical branch associations. It does not establish current native checkout ownership or HEAD freshness; per-checkout accepted-commit freshness and integration remain separate facts.
+Red is reserved for a missing mandatory branch, a `Deleted` file and read errors (`.warning` alerts). Refs are shown short: `refs/heads/`, `refs/remotes/` and `refs/tags/` are dropped (`displayRef`). `outline` is `.badge-outline` (edge `color-mix(in srgb,var(--muted) 55%,transparent)`).
+
+## Selection and controls
+
+- Inventory, commit, changed-file and tree rows are selectable as a whole: the row's own `button` (plain, no raised fill; pattern of `.specification-row`) stays the keyboard and assistive-tech control with `aria-pressed`, and a pointer click anywhere else in the row selects through `rowClick` (ignored on buttons, links and while text is selected). Hover uses `--fill-soft`; selected uses `--accent-wash` + 2px cyan inset bar (rows) or accent text (lists).
+- Secondary actions (paging, parents, breadcrumbs) are `.link-button`s (accent text, 32px touch height). Paging appears only when another page exists or a later page is shown.
+- The changed-files strip scrolls inside `max-height:188px`; the tree list fills its pane (240px cap when stacked ≤ 640px); the commit list scrolls inside `min(70dvh,620px)`; all use `overscroll-behavior: contain`.
+- Unavailable tree entries keep a focusable button with `aria-disabled` and an sr-only `(unavailable)`; activating it does nothing.
 
 ## Page-specific rules
 
-- Labels carry meaning; colour never stands alone. Badge text is self-describing and table badges add a screen-reader prefix.
-- A detached checkout reads `Detached HEAD`; no branch is inferred. Unknown values read `Unavailable` or `unknown`, never zero.
-- Remote URLs, argv and raw Git stderr are never displayed; fixtures use credential-free display forms.
-- The inventory table scrolls horizontally below 1040px; columns are fixed-width via `colgroup`.
+- Labels carry meaning; colour never stands alone. Table state words add a screen-reader prefix where the column header is not enough.
+- A detached checkout reads `Detached HEAD`; no branch is inferred. Unknown values read as words, never zero.
+- Remote URLs, argv and raw Git stderr are never displayed; only the remote host is shown.
+- The inventory table keeps fixed columns via `colgroup` and scrolls horizontally only below 760px (620px without the task column). Short state words (`Not checked out`) never wrap.
+- Multiple checkouts of one branch read `N checkouts` as the row kind and keep their individual type, path, HEAD, status, native owner and accepted-commit freshness in Selected item.
 
 ## Live interactions
 
-Overview Git summaries keep attribution/acceptance not loaded. The repository chooser opens owners inventory once per observation; unknown/unavailable/partial counts remain explicit. Existing manual/live refresh supplies the refresh pulse; no independent poller is added. Item, commit, changed-path and directory/file buttons retain selected semantics. The inventory initial itemKey seeks its canonical page; cursor continuation has no itemKey. Only one bounded commit page is mounted. Root, directory (one trailing slash) and file paths restore through exact opaque navigation and browser back/forward. Every read binds selection cancellation; unavailable responses clear obsolete details.
+Overview Git summaries keep attribution/acceptance not loaded. The repository chooser opens owners inventory once per observation; unknown/unavailable/partial counts remain explicit. Existing manual/live refresh supplies the refresh pulse; no independent poller is added. The inventory initial itemKey seeks its canonical page; cursor continuation has no itemKey. Only one bounded commit page is mounted. Root, directory (one trailing slash) and file paths restore through exact opaque navigation and browser back/forward. Every read binds selection cancellation; unavailable responses clear obsolete details. Selecting an item, commit or path keeps the page scroll position.
 
-Multiple checkouts retain their individual type, path, HEAD, status, native owner and accepted-commit freshness in Selected item. Exact owner references open via existing record keys, and unresolved references remain text. Unsupported draft fields (last-commit subject/date per inventory row, runtime creation/cleanup policy, mandatory-branch checkout/upstream and retired-record bodies) are not invented or fetched through extra per-row/history calls. Production has no fixture import, stage-preview notices or line-per-DOM code renderer.
+Exact owner references open via existing record keys; unresolved references remain text. Unsupported draft fields (last-commit subject/date per inventory row, runtime creation/cleanup policy, mandatory-branch checkout/upstream and retired-record bodies) are not invented or fetched through extra per-row/history calls. Production has no fixture import or stage-preview notices.

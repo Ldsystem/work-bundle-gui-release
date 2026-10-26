@@ -41,7 +41,7 @@ test('fact labels and tones follow the specification tone map',()=>{
  assert.match(upstreamFact(item('main')).label,/as of last fetch$/);
  assert.deepEqual(upstreamFact({upstream:{state:'known',value:null}}),{label:'No upstream',tone:'muted'});
  const unavailable={...item('main'),acceptance:'unavailable',workingTree:{state:'unknown',reason:'git failed'}} satisfies RepositoryItem;
- assert.equal(acceptanceFact(unavailable).tone,'red');
+ assert.deepEqual(acceptanceFact(unavailable),{label:'Acceptance unavailable',tone:'muted'});
  assert.deepEqual(workingTreeFact(unavailable),{label:'Working tree unavailable',tone:'muted'});
 });
 
@@ -93,4 +93,67 @@ test('the repository preview is mounted only in development builds',()=>{
  assert.match(main,/import\.meta\.env\.DEV&&location\.hash\.startsWith\('#\/preview\/repository'\)\)import\('\.\/preview\/RepositoryPreview\.tsx'\)/);
  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
  assert.ok(!app.includes('fixtures'),'production App does not import development fixtures');
+});
+
+import {displayRef, inventoryComposition, itemKindLabel, liveMetricParts, countValue} from '../src/repository/derive.ts';
+test('stage-3 display helpers shorten refs, mute unknown counts and compose observed rows',()=>{
+ assert.equal(displayRef('refs/heads/feat/x'),'feat/x');assert.equal(displayRef('refs/remotes/origin/main'),'origin/main');assert.equal(displayRef('refs/tags/v1'),'v1');assert.equal(displayRef('HEAD'),'HEAD');
+ assert.equal(countValue({state:'partial',minimum:0,unknownItems:2}),null);assert.equal(countValue({state:'partial',minimum:4,unknownItems:2}),'4+');assert.equal(countValue({state:'unavailable',reason:'HISTORY_UNAVAILABLE'}),null);
+ const zero={state:'known',value:0} as const,counts={branches:{state:'known',value:1},checkouts:{state:'unavailable',reason:'HISTORY_UNAVAILABLE'},ownedCheckouts:zero,changed:{state:'partial',minimum:0,unknownItems:3},integrated:zero,accepted:zero,attributed:zero,unattributed:{state:'not-loaded'},unknownAttribution:zero,retiredOrMissing:zero} as const;
+ assert.deepEqual(liveMetricParts(counts),[{key:'checkouts',text:'Checkouts unavailable',unknown:true},{key:'branches',text:'1 branch'},{key:'changed',text:'Changes unavailable',unknown:true},{key:'unattributed',text:'Attribution not loaded',unknown:true}]);
+ const c=inventoryComposition(primaryDraft);
+ assert.deepEqual(c.kinds.map(k=>k.key+':'+k.value),['member-checkout:1','execution-worktree:3','linked-worktree:1','branch-only:2']);
+ assert.equal(c.kinds.reduce((a,k)=>a+k.value,0),primaryDraft.items.length);
+ assert.deepEqual(c.trees.map(k=>k.value),[4,1,0]);assert.deepEqual(c.integration.map(k=>k.value),[1,1,3]);
+ assert.equal(itemKindLabel({...item('main'),kind:'unknown'}),'Checkout');
+});
+
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {complete,known,unknown,unloaded,type RepositoryInventory,type RepositoryItem as LiveItem} from '../shared/repository.ts';
+import {CommitGraph} from '../src/components/repository/CommitGraph.tsx';
+import {RepositoryView,type RepositoryControls} from '../src/components/repository/RepositoryView.tsx';
+import {rowClick} from '../src/components/repository/rowClick.ts';
+import {projectRepository} from '../src/repository/derive.ts';
+const zero={state:'known',value:0} as const;
+const counts={branches:{state:'known',value:2},checkouts:zero,ownedCheckouts:zero,changed:zero,integrated:{state:'partial',minimum:1,unknownItems:1},accepted:zero,attributed:{state:'known',value:1},unattributed:zero,unknownAttribution:{state:'not-loaded'},retiredOrMissing:zero} as const;
+const row=(key:string,branch:LiveItem['branch']):LiveItem=>({itemKey:key.repeat(64),rowKind:'branch-only',branch,tip:known('b'.repeat(40)),checkouts:{items:[],coverage:complete},status:{state:'not-applicable'},associations:{items:[],coverage:unloaded},acceptance:unknown(),ancestry:unknown(),upstream:unknown(),mandatoryRoles:[],latestChain:unknown(),additionalTaskCount:{state:'not-loaded'}});
+const inventory=(items:LiveItem[]):RepositoryInventory=>({schemaVersion:1,repositoryId:'r',observedAt:'2026-10-26T00:00:00Z',defaultBranch:known('refs/heads/main'),remoteHost:unknown(),member:unknown(),counts,coverage:complete,detail:'summary',mandatoryBranches:{items:[],coverage:complete},items,nextCursor:null,producerCoverage:{runtime_records:complete,bindings:complete,owner_chains:unloaded,accepted_results:unloaded}});
+const controls=(extra:Partial<RepositoryControls>={}):RepositoryControls=>({workspaceId:'w',selectItem:()=>{},selectCommit:()=>{},selectPath:()=>{},inventoryFirst:()=>{},logFirst:()=>{},busy:{},errors:{},selectedPath:'',blobOffset:0,...extra});
+
+test('KPIs never draw an unloaded or partial count as a number it is not',()=>{
+ const draft=projectRepository(inventory([row('a',known('refs/heads/topic'))]),{itemKey:'',commit:'',path:''});
+ const html=renderToStaticMarkup(RepositoryView({draft,controls:controls()}));
+ assert.match(html,/Attribution not loaded/);assert.doesNotMatch(html,/0 attribution unknown/);assert.doesNotMatch(html,/Unknown 0/);
+ assert.match(html,/1\+ integrated into main/);assert.match(html,/Remote unavailable/);
+});
+
+test('composition counts unknown-branch rows as unknown and reports a later page as partial',()=>{
+ const draft=projectRepository(inventory([row('a',known('refs/heads/topic')),row('c',unknown())]),{itemKey:'',commit:'',path:''});
+ assert.equal(inventoryComposition(draft).integration.find(s=>s.key==='unknown')?.value,2);
+ assert.match(renderToStaticMarkup(RepositoryView({draft,controls:controls({inventoryPaged:true})})),/Rows on the current inventory page/);
+});
+
+test('unavailable tree entries keep a focusable control that does nothing',()=>{
+ const events:string[]=[],base=projectRepository(inventory([row('a',known('refs/heads/topic'))]),{itemKey:'',commit:'c'.repeat(40),path:''});
+ const draft={...base,tree:[{path:'gone',type:'unavailable' as const}]};
+ const html=renderToStaticMarkup(RepositoryView({draft,controls:controls({selectPath:p=>events.push(p)})}));
+ assert.match(html,/<button class="mono" aria-pressed="false" aria-disabled="true">/);assert.match(html,/\(unavailable\)/);
+});
+
+test('only the exact default ref is highlighted in the commit graph',()=>{
+ const commit=(refs:string[])=>[{id:'a'.repeat(40),parents:[],subject:'s',date:'2026-10-26T00:00:00Z',refs}];
+ assert.match(renderToStaticMarkup(createElement(CommitGraph,{commits:commit(['refs/heads/main']),selected:'',defaultBranch:'main'})),/is-default/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(CommitGraph,{commits:commit(['refs/heads/feature/main']),selected:'',defaultBranch:'main'})),/is-default/);
+});
+
+test('row clicks select unless they land on a control or end a text selection',()=>{
+ const g=globalThis as any,previous=g.window;let selection='',selected=0;
+ g.window={getSelection:()=>({toString:()=>selection})};
+ try{
+  const click=rowClick(()=>selected++),event=(control:boolean)=>({target:{closest:()=>control?{}:null}}) as any;
+  click(event(false));assert.equal(selected,1);
+  click(event(true));assert.equal(selected,1);
+  selection='text';click(event(false));assert.equal(selected,1);
+ }finally{g.window=previous;}
 });

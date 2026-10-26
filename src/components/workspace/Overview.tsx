@@ -19,8 +19,7 @@ function Repositories({workspace:w,navigate,refresh}:{workspace:Workspace;naviga
  const summaries=useRepositoryRead<RepositorySummaryPage>({workspaceId:w.id,operation:'summary'},refresh,'items');
  return <HudPanel id="repositories" title="Source repositories" icon={GitBranch} className="repo-panel" aside={<RepositoryHealth repositories={w.repositories}/>}>
   {!w.repositories.length?<p className="empty">No source members are declared.</p>:<ul className="bounded-list repo-list">{w.repositories.map(r=>{const state=repositoryState(r),commit=r.latestCommit;return <li className="repo-row" key={r.id}>
-   <div className="repo-id"><button className="catalog-title" onClick={()=>navigate({operation:'repository',repositoryId:r.id,itemKey:'',commit:'',path:''})}><Clip text={r.id} focusable={false}/></button><Badge tone={repositoryTone[state]} dot><span className="sr-only">{state==='unavailable'?'Repository: ':'Working tree: '}</span>{repositoryLabel[state]}</Badge></div>
-   <RepositoryInventoryMetric counts={summaries.value?.items.find(v=>v.repositoryId===r.id)?.counts} loading={summaries.busy}/>
+   <div className="repo-id"><button className="catalog-title repo-open" onClick={()=>navigate({operation:'repository',repositoryId:r.id,itemKey:'',commit:'',path:''})}><Clip text={r.id} focusable={false}/><ChevronRight size={14} aria-hidden="true"/><span className="sr-only"> · open branches and worktrees</span></button><Badge tone={repositoryTone[state]} dot><span className="sr-only">{state==='unavailable'?'Repository: ':'Working tree: '}</span>{repositoryLabel[state]}</Badge></div>
    {!r.available?<p className="warning repo-reason">{r.reason??'Reason unavailable'}</p>:<>
     <dl className="repo-facts">
      <div><dt>Branch</dt><dd><Clip text={r.branch??'Unavailable'} className="mono"/></dd></div>
@@ -28,6 +27,7 @@ function Repositories({workspace:w,navigate,refresh}:{workspace:Workspace;naviga
     </dl>
     <p className="repo-commit"><GitCommitHorizontal size={14} aria-hidden="true"/><span className="sr-only">Latest commit: </span>{commit?<><Clip text={`${commit.subject} · ${commit.repositoryId}`}/><time className="mono" dateTime={commit.date}>{shortDate(commit.date)}</time></>:<span className="muted">Unavailable</span>}</p>
    </>}
+   <RepositoryInventoryMetric counts={summaries.value?.items.find(v=>v.repositoryId===r.id)?.counts} loading={summaries.busy}/>
   </li>;})}</ul>}
  </HudPanel>;
 }

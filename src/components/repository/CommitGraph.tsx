@@ -1,8 +1,9 @@
 import {GitCommitHorizontal} from 'lucide-react';
-import {laneLayout, shortSha, type LaneRow} from '../../repository/derive.ts';
+import {displayRef, laneLayout, shortSha, type LaneRow} from '../../repository/derive.ts';
 import type {CommitNode} from '../../repository/model.ts';
 import {shortDate} from '../dashboard/display.ts';
 import {Clip} from '../viz/Clip.tsx';
+import {rowClick} from './rowClick.ts';
 
 const LANE=14,ROW=34,MID=ROW/2;
 const x=(lane:number)=>LANE/2+3+lane*LANE;
@@ -21,15 +22,15 @@ function RowEdges({row,width}:{row:LaneRow;width:number}){
  </svg>;
 }
 
-/** Bounded lane graph of recent commits, newest first; the selected commit is marked, not navigable. */
-export function CommitGraph({commits,selected,limit=100,onSelect}:{commits:CommitNode[];selected:string;limit?:number;onSelect?:(id:string)=>void}){
+/** Bounded lane graph of recent commits, newest first; with `onSelect` the whole row selects its commit. */
+export function CommitGraph({commits,selected,limit=100,onSelect,defaultBranch='main'}:{commits:CommitNode[];selected:string;limit?:number;onSelect?:(id:string)=>void;defaultBranch?:string}){
  const shown=commits.slice(0,limit),{rows,width}=laneLayout(shown);
  if(!shown.length)return <p className="empty">No commits observed.</p>;
- return <ol className="commit-graph" aria-label="Recent commits, newest first">
-  {rows.map((row,i)=>{const c=shown[i];const isSelected=c.id===selected;return <li key={c.id} className={'commit-row'+(isSelected?' is-selected':'')} aria-current={isSelected||undefined}>
+ return <ol className={'commit-graph'+(onSelect?' is-selectable':'')} aria-label="Recent commits, newest first">
+  {rows.map((row,i)=>{const c=shown[i],isSelected=c.id===selected,refs=c.refs.map(displayRef).filter(r=>r!=='HEAD');return <li key={c.id} className={'commit-row'+(isSelected?' is-selected':'')} aria-current={isSelected||undefined} onClick={onSelect&&rowClick(()=>onSelect(c.id))}>
    <RowEdges row={row} width={width}/>
-   {onSelect?<button className="commit-sha mono" aria-pressed={isSelected} onClick={()=>onSelect(c.id)}>{shortSha(c.id)}</button>:<span className="commit-sha mono">{shortSha(c.id)}</span>}
-   <span className="commit-subject"><Clip text={c.subject}/>{c.refs.map(r=><span key={r} className={'chip ref-chip'+(r==='main'?' is-default':'')}>{r}</span>)}</span>
+   {onSelect?<button className="commit-sha mono" aria-pressed={isSelected} onClick={()=>onSelect(c.id)}>{shortSha(c.id)}<span className="sr-only">: {c.subject}</span></button>:<span className="commit-sha mono">{shortSha(c.id)}</span>}
+   <span className="commit-subject"><Clip text={c.subject}/>{refs.slice(0,1).map(r=><Clip key={r} text={r} className={'ref-chip mono'+(r===defaultBranch?' is-default':'')}/>)}{refs.length>1&&<span className="chip mono">+{refs.length-1}<span className="sr-only"> more refs: {refs.slice(1).join(', ')}</span></span>}</span>
    <time className="commit-date mono" dateTime={c.date}>{shortDate(c.date)}</time>
    {isSelected&&<span className="sr-only">Selected commit</span>}
   </li>;})}

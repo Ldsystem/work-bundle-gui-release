@@ -26,10 +26,17 @@
 - Repository list is bounded at `min(50dvh,440px)`; rows keep registry order and repository id keys.
 - The `Explore specifications` action navigates exactly as before (`operation: 'specifications'`).
 
-## Proposed: repository inventory metric (stage 1, preview only)
+## Repository inventory metric
 
-Not yet on this surface. `RepositoryOverviewSample` renders the proposal in the development preview (`#/preview/repository`); the live `Overview.tsx` is unchanged until stage 2 supplies the observation contract.
+`RepositoryInventoryMetric` renders one `.repo-inventory` line per repository row, spanning both columns below the latest commit: `GitBranch` icon + parts, e.g. `5 checkouts · 6 branches · 1 with changes · 3 unattributed`. Live rows use `liveMetricParts(counts)` from the Git summary; the DEV-only preview (`#/preview/repository`) uses `inventoryMetricParts` on fixtures.
 
-- One `.repo-inventory` line per repository row, spanning both columns below the latest commit: `GitBranch` icon + `inventoryMetricText` parts, e.g. `5 checkouts · 6 branches · 1 with changes · 3 unattributed`.
-- Zero parts are omitted; an empty inventory reads `No branches or checkouts`; an unavailable repository reads `Inventory unavailable` (muted), never zero counts.
-- `with changes` uses the amber foreground; the other parts stay neutral. No tone is used for counts alone. See `pages/repository.md` for the derivations.
+- Known zero parts are omitted; an empty inventory reads `No branches or checkouts`; an unavailable repository reads `Inventory unavailable` and a pending summary `Reading inventory…` (muted).
+- A part that is not a usable number (unavailable, or a partial lower bound of 0) reads as words, muted: `Checkouts unavailable`, `Changes unavailable`. Attribution is never loaded for Overview, so the unattributed part reads `Attribution not loaded`, muted. A partial lower bound above zero reads `N+`.
+- `with changes` uses the amber foreground; the other numeric parts stay neutral. See `pages/repository.md` for the derivations.
+- When the line wraps, parts never split internally and the icon stays in the first line; a separator that would lead a wrapped line is clipped.
+
+## Repository row layout
+
+- `.repo-list` owns the two columns (`max-content` identity | remaining facts); each `.repo-row` is a `subgrid`, so Branch/HEAD align across rows. ≤ 560px the list is one column.
+- Row order: identity | Branch/HEAD, then the latest commit, then the inventory metric (both full width). The metric never sits between identity and facts.
+- Identity is one line: the repository name as a plain link-style button (no raised fill or border, trailing `ChevronRight`, accent on hover; accessible name adds `open branches and worktrees`) followed by the state `Badge`. A long name truncates; the badge never wraps under it.
