@@ -10,6 +10,7 @@ import {formatTimestamp} from '../format.ts';
 import {parseMarkdownDocument} from '../markdown.ts';
 import DocumentMetadata from './DocumentMetadata.tsx';
 import { Clip } from './viz/Clip.tsx';
+import {useViewerDrag} from './viewerDrag.ts';
 const CodeViewer=lazy(()=>import('./CodeViewer.tsx'));
 export interface ViewerTarget { ref:string; label:string; type:string; scope:string;workspaceId?:string }
 
@@ -23,7 +24,7 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
  const [content,setContent]=useState<Content|null>(null);const [error,setError]=useState('');const [history,setHistory]=useState<GitHistory|null>(null);
  const [to,setTo]=useState('');const [from,setFrom]=useState('');const [mode,setMode]=useState<'current'|'revision'|'diff'>('current');
  const [revision,setRevision]=useState<GitRevision|null>(null);const [diff,setDiff]=useState<GitDiff|null>(null);const [gitBusy,setGitBusy]=useState(false);
- const shell=useRef<HTMLDivElement>(null);const close=useRef<HTMLButtonElement>(null);
+ const shell=useRef<HTMLDivElement>(null);const close=useRef<HTMLButtonElement>(null);const drag=useViewerDrag(shell,!scene);
  useEffect(()=>{const before=document.activeElement as HTMLElement|null;close.current?.focus({preventScroll:scene});return ()=>{if(before?.isConnected)before.focus();};},[]);
  useEffect(()=>{
   setContent(null);setError('');setHistory(null);setMode(restore.current?.mode??'current');setTo(restore.current?.to??'');setFrom(restore.current?.from??'');restore.current=null;setRevision(null);setDiff(null);
@@ -49,13 +50,13 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
  const goBack=()=>{linkRequest.current?.abort();setLinkBusy(false);setLinkError('');const prior=back.at(-1);if(!prior)return;restore.current=prior;setActiveTarget(prior.target);setBack(old=>old.slice(0,-1));};
  const md=content?.description!==undefined||/\.(md|markdown)$/i.test(content?.path??activeTarget.label);
  const stop=(event:React.SyntheticEvent)=>event.stopPropagation();
- return <div ref={shell} className={'viewer-shell '+(scene?'scene-viewer':'timeline-viewer')} role="dialog" aria-modal="false" aria-label={activeTarget.label+' read-only viewer'} data-testid="shared-viewer" onPointerDown={stop} onPointerUp={stop} onClick={stop} onDoubleClick={stop} onWheel={stop} onKeyDownCapture={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();onClose();}}} onKeyDown={e=>{
+ return <div ref={shell} className={'viewer-shell '+(scene?'scene-viewer':'timeline-viewer')+(drag.dragging?' is-dragging':'')} style={drag.style} role="dialog" aria-modal="false" aria-label={activeTarget.label+' read-only viewer'} data-testid="shared-viewer" onPointerDown={stop} onPointerUp={stop} onClick={stop} onDoubleClick={stop} onWheel={stop} onKeyDownCapture={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();onClose();}}} onKeyDown={e=>{
   e.stopPropagation();if(e.key==='Escape'){e.preventDefault();onClose();}if(e.key==='Tab'){
    const controls=Array.from(shell.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),a[href],input,[tabindex="0"]')??[]).filter(v=>v.offsetParent!==null);const first=controls[0],last=controls.at(-1);
    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
   }
  }}>
-  <header className="viewer-header"><span className="viewer-icon" aria-hidden="true"><FileText size={16}/></span><div className="grow"><h3>{content?.title??activeTarget.label}</h3><p className="viewer-kind"><span className="chip mono">{activeTarget.type}</span><span className="chip">{activeTarget.scope}</span></p></div><button ref={close} className="icon-button" aria-label="Close viewer" onClick={onClose}><X size={18} aria-hidden="true"/></button></header>
+  <header className={'viewer-header'+(scene?'':' is-draggable')} {...drag.handle}><span className="viewer-icon" aria-hidden="true"><FileText size={16}/></span><div className="grow"><h3>{content?.title??activeTarget.label}</h3><p className="viewer-kind"><span className="chip mono">{activeTarget.type}</span><span className="chip">{activeTarget.scope}</span></p></div><button ref={close} className="icon-button" aria-label="Close viewer" onClick={onClose}><X size={18} aria-hidden="true"/></button></header>
   <div className={'viewer-body'+(content&&(mode!=='current'||!md)?' code-layout':'')} aria-busy={!content&&!error||linkBusy}>
    {back.length>0&&<button className="back-link" onClick={goBack}>Back to {back.at(-1)!.target.label}</button>}{linkBusy&&<p role="status">Resolving admitted link…</p>}{linkError&&<p role="alert" className="warning">{linkError}</p>}
    {error&&<p role="alert" className="warning">{error}</p>}

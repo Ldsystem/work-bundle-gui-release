@@ -195,7 +195,7 @@ div.live-indicator{gap:0;padding:0;overflow:hidden}
 .live-refresh.is-spinning svg{animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.live-refresh.is-spinning svg{opacity:.55}}
-.live-toggle{gap:6px;padding:0 12px 0 4px}
+.live-indicator>.live-toggle{display:block;padding:0 12px 0 4px;line-height:32px}.live-toggle>*{line-height:1}.live-toggle>time{margin-left:6px}
 .account-group{display:flex;align-items:center;gap:8px}
 .account-group::before{content:'';width:1px;height:20px;margin-right:2px;background:var(--border)}
 .live-indicator.is-live{--tone:var(--green);--tone-fg:var(--green-fg)}.live-indicator.is-failed{--tone:var(--amber);--tone-fg:var(--amber-fg)}.live-indicator.is-connecting{--tone:var(--muted);--tone-fg:var(--muted)}
@@ -254,7 +254,7 @@ div.live-indicator{gap:0;padding:0;overflow:hidden}
 .health{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:3px 12px}
 .health li{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.health .dot{width:7px;height:7px}
 /* Heatmap geometry shared with the stats block so its edges meet the first and last cell rows. */
-.activity-body{--heat-month:16px;--heat-gap:3px;--heat-scroll-pad:6px;display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);grid-template-areas:"heat stats" "bars bars";align-items:start;gap:16px 24px;min-height:220px;padding:16px 18px}
+.activity-body{--heat-month:16px;--heat-gap:3px;--heat-scroll-pad:6px;display:grid;grid-template-columns:minmax(0,calc(28px + var(--weeks,26) * 33px)) minmax(220px,1fr);grid-template-areas:"heat stats" "bars bars";align-items:start;gap:16px 24px;min-height:220px;padding:16px 18px}
 .activity-heat{grid-area:heat;min-width:0}
 .stat-grid.activity-stats{grid-area:stats;align-self:stretch;grid-template-rows:1fr 1fr;min-height:0;margin:calc(var(--heat-month) + var(--heat-gap)) 0 var(--heat-scroll-pad)}
 .activity-stats>div{display:flex;flex-direction:column;justify-content:space-between;min-height:0;overflow:hidden;padding:7px 10px}
@@ -555,9 +555,11 @@ div.live-indicator{gap:0;padding:0;overflow:hidden}
 .viewer-mode{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);letter-spacing:.06em;text-transform:uppercase}
 .timeline-viewer{margin-top:18px}
 .global-viewer-container{position:fixed;inset:90px 20px 20px auto;width:min(760px,calc(100vw - 40px));z-index:var(--layer-viewer);display:flex;align-items:flex-start}
-.global-viewer-container>.viewer-shell{margin:0;max-height:100%;height:100%}
+.global-viewer-container>.viewer-shell{margin:0;max-height:100%;height:max(200px,calc(100% - var(--drag-y,0px)));pointer-events:auto}
+.global-viewer-container{pointer-events:none}
+.viewer-header.is-draggable{cursor:grab;touch-action:none;user-select:none}.viewer-shell.is-dragging{user-select:none}.viewer-shell.is-dragging .viewer-header{cursor:grabbing}
 /* Task popups fit the viewport; scene popups stay projected inside their 3D host. */
-.task-tree>.viewer-shell{position:fixed;z-index:var(--layer-viewer);width:min(760px,calc(100vw - 40px));height:calc(100dvh - 40px);max-height:calc(100dvh - 40px);top:20px;left:50%;transform:translateX(-50%);margin:0}
+.task-tree>.viewer-shell{position:fixed;z-index:var(--layer-viewer);width:min(760px,calc(100vw - 40px));height:max(200px,calc(100dvh - 40px - var(--drag-y,0px)));max-height:calc(100dvh - 40px);top:20px;left:50%;transform:translateX(-50%);margin:0}
 .viewer-loading{min-height:min(330px,50dvh)}
 .code-editor{height:100%;min-height:0;max-height:100%;border:1px solid var(--border-soft);border-radius:var(--radius-sm);overflow:hidden}
 .git-controls{display:flex;flex-direction:column;gap:8px;margin-bottom:12px;padding:12px;border:1px solid var(--border-soft);border-radius:var(--radius);background:var(--fill-soft);font-size:12px}

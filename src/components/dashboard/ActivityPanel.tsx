@@ -16,7 +16,7 @@ export function ActivityPanel({workspaces,endDay}:{workspaces:Workspace[];endDay
  const unavailable=workspaces.filter(w=>!w.available).length;
  const range=calendar.start&&calendar.end?`${shortDate(calendar.start)} – ${shortDate(calendar.end)}`:'';
  return <HudPanel id="activity" title="Specification activity" icon={CalendarDays} className="activity-panel" aside={calendar.weeks.length>0&&<HeatmapLegend max={calendar.max}/>}>
-  <div className="activity-body">
+  <div className="activity-body" style={{'--weeks':calendar.weeks.length||26} as CSSProperties}>
    <div className="activity-heat">
     {calendar.weeks.length?<Heatmap weeks={calendar.weeks} max={calendar.max} label={`Specifications created per day, ${range}: ${plural(calendar.total,'specification')} on ${plural(calendar.activeDays,'active day')}${calendar.busiest?`, busiest ${shortDate(calendar.busiest.date)} with ${calendar.busiest.count}`:''}.`} cellLabel={d=>`${shortDate(d.date)}: ${plural(d.count,'specification')} created`}/>
      :<p className="empty">No recorded specification creation dates.</p>}

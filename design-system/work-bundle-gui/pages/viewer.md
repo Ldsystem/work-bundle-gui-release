@@ -9,6 +9,14 @@
 tile, title, type (mono) and scope chips, close button; body is the only scroll owner; footer with
 mono `Read-only` mode and `Close`. Floating viewers use `--shadow-viewer`.
 
+Global and task viewers move by dragging the header (`useViewerDrag`, `src/components/viewerDrag.ts`;
+grab cursor, controls in the header are excluded). The offset is a CSS `translate`, clamped so the
+header top stays on screen and at least 64px of it stays in the viewport (`clampOffset`, tested).
+Moving down shrinks the viewer by the same amount (`--drag-y`, minimum 200px) so the footer stays
+visible. The position is kept for the session and reused by the next viewer; double-clicking the
+header restores the default. The global container passes pointer events through so the vacated
+area stays interactive. Scene viewers stay anchored to their note and do not drag.
+
 ## Body
 
 - Path line: `Clip` of `repository / path`.
@@ -32,9 +40,9 @@ mono `Read-only` mode and `Close`. Floating viewers use `--shadow-viewer`.
   native disclosure: the triangle and `Show full value` / `Show less` form one summary control
   in the existing accent style, with no duplicated preview. Expansion retains the full escaped value and its whitespace;
   short values stay inline. This fold is independent of the top-level field disclosure.
-- In `.viewer-body` the section is sticky at the top (`z-index: 2`, opaque `--raised` background,
-  soft bottom shadow, plus an opaque `--raised` shadow lifted by `--viewer-pad` that fills the body's
-  top padding so no text shows above it) so it stays reachable while the document scrolls. Its height
+- In `.viewer-body` the section is sticky flush to the body's top edge (`top: -var(--viewer-pad)`,
+  `z-index: 2`, opaque `--raised` background, soft bottom shadow), so no text shows above it and the
+  path line above it is never covered; it stays reachable while the document scrolls. Its height
   follows the content, with no panel height cap or separate scrolling region; long values fold
   individually instead. Outside the reader (agenda detail, authored history) it is not sticky.
 - Admitted links: mono caption with count, `.link-row` (label `Clip`, reason as warning, `Open`).

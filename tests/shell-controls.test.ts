@@ -4,6 +4,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import DocumentMetadata, {foldMetadata} from '../src/components/DocumentMetadata.tsx';
 import {refreshControl} from '../src/refresh.tsx';
+import {clampOffset} from '../src/components/viewerDrag.ts';
 
 test('front matter shows the first two top-level rows in document order and folds the rest',()=>{
  const metadata={artifact_type:'outline',boundaries:['a'],completion:{done:true},id:'x'};
@@ -29,6 +30,13 @@ test('refresh icon is a trigger only in manual mode and spins only while a load 
  assert.deepEqual(refreshControl({live:false,inFlight:true}),{trigger:true,spinning:true,label:'Loading…',title:'Loading…'});
  assert.deepEqual(refreshControl({live:true,inFlight:false}),{trigger:false,spinning:false,label:'Live loading is on',title:'Live loading is on'});
  assert.deepEqual(refreshControl({live:true,inFlight:true}),{trigger:false,spinning:true,label:'Loading…',title:'Live loading is on'});
+});
+
+test('dragged viewers keep their header on screen with at least 64px reachable horizontally',()=>{
+ const base={left:1356,top:90,width:760,height:1200},viewport={width:2136,height:1300};
+ assert.deepEqual(clampOffset({x:-700,y:60},base,viewport),{x:-700,y:60});
+ assert.deepEqual(clampOffset({x:-5000,y:-5000},base,viewport),{x:64-1356-760,y:-90});
+ assert.deepEqual(clampOffset({x:5000,y:5000},base,viewport),{x:2136-64-1356,y:1300-64-90});
 });
 
 test('long front-matter strings fold individually, including nested values, while short values stay inline',()=>{
