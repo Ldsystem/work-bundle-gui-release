@@ -1,4 +1,4 @@
-import type { Content, Snapshot, PlanningLink } from '../shared/contracts.ts';
+import type { Artifact, Content, Snapshot, PlanningLink, Workspace } from '../shared/contracts.ts';
 import { encodeSelection, selectionSchema, type Selection as OpaqueSelection } from '../shared/navigation.ts';
 import type { RecordObservation } from './api.ts';
 import type { ViewerTarget } from './components/ReadOnlyViewer.tsx';
@@ -10,6 +10,20 @@ import { presentationDeliverySchema, presentationSelectionSchema, type Presentat
 
 /** The admitted record chooses its view; authored reference labels do not. */
 export function planningRecordFragment(link:PlanningLink):string {if(!link.recordKey)throw new Error('TARGET_UNAVAILABLE');return encodeSelection({workspaceId:link.workspaceId,recordKey:link.recordKey})}
+
+/** Only a declared null is unbound. Exact source links retain their optional
+ * outline context; the retained plan outcome does not settle that outline. */
+export function taskPlanContext(w:Workspace,plan:Artifact):{root:Artifact|null;source:Artifact|null;breadcrumbs:string[]} {
+ const links=w.relationships.filter(relation=>relation.source===plan.path&&relation.field==='source_spec_id');
+ if(plan.data.source_spec_id===null){if(links.length)throw new Error('TARGET_UNAVAILABLE');return {root:null,source:null,breadcrumbs:[plan.path]};}
+ if(typeof plan.data.source_spec_id!=='string'||links.length!==1)throw new Error('TARGET_UNAVAILABLE');
+ const source=exactArtifact(w.specifications,links[0].target,'specification');
+ if(!source||source.id!==plan.data.source_spec_id)throw new Error('TARGET_UNAVAILABLE');
+ const groups=w.relationships.filter(relation=>relation.target===source.path&&relation.field==='stages.specification_id');
+ const outline=groups.length===1?exactArtifact(w.specifications,groups[0].source,'outline-specification'):undefined;
+ const root=outline??source;
+ return {root,source,breadcrumbs:[...(outline?[outline.path]:[]),source.path,plan.path]};
+}
 
 export interface ResolvedPresentation { selection:Selection; viewer:ViewerTarget|null }
 export interface PresentationReaders {
@@ -40,6 +54,12 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  if(planningRecord){
   if(!record?.path||!exactArtifact(w.artifacts,record.path,record.family??''))throw new Error('TARGET_UNAVAILABLE');
   next={...next,operation:'agenda',agendaTab:record.family==='sprint'?'sprints':'entries',artifactPath:record.path,artifactFamily:record.family??''};
+ }else if(record?.collection==='artifacts'&&record.family==='task-plan'){
+  const plan=exactArtifact(w.artifacts,record.path??'',record.family);
+  if(!plan||plan.id!==record.id||task)throw new Error('TARGET_UNAVAILABLE');
+  const context=taskPlanContext(w,plan);
+  if(spec&&![context.root,context.source].some(owner=>owner&&owner.path===spec.path&&owner.family===spec.family))throw new Error('TARGET_UNAVAILABLE');
+  next={...next,operation:'specifications',specificationId:context.root?.id??'',specificationPath:context.root?.path??'',specificationFamily:context.root?.family??'',artifactPath:plan.path,artifactFamily:plan.family,breadcrumbs:context.breadcrumbs};
  }else if(record?.collection==='artifacts'||record?.collection==='specifications'||spec||task){
   let path=spec?.path??record?.path??task?.path;
   let root=spec?exactArtifact(w.specifications,spec.path??'',spec.family??''):undefined;

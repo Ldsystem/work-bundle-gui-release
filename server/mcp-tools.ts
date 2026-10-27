@@ -17,7 +17,7 @@ const instant=z.string({error}).regex(INVOCATION_INSTANT,{error}).refine(v=>invo
 const integer=(max:number,min=1)=>z.number({error}).int({error}).min(min,{error}).max(max,{error});
 const page={cursor:z.string({error}).max(512,{error}).optional(),limit:integer(100).optional()};
 const text={offset:integer(Number.MAX_SAFE_INTEGER,0).optional(),maxChars:integer(65536).optional()};
-const families=['agenda','sprint','outline-specification','specification','root-plan','phase','task','executor-result','implementation-review','accepted-task-result','final-workflow-review'] as const;
+const families=['agenda','sprint','outline-specification','specification','root-plan','task-plan','phase','task','executor-result','implementation-review','accepted-task-result','final-workflow-review'] as const;
 const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const safeCodes=new Set(['WORKSPACE_UNAVAILABLE','RECORD_UNAVAILABLE','CONTENT_UNAVAILABLE','CONTENT_EXCLUDED','NOTE_EXCLUDED','CURSOR_UNAVAILABLE','COLLECTION_UNAVAILABLE','FAMILY_UNAVAILABLE','SECTION_UNAVAILABLE','INVALID_BOUND','INVALID_GIT_QUERY','TARGET_UNAVAILABLE','ORIGIN_UNAVAILABLE','HISTORY_UNAVAILABLE','VIEW_UNAVAILABLE','PRESENTATION_GRANT_REQUIRED','RUNTIME_START_GRANT_REQUIRED','RUNTIME_UNAVAILABLE','PRESENTATION_CANCELLED','PRESENTATION_EXPIRED','SPRINT_READ_UNAVAILABLE','SPRINT_READ_CANCELLED','INVALID_RANGE']);
 for(const code of repositoryReasons)safeCodes.add(code);

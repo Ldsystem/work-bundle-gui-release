@@ -38,7 +38,30 @@ export class ObservationFacade {
  private async workspace(id:string,metadataOnly=false){this.grant(id);const snapshot=metadataOnly?await this.reader.snapshot(id,'registry'):await this.snapshot(id);const workspace=snapshot.workspaces.find(w=>w.id===id);if(!workspace?.available)throw new Error('WORKSPACE_UNAVAILABLE');return {snapshot,workspace}}
  private envelope<T>(data:T,provenance:Record<string,unknown>,state:Observation<T>['state']='available',reason?:string):Observation<T>{return {state,provenance,...(reason?{reason}:{}),data}}
  private paginate<T>(items:T[],scope:string,page:BoundedPage={},max=100,defaultLimit=25):Page<T>{const limit=integer(page.limit,defaultLimit,1,max);let offset=0;if(page.cursor!==undefined){if(typeof page.cursor!=='string'||page.cursor.length>512)throw new Error('CURSOR_UNAVAILABLE');const bound=this.cursors.get(page.cursor);if(!bound||bound.scope!==scope)throw new Error('CURSOR_UNAVAILABLE');offset=bound.offset}let nextCursor:string|null=null;if(offset+limit<items.length){nextCursor=randomBytes(24).toString('hex');if(this.cursors.size>=1000)this.cursors.delete(this.cursors.keys().next().value!);this.cursors.set(nextCursor,{scope,offset:offset+limit})}return {items:items.slice(offset,offset+limit),nextCursor}}
- private rows(workspace:Workspace,snapshot:Snapshot):Row[]{const rows:Row[]=[];const add=(collection:RecordCollection,id:string,title:string,path:string,sourceScope:string,detail:unknown,contentRef?:string,family?:string,status?:string|null)=>{const recordKey=createHash('sha256').update(JSON.stringify([workspace.id,this.reader.workspaceRoot(workspace.id,snapshot)??null,family??collection,sourceScope,path])).digest('hex');rows.push({summary:{recordKey,workspaceId:workspace.id,collection,id,title,path,sourceScope,...(contentRef?{contentRef}:{}),...(family?{family}:{}),...(status!==undefined?{status}:{})},detail})};for(const a of workspace.artifacts){add('artifacts',a.id,a.title,a.path,'workspace',a,a.contentRef,a.family,a.status);if(workspace.specifications.some(s=>s.path===a.path))add('specifications',a.id,a.title,a.path,'workspace',a,a.contentRef,a.family,a.status)}for(const n of workspace.notes)add('notes',n.id,n.title,n.path,'workspace',n,n.contentRef,undefined,n.status);for(const r of workspace.rules)add('rules',r.id,r.id,r.path,r.scope,r,r.contentRef,undefined,r.status);for(const d of snapshot.defects)add('defects',d.id,d.id,d.path??[d.lifecycle,d.id].join('/'),'global',d,d.contentRef,undefined,d.status);for(const c of workspace.credentials.entries)add('credentials',String(c.id),String(c.id),String(c.id),'workspace',c);return rows.sort((a,b)=>a.summary.recordKey.localeCompare(b.summary.recordKey))}
+ private rows(workspace:Workspace,snapshot:Snapshot):Row[]{
+  const rows:Row[]=[],root=this.reader.workspaceRoot(workspace.id,snapshot);
+  const add=(collection:RecordCollection,id:string,title:string,path:string,sourceScope:string,detail:unknown,contentRef?:string,family?:string,status?:string|null)=>{
+   let identity:unknown[]=[workspace.id,root??null,family??collection,sourceScope,path];
+   if(family==='task-plan'){
+    // Scoped snapshots freshly admit canonical records and reject duplicate IDs.
+    // Only task-plan keys follow identity across lifecycle paths; optional
+    // source_spec associations do not supply a locator namespace.
+    const definition=this.reader.catalogFor(snapshot)?.families.find(f=>f.name===family),artifact=detail as Artifact;
+    if(!root||!definition||artifact.data[definition.identity.field]!==id)return;
+    const namespace=definition.locator.variables.filter(name=>!['id','state'].includes(name)).sort().map(name=>[name,artifact.data[definition.relationships.bindings.find(binding=>binding.name===name)?.field??name]]);
+    if(namespace.some(([,value])=>typeof value!=='string'||!value))return;
+    identity=[workspace.id,root,family,sourceScope,id,namespace];
+   }
+   const recordKey=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+   rows.push({summary:{recordKey,workspaceId:workspace.id,collection,id,title,path,sourceScope,...(contentRef?{contentRef}:{}),...(family?{family}:{}),...(status!==undefined?{status}:{})},detail});
+  };
+  for(const a of workspace.artifacts){add('artifacts',a.id,a.title,a.path,'workspace',a,a.contentRef,a.family,a.status);if(workspace.specifications.some(s=>s.path===a.path))add('specifications',a.id,a.title,a.path,'workspace',a,a.contentRef,a.family,a.status)}
+  for(const n of workspace.notes)add('notes',n.id,n.title,n.path,'workspace',n,n.contentRef,undefined,n.status);
+  for(const r of workspace.rules)add('rules',r.id,r.id,r.path,r.scope,r,r.contentRef,undefined,r.status);
+  for(const d of snapshot.defects)add('defects',d.id,d.id,d.path??[d.lifecycle,d.id].join('/'),'global',d,d.contentRef,undefined,d.status);
+  for(const c of workspace.credentials.entries)add('credentials',String(c.id),String(c.id),String(c.id),'workspace',c);
+  return rows.sort((a,b)=>a.summary.recordKey.localeCompare(b.summary.recordKey));
+ }
  private admitted(workspace:Workspace,snapshot:Snapshot):AdmittedReference[]{const paths=new Map<string,AdmittedReference>();for(const row of this.rows(workspace,snapshot)){if(row.summary.path&&row.summary.contentRef){const previous=paths.get(row.summary.path);if(!previous||row.summary.collection!=='specifications')paths.set(row.summary.path,{path:row.summary.path,contentRef:row.summary.contentRef,recordKey:row.summary.recordKey})}}for(const a of workspace.artifacts)for(const ref of a.references)if(ref.contentRef&&!paths.has(ref.label))paths.set(ref.label,{path:ref.label,contentRef:ref.contentRef});return [...paths.values()]}
  private links(content:Content,ref:string,workspace:Workspace,snapshot:Snapshot){
   const store=this.reader.storeFor(snapshot),source=store.location(ref);if(!source)return [];

@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';import {artifact,familyCatalog,specification} from './fixtures.ts';import {buildRelationships,loadCatalog,readOrchestration} from '../server/orchestration.ts';import {ContentStore} from '../server/safe-read.ts';import {readNotes,readRules,markDuplicateRules,readDefects} from '../server/indexes.ts';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,rm,readFile,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';import {artifact,familyCatalog,specification} from './fixtures.ts';import {buildRelationships,loadCatalog,readOrchestration} from '../server/orchestration.ts';import {ContentStore} from '../server/safe-read.ts';import {readNotes,readRules,markDuplicateRules,readDefects} from '../server/indexes.ts';
 test('exact parent bindings, lightweight/standalone paths and explicit result digests',()=>{const rows=[artifact('specification','spec-one',{project:'p'}),artifact('specification','spec-two',{project:'p'}),artifact('root-plan','plan-one',{source_spec_id:'spec-one'}),artifact('root-plan','plan-unrelated',{source_spec_id:'spec-two'}),artifact('outline-specification','outline-mixed',{project:'p',schema_version:2,stages:[{id:'stage-light',specification_id:'spec-one',execution_path:'lightweight',closure:{summary:'done'}}]}),artifact('accepted-task-result','accepted-one',{plan_id:'plan-one',task_id:'task-one',executor_result:{id:'result-one',sha256:'expected'},implementation_review:null}),artifact('executor-result','result-one',{plan_id:'plan-one',task_id:'task-one',__digest:'actual'})];const result=buildRelationships(rows,familyCatalog);assert.ok(result.relationships.some(r=>r.source==='root-plan/plan-one'&&r.target==='specification/spec-one'));assert.ok(!result.relationships.some(r=>r.source==='outline-specification/outline-mixed'&&r.target.startsWith('root-plan')));assert.ok(result.unresolved.some(r=>r.targetId==='result-one'));assert.ok(!result.relationships.some(r=>r.source==='root-plan/plan-one'&&r.target==='specification/spec-two'))});
 test('current schema accepts canonical ordinary spec and both outline branches; changes are reread',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-proj-'));try{const dir=join(root,'.work-bundle/orchestration/spec/active');await mkdir(dir,{recursive:true});const path=join(dir,'spec-one.spec.md');await writeFile(path,'---\n'+stringify(specification('spec-one'))+'---\n# One');const toolkit=(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));const catalog=await loadCatalog(toolkit);const store=new ContentStore();let graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts.length,1);assert.equal(graph.artifacts[0].status,'verified');await writeFile(path,'---\n'+stringify({...specification('spec-one'),title:'Changed'})+'---\n# One');graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts[0].title,'Changed');assert.equal(catalog.catalog.families.find(f=>f.name==='outline-specification')!.schema.id,'outline-specification-v2');const schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v2.schema.json'),'utf8'));assert.deepEqual(schema.properties.schema_version.enum,[1,2]);}finally{await rm(root,{recursive:true,force:true})}});
 test('note reachability, declared tags/relations, rule provenance and absent defect index',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-index-'));try{await mkdir(join(root,'.work-bundle/knowledge/notes'),{recursive:true});await writeFile(join(root,'.work-bundle/knowledge/notes/a.md'),'---\nid: note-a\ntitle: 中文标题\nsensitivity: normal\ntags: [tag]\nrelated_notes: [note-b]\n---\nText');await writeFile(join(root,'.work-bundle/knowledge/notes/b.md'),'---\nid: note-b\ntitle: B\nsensitivity: normal\ntags: []\n---\nText');await mkdir(join(root,'rules'));await writeFile(join(root,'rules/index.yaml'),'rules:\n  - id: sample\n    path: body.md\n    applies_when: [editing]\n');await writeFile(join(root,'rules/body.md'),'Body');const store=new ContentStore();const notes=await readNotes(root,store);assert.equal(notes.notes.length,2);assert.equal(notes.notes[0].title,'中文标题');assert.deepEqual(notes.notes[1].tags,[]);assert.deepEqual(notes.notes[0].relations,[{target:'note-b',type:'related_notes'}]);const {rules}=await readRules(root,'rules/index.yaml','toolkit',store);assert.equal(rules[0].status,null);assert.equal(markDuplicateRules([...rules,{...rules[0],scope:'global'}])[0].diagnostics.length,1);assert.equal((await readDefects(root)).diagnostics[0].code,'DEFECT_INDEX_UNAVAILABLE')}finally{await rm(root,{recursive:true,force:true})}});
@@ -181,4 +181,100 @@ test('rootless portable names, aliases and canonical slugs reconcile uniquely wi
  const root=await mkdtemp(join(tmpdir(),'wb-registry-reconcile-'));const config=join(root,'config'),a=join(root,'a'),b=join(root,'b'),dummy=join(root,'dummy');const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};try{await write(join(a,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-a',slug:'canonical-a',mode:'single-repository'},source_repositories:[]});await write(join(b,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-b',slug:'canonical-b',mode:'single-repository'},source_repositories:[]});await write(join(dummy,'.work-bundle/project.yaml'),{metadata_version:3});await write(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await write(join(config,'registry/projects.yaml'),{device_bindings:{'wb-a':{workspace_root:a,slug:'Brewery KPI Workspace',aliases:['binding-alias','Shared display']},'wb-b':{workspace_root:b,name:'Other Workspace',aliases:['Shared display']}},projects:[{slug:'brewery-kpi-workspace',name:'Brewery KPI Workspace'},{slug:'alias-portable',aliases:['binding-alias']},{slug:'canonical-a'},{slug:'exact-id',workspace_id:'wb-a'},{slug:'unbound',name:'Unbound'},{slug:'dummy',workspace_root:dummy},{slug:'ambiguous',name:'Shared display'}]});const snapshot=await new SnapshotReader({configRoot:config,ttlMs:0}).snapshot();assert.deepEqual(snapshot.workspaces.map(w=>w.id),['wb-a','wb-b','unbound','dummy','ambiguous']);assert.equal(snapshot.workspaces.find(w=>w.id==='ambiguous')?.reason,'Workspace registry identity ambiguous');assert.equal(snapshot.workspaces.find(w=>w.id==='dummy')?.available,false);
  const originalOpen=fs.openSync;let denied=0;fs.openSync=((...args:any[])=>{if(String(args[0]).startsWith(b+'/'))denied++;return (originalOpen as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();try{const scoped=await new SnapshotReader({configRoot:config,ttlMs:0,allowedWorkspaceIds:['wb-a']}).snapshot();assert.deepEqual(scoped.workspaces.map(w=>w.id),['wb-a']);assert.equal(denied,0)}finally{fs.openSync=originalOpen;syncBuiltinESMExports()}
  }finally{await rm(root,{recursive:true,force:true})}
+});
+
+import { ObservationFacade } from '../server/facade.ts';
+import type { Artifact } from '../shared/contracts.ts';
+
+async function taskPlanReaderFixture(){
+ const root=await mkdtemp(join(tmpdir(),'wb-task-plan-reader-')),config=join(root,'config'),workspace=join(root,'workspace'),replacement=join(root,'replacement');
+ const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};
+ const yaml=async(path:string,value:unknown)=>write(path,stringify(value));
+ const metadata=(id:string)=>({metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});
+ const bind=async(path:string)=>yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-task-plan':{workspace_root:path}}});
+ const planPath=(id:string,state='active')=>`.work-bundle/orchestration/plan/${state}/${id}.task-plan.md`;
+ const taskPlan=(id:string,source_spec_id:string|null)=>({artifact_type:'task-plan',schema_version:1,id,project:'test',title:id,source_spec_id,status:'active',date_created:'2026-10-01',last_updated:'2026-10-02',outcome:null});
+ const markdown=async(path:string,data:unknown,body='# Scope\n\nKeep a bounded real plan.\n\n## Steps\n\n1. Read the current record.\n2. Retain the result.\n')=>write(path,'---\n'+stringify(data)+'---\n'+body);
+ await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+ await yaml(join(workspace,'.work-bundle/project.yaml'),metadata('wb-task-plan'));
+ await yaml(join(replacement,'.work-bundle/project.yaml'),metadata('wb-task-plan'));
+ await bind(workspace);
+ await markdown(join(workspace,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),specification('spec-one'),'# Specification\n');
+ for(const [id,source] of [['task-plan-linked','spec-one'],['task-plan-unbound',null]] as const)await markdown(join(workspace,planPath(id)),taskPlan(id,source));
+ const facade=new ObservationFacade({configRoot:config,allowedWorkspaceIds:['wb-task-plan'],ttlMs:60000});
+ return {root,config,workspace,replacement,write,yaml,metadata,bind,planPath,taskPlan,markdown,facade};
+}
+
+test('task-plan opaque keys survive archive while admitted content and old-family keys keep path semantics',async()=>{
+ const f=await taskPlanReaderFixture();
+ try{
+  const listed=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items;
+  assert.deepEqual(listed.map(r=>r.id).sort(),['task-plan-linked','task-plan-unbound']);
+  const linked=listed.find(r=>r.id==='task-plan-linked')!,unbound=listed.find(r=>r.id==='task-plan-unbound')!;
+  const before=(await f.facade.getRecord('wb-task-plan',linked.recordKey)).data;
+  assert.equal((before.detail as Artifact).data.outcome,null);
+  assert.ok(before.relationships.items.some(r=>r.field==='source_spec_id'&&r.sourceKey===linked.recordKey));
+  const unboundDetail=(await f.facade.getRecord('wb-task-plan',unbound.recordKey)).data;
+  assert.deepEqual(unboundDetail.relationships.items,[]);assert.deepEqual(unboundDetail.unresolved.items,[]);
+  const unboundLink=(await f.facade.deepLink('wb-task-plan',{recordKey:unbound.recordKey})).data;
+  assert.equal(unboundLink.selection.specificationKey,undefined);
+  const outcome={summary:'Retained the result',validation_outcomes:['Current record is readable'],controller_assessment:'Bounded result accepted by the controller',knowledge_disposition:'No durable knowledge change',advice:['Keep future work scoped']};
+  const active=f.planPath(linked.id),archived=f.planPath(linked.id,'archived');
+  await f.markdown(join(f.workspace,active),{...f.taskPlan(linked.id,'spec-one'),status:'completed',outcome});
+  await mkdir(join(f.workspace,archived,'..'),{recursive:true});await rename(join(f.workspace,active),join(f.workspace,archived));
+  const retained=(await f.facade.getRecord('wb-task-plan',linked.recordKey)).data;
+  assert.equal(retained.record.recordKey,linked.recordKey);assert.equal(retained.record.path,archived);
+  assert.equal((retained.detail as Artifact).lifecycle,'archived');assert.deepEqual((retained.detail as Artifact).data.outcome,outcome);
+  assert.ok(retained.relationships.items.some(r=>r.field==='source_spec_id'&&r.sourceKey===linked.recordKey));
+  assert.notEqual(retained.record.contentRef,linked.contentRef,'content handles still identify the admitted current path');
+  await assert.rejects(()=>f.facade.getContent('wb-task-plan',linked.contentRef!),/CONTENT_UNAVAILABLE/);
+  assert.match((await f.facade.getContent('wb-task-plan',retained.record.contentRef!)).data.text,/## Steps/);
+  assert.equal((await f.facade.deepLink('wb-task-plan',{recordKey:linked.recordKey})).data.selection.recordKey,linked.recordKey);
+  assert.equal((await f.facade.presentDestination('wb-task-plan','specifications',{recordKey:linked.recordKey})).data.selection.recordKey,linked.recordKey);
+  const restarted=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-task-plan']});
+  assert.equal((await restarted.getRecord('wb-task-plan',linked.recordKey)).data.record.path,archived,'opaque task-plan key needs no process-local history');
+  await f.markdown(join(f.workspace,f.planPath(unbound.id)),f.taskPlan(unbound.id,'spec-one'));
+  assert.equal((await f.facade.getRecord('wb-task-plan',unbound.recordKey)).data.record.recordKey,unbound.recordKey,'optional source_spec association is not an identity namespace');
+  const spec=(await f.facade.listRecords('wb-task-plan','specifications')).data.items[0];
+  const archivedSpec='.work-bundle/orchestration/spec/archived/spec-one.spec.md';
+  await mkdir(join(f.workspace,archivedSpec,'..'),{recursive:true});await rename(join(f.workspace,spec.path!),join(f.workspace,archivedSpec));
+  const movedSpec=(await f.facade.listRecords('wb-task-plan','specifications')).data.items[0];
+  assert.notEqual(movedSpec.recordKey,spec.recordKey,'existing specification keys remain path based');
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',spec.recordKey),/RECORD_UNAVAILABLE/);
+  assert.equal((await f.facade.getRecord('wb-task-plan',linked.recordKey)).data.relationships.items[0].targetKey,movedSpec.recordKey);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('task-plan key resolution freshly refuses missing, duplicate and changed canonical identity',async()=>{
+ const f=await taskPlanReaderFixture();
+ try{
+  const row=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.find(r=>r.id==='task-plan-linked')!;
+  const active=f.planPath(row.id),archived=f.planPath(row.id,'archived');
+  await f.markdown(join(f.workspace,archived),f.taskPlan(row.id,'spec-one'));
+  assert.ok(!(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.some(r=>r.id===row.id));
+  for(const resolve of [()=>f.facade.getRecord('wb-task-plan',row.recordKey),()=>f.facade.deepLink('wb-task-plan',{recordKey:row.recordKey}),()=>f.facade.presentDestination('wb-task-plan','specifications',{recordKey:row.recordKey})])await assert.rejects(resolve,/RECORD_UNAVAILABLE/);
+  await rm(join(f.workspace,archived));assert.equal((await f.facade.getRecord('wb-task-plan',row.recordKey)).data.record.id,row.id);
+  await rm(join(f.workspace,active));await assert.rejects(()=>f.facade.getRecord('wb-task-plan',row.recordKey),/RECORD_UNAVAILABLE/);
+  await f.markdown(join(f.workspace,active),f.taskPlan('task-plan-replaced','spec-one'));
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',row.recordKey),/RECORD_UNAVAILABLE/,'a different ID at the old path is not canonical admission');
+  await rename(join(f.workspace,active),join(f.workspace,f.planPath('task-plan-replaced')));
+  const replacement=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.find(r=>r.id==='task-plan-replaced')!;
+  assert.ok(replacement);assert.notEqual(replacement.recordKey,row.recordKey);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('task-plan keys cannot follow a rebound workspace root or inconsistent workspace identity',async()=>{
+ const f=await taskPlanReaderFixture();
+ try{
+  const row=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.find(r=>r.id==='task-plan-unbound')!;
+  await f.markdown(join(f.replacement,f.planPath(row.id)),f.taskPlan(row.id,null));await f.bind(f.replacement);
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',row.recordKey),/RECORD_UNAVAILABLE/);
+  await assert.rejects(()=>f.facade.deepLink('wb-task-plan',{recordKey:row.recordKey}),/RECORD_UNAVAILABLE/);
+  const rebound=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items[0];
+  assert.notEqual(rebound.recordKey,row.recordKey);
+  await f.yaml(join(f.replacement,'.work-bundle/project.yaml'),f.metadata('wb-another'));
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',rebound.recordKey),/WORKSPACE_UNAVAILABLE/);
+  await f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{}});
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',rebound.recordKey),/WORKSPACE_UNAVAILABLE/);
+ }finally{await rm(f.root,{recursive:true,force:true})}
 });

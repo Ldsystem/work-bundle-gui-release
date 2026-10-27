@@ -2,6 +2,7 @@ import {AlertTriangle, ArrowDownLeft, ArrowLeft, ArrowUpRight, ChevronRight, Fil
 import type {Artifact, Workspace} from '../../../shared/contracts.ts';
 import {countBy, keyed} from '../../dashboard.ts';
 import {clearExploration, exactArtifact, type Selection} from '../../state.ts';
+import {taskPlanContext} from '../../presentation.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
 import SprintTimeline from '../SprintTimeline.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
@@ -35,16 +36,43 @@ function SpecificationSummary({specifications}:{specifications:Artifact[]}){
  </div>;
 }
 
+function TaskPlanOutcome({artifact}:{artifact:Artifact}){
+ const value=artifact.data.outcome;const outcome=value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
+ return <HudPanel id="task-plan-outcome" title="Retained outcome" icon={FileText}>
+  {outcome?<div className="disclosure-body">
+   <p>{observed(outcome.summary)}</p>
+   <dl className="planning-facts">
+    <div><dt>Validation outcomes</dt><dd>{Array.isArray(outcome.validation_outcomes)&&outcome.validation_outcomes.length?<ul>{outcome.validation_outcomes.map((entry,i)=><li key={i}>{observed(entry)}</li>)}</ul>:'None declared'}</dd></div>
+    <div><dt>Controller assessment</dt><dd>{observed(outcome.controller_assessment)}</dd></div>
+    <div><dt>Knowledge disposition</dt><dd>{observed(outcome.knowledge_disposition)}</dd></div>
+    {Array.isArray(outcome.advice)&&outcome.advice.length>0&&<div><dt>Advice</dt><dd><ul>{outcome.advice.map((entry,i)=><li key={i}>{observed(entry)}</li>)}</ul></dd></div>}
+   </dl>
+  </div>:<p className="empty">No retained outcome declared.</p>}
+ </HudPanel>;
+}
+
 export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{workspace:Workspace;selection:Selection;navigate:(p:Partial<Selection>)=>void;onRead:(t:ViewerTarget)=>void}){
- const root=exactArtifact(w.specifications,selection.specificationPath,selection.specificationFamily,selection.specificationId);
+ const specification=exactArtifact(w.specifications,selection.specificationPath,selection.specificationFamily,selection.specificationId);
+ const artifact=selection.artifactPath?exactArtifact(w.artifacts,selection.artifactPath,selection.artifactFamily):undefined;
+ let context:ReturnType<typeof taskPlanContext>|undefined;
+ if(artifact?.family==='task-plan'){try{context=taskPlanContext(w,artifact);}catch{/* Keep an unresolved declaration unavailable. */}}
+ const hasSpecification=!!(selection.specificationId||selection.specificationPath||selection.specificationFamily);
+ const invalidContext=artifact?.family==='task-plan'&&(!context||hasSpecification&&![context.root,context.source].some(owner=>owner&&owner.path===specification?.path));
+ const unbound=artifact?.family==='task-plan'&&context?.root===null&&!hasSpecification;
+ const root=context?.root??specification??(unbound?artifact:undefined);
  const explore=(a:Artifact,trail:string[]=selection.breadcrumbs)=>{
+  if(a.family==='task-plan'){
+   const context=taskPlanContext(w,a);
+   navigate({...clearExploration,specificationId:context.root?.id??'',specificationPath:context.root?.path??'',specificationFamily:context.root?.family??'',artifactPath:a.path,artifactFamily:a.family,breadcrumbs:context.breadcrumbs});return;
+  }
   const plan=w.timelines.find(p=>p.phases.some(ph=>ph.tasks.some(t=>t.path===a.path)));const phase=plan?.phases.find(ph=>ph.tasks.some(t=>t.path===a.path));const task=phase?.tasks.find(t=>t.path===a.path);
   navigate({recordKey:'',specificationKey:'',taskKey:'',artifactPath:a.path,artifactFamily:a.family,breadcrumbs:[...trail.filter(p=>p!==a.path),a.path],itemRef:'',stageId:'',...(task?{taskId:task.id,taskPath:task.path,planPath:plan!.path,phasePath:phase!.path}:{})});
  };
  const openRoot=(a:Artifact)=>navigate({...clearExploration,specificationId:a.id,specificationPath:a.path,specificationFamily:a.family,breadcrumbs:[a.path]});
- if(!root)return <div className="workspace-view">
+ if(!root||invalidContext)return <div className="workspace-view">
   <div className="page-heading view-heading"><h1>Specifications</h1></div>
-  {(selection.specificationId||selection.specificationPath)&&<p className="warning">Exact selected specification unavailable in this workspace.</p>}
+  {(selection.specificationId||selection.specificationPath)&&!specification&&<p className="warning">Exact selected specification unavailable in this workspace.</p>}
+  {selection.artifactFamily==='task-plan'&&<p className="warning">Exact selected task plan or its declared source unavailable in this workspace.</p>}
   <HudPanel id="specifications" title="Admitted specifications" icon={FileText} aside={<Badge tone="blue">{w.specifications.length} specifications</Badge>}>
    {w.specifications.length>0&&<SpecificationSummary specifications={w.specifications}/>}
    <div className="bounded-list specifications-list">{w.specifications.length?w.specifications.map(a=><button className="specification-row" key={a.family+a.path} onClick={()=>openRoot(a)}>
@@ -59,7 +87,7 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
   </HudPanel>
   <Diagnostics workspace={w}/>
  </div>;
- const selected=selection.artifactPath?exactArtifact(w.artifacts,selection.artifactPath,selection.artifactFamily):root;
+ const selected=selection.artifactPath?artifact:root;
  if(!selected)return <div className="workspace-view"><button className="back-link" onClick={()=>navigate({artifactPath:'',artifactFamily:'',breadcrumbs:[root.path]})}><ArrowLeft size={16} aria-hidden="true"/> {root.title}</button><p className="warning">Exact related artifact unavailable.</p></div>;
  const relations=w.relationships.filter(r=>r.source===selected.path||r.target===selected.path);
  let timelineOwner=selected.family==='specification'?selected:root;
@@ -69,21 +97,22 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
  const owners=new Set(selected.path===root.path?[root.path,...plans.flatMap(p=>[p.path,...p.phases.flatMap(ph=>[ph.path,...ph.tasks.map(t=>t.path)])])]:[selected.path]);
  const historyOwner=selection.taskPath?exactArtifact(w.artifacts,selection.taskPath,'task')??selected:selected;
  const stages=Array.isArray(selected.data.stages)?selected.data.stages as Record<string,unknown>[]:[];
- const crumbs=[...new Set([root.path,...selection.breadcrumbs])];
+ const crumbs=[...new Set(context?.breadcrumbs??[root.path,...selection.breadcrumbs])];
  return <div className="workspace-view">
   <button className="back-link" onClick={()=>navigate({...clearExploration})}><ArrowLeft size={16} aria-hidden="true"/> Specifications</button>
-  <nav className="context-breadcrumbs" aria-label="Specification context">{crumbs.map((path,i)=>{const a=w.artifacts.find(a=>a.path===path);return <span className="crumb" key={path}>
+  <nav className="context-breadcrumbs" aria-label={unbound?'Task plan context':'Specification context'}>{crumbs.map((path,i)=>{const a=w.artifacts.find(a=>a.path===path);return <span className="crumb" key={path}>
    {i>0&&<ChevronRight size={14} aria-hidden="true"/>}
-   <button aria-current={path===selected.path?'page':undefined} onClick={()=>path===root.path?navigate({artifactPath:'',artifactFamily:'',breadcrumbs:[root.path]}):a&&explore(a,selection.breadcrumbs.slice(0,i))}><Clip text={a?.title??path} focusable={false}/><small>{a?.family??'Unavailable'}</small></button>
+   <button aria-current={path===selected.path?'page':undefined} onClick={()=>path===root.path?(context?(unbound?explore(root):openRoot(root)):navigate({artifactPath:'',artifactFamily:'',breadcrumbs:[root.path]})):a&&explore(a,selection.breadcrumbs.slice(0,i))}><Clip text={a?.title??path} focusable={false}/><small>{a?.family??'Unavailable'}</small></button>
   </span>;})}</nav>
   <div className="page-heading spec-heading">
    <h1>{selected.title}</h1>
    <p className="mono">{selected.id}</p>
    <p className="file-path"><Clip text={selected.family+' · '+selected.path}/></p>
    <ArtifactFacts artifact={selected}/>
-   <p className="spec-purpose-full" role="region" aria-label="Purpose" tabIndex={0}>{observed(selected.data.purpose)}</p>
+   {selected.family!=='task-plan'&&<p className="spec-purpose-full" role="region" aria-label="Purpose" tabIndex={0}>{observed(selected.data.purpose)}</p>}
    {selected.contentRef&&<button onClick={()=>onRead({ref:selected.contentRef!,label:selected.title,type:selected.artifactType,scope:'workspace',workspaceId:w.id})}>Read {selected.family}</button>}
   </div>
+  {selected.family==='task-plan'&&<TaskPlanOutcome artifact={selected}/>}
   <SprintTimeline key={historyOwner.path+selection.stageId} workspace={w} recordKey={historyOwner.recordKey} stageId={historyOwner.family==='outline-specification'?selection.stageId||undefined:undefined} contextLabel={historyOwner.title+(selection.stageId?' / '+selection.stageId:'')}/>
   {selected.artifactType==='outline-specification'&&<HudPanel id="stages" title="Declared stages" icon={Layers} aside={<Badge tone="cyan">{stages.length} stages</Badge>}>
    {stages.length?<ol className="stage-track">{stages.map((stage,i)=>{const id=String(stage.id??stage.stage_id);const active=selection.stageId===id;return <li className={'stage'+(active?' is-active':'')} key={String(stage.id??stage.stage_id??i)}>
@@ -102,7 +131,7 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
    </li>;})}</ol>:<p className="empty">No stages declared.</p>}
   </HudPanel>}
   {(selected.artifactType!=='outline-specification'&&selected.family==='specification'||['root-plan','phase','task'].includes(selected.family))&&<TaskTimeline plans={selected.family==='root-plan'?plans.filter(p=>p.path===selected.path):selected.family==='phase'?plans.filter(p=>p.phases.some(ph=>ph.path===selected.path)):selected.family==='task'?plans.filter(p=>p.phases.some(ph=>ph.tasks.some(t=>t.path===selected.path))):plans} selection={selection} navigate={navigate}/>}
-  {selected.path!==root.path&&<details className="disclosure"><summary>Declared {selected.family} detail</summary><div className="disclosure-body"><pre>{JSON.stringify(selected.data,null,2)}</pre></div></details>}
+  {selected.path!==root.path&&selected.family!=='task-plan'&&<details className="disclosure"><summary>Declared {selected.family} detail</summary><div className="disclosure-body"><pre>{JSON.stringify(selected.data,null,2)}</pre></div></details>}
   <HudPanel id="relations" title="Declared relations" icon={Network} aside={<Badge tone="muted">{relations.length} relations</Badge>}>
    <ul className="bounded-list relation-list">{relations.length?keyed(relations,r=>r.source+'\u0000'+r.field+'\u0000'+r.target+'\u0000'+(r.stageId??'')).map(({key,item:r})=>{const outgoing=r.source===selected.path;const path=outgoing?r.target:r.source;const a=w.artifacts.find(a=>a.path===path);return <li className="relation-row" key={key}>
     <Badge tone={outgoing?'cyan':'purple'}>{outgoing?<ArrowUpRight size={13} aria-hidden="true"/>:<ArrowDownLeft size={13} aria-hidden="true"/>}{outgoing?'Outgoing':'Incoming'}</Badge>

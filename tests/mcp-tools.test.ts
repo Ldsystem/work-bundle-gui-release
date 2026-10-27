@@ -13,6 +13,21 @@ import { specification } from './fixtures.ts';
 const runtime:RuntimeToolClient={discover:async()=>({ok:true,handle:{schema_version:1,pid:1,instance_id:"fixture-instance",origin:"http://127.0.0.1:4311",installation_root:"/synthetic",config_root:"/synthetic-config"}}),ensure:async()=>({ok:false,reason:"RUNTIME_UNAVAILABLE"})};
 async function connect(facade:ObservationFacade,presentation?:PresentationToolOptions){const server=new McpServer({name:'wb-test',version:'1'}, {capabilities:{tools:{}}});registerMcpTools(server,facade,runtime,presentation);const client=new Client({name:'wb-test-client',version:'1'});const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);return {client,close:async()=>{await client.close();await server.close()}}}
 const names=['wb_gui_list_workspaces','wb_gui_list_records','wb_gui_get_sprint_policy','wb_gui_list_sprint_entries','wb_gui_get_record','wb_gui_repository','wb_gui_get_invocations','wb_gui_get_content','wb_gui_git','wb_gui_deep_link'];
+test('SDK task-plan discovery uses the existing closed family filter without adding a tool or grant', async () => {
+ const calls: unknown[][] = [];
+ const facade = {listRecords: async (...args: unknown[]) => { calls.push(args); return {state: 'empty', provenance: {}, data: {items: [], nextCursor: null}}; }} as unknown as ObservationFacade;
+ const c = await connect(facade);
+ try {
+  assert.equal((await c.client.listTools()).tools.length, 12);
+  const args = {workspaceId: 'wb-a', collection: 'artifacts', family: 'task-plan'};
+  assert.ok(!(await c.client.callTool({name: 'wb_gui_list_records', arguments: args})).isError);
+  assert.deepEqual(calls, [['wb-a', 'artifacts', {family: 'task-plan'}]]);
+  for (const invalid of [{...args, family: 'lightweight-plan'}, {...args, collection: 'specifications'}]) {
+   assert.equal((await c.client.callTool({name: 'wb_gui_list_records', arguments: invalid})).isError, true);
+  }
+  assert.equal(calls.length, 1, 'invalid family/collection combinations are refused before the facade');
+ } finally { await c.close(); }
+});
 test('SDK discovery preserves closed read tools and advertises truthful presentation effects; unsafe args never reach facade',async()=>{
  let calls=0;const spy=new Proxy({}, {get:()=>async()=>{calls++;return {state:'empty',provenance:{},data:{items:[],nextCursor:null}}}}) as ObservationFacade;const c=await connect(spy);try{
  const listed=await c.client.listTools();assert.deepEqual(listed.tools.map(t=>t.name),[...names,'wb_gui_ensure_runtime','wb_gui_present']);for(const t of listed.tools){const effect=['wb_gui_present','wb_gui_ensure_runtime'].includes(t.name);assert.equal(t.inputSchema.type,'object');if(t.name==='wb_gui_repository'){const branches=(t.inputSchema as any).oneOf??(t.inputSchema as any).anyOf;assert.ok(branches,JSON.stringify(t.inputSchema));assert.equal(branches.length,6);for(const branch of branches)assert.equal(branch.additionalProperties,false)}else assert.equal(t.inputSchema.additionalProperties,false);assert.deepEqual(t.annotations,{readOnlyHint:!effect,destructiveHint:false,idempotentHint:!effect,openWorldHint:false})}
