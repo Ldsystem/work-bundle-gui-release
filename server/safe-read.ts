@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import type { Content } from '../shared/contracts.ts';
 const LIMIT=2*1024*1024;
 const blocked=/^(?:credentials?|runtime|\.git|\.local|node_modules|\.env(?:\..*)?|.*\.(?:pem|key|p12|sqlite3?|db))$/i;
-const extensions=new Set(['.md','.yaml','.yml','.json','.jsonl','.ts','.tsx','.js','.mjs','.css','.html','.txt','.vue','.py','.sh','.sql']);
+const extensions=new Set(['.md','.yaml','.yml','.json','.jsonl','.ts','.tsx','.js','.mjs','.css','.html','.txt','.vue','.java','.py','.sh','.sql']);
 export class SafeReadError extends Error { constructor(public code='CONTENT_UNAVAILABLE'){super(code)} }
 export function validateComponents(input:string,allowRoot=false):void {if(allowRoot&&input==='')return;if(!input||input.length>4096||isAbsolute(input)||input.includes('\\')||/[\x00-\x1f\x7f]/.test(input)||input.split('/').some(p=>!p||p==='..'||p==='.'||blocked.test(p)))throw new SafeReadError('CONTENT_EXCLUDED')}
 export function validateRelative(input:string):void {validateComponents(input);if(!extensions.has(extname(input).toLowerCase()))throw new SafeReadError('CONTENT_EXCLUDED')}

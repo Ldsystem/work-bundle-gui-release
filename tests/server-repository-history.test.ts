@@ -12,6 +12,8 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { registerMcpTools } from '../server/mcp-tools.ts';
 import { resolveTestToolkitRoot } from './fixtures.ts';
+import { ContentStore } from '../server/safe-read.ts';
+import { readRevision } from '../server/git.ts';
 
 const git = (root:string,...args:string[]) => execFileSync('git',['-C',root,...args],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:tmpdir(),GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}}).trim();
 async function fixture(options:RepositoryServiceOptions={},format:'sha1'|'sha256'='sha1') {
@@ -23,6 +25,25 @@ async function fixture(options:RepositoryServiceOptions={},format:'sha1'|'sha256
  const commit=async(path:string,text:string|Buffer,subject='Synthetic')=>{await mkdir(join(member,path,'..'),{recursive:true});await writeFile(join(member,path),text);git(member,'add','--',path);git(member,'commit','-qm',subject);return git(member,'rev-parse','HEAD');};
  return {root,member,context,service,read,commit,clean:()=>rm(root,{recursive:true,force:true})};
 }
+test('untracked Java source is readable and committed Java revisions remain exact',async()=>{
+ const f=await fixture();try{
+  await f.commit('README.md','Synthetic repository');
+  const path='src/ReportPreviewFilter.java',original='public class ReportPreviewFilter { String value; }\n';
+  await mkdir(join(f.member,'src'));await writeFile(join(f.member,path),original);
+  assert.ok(git(f.member,'status','--porcelain=v1','--',path).startsWith('??'));
+  const store=new ContentStore(),ref=store.register(f.member,path,'project-file',path,'member');
+  assert.ok(ref,'a regular untracked Java file can be registered');
+  assert.equal((await store.get(ref)).text,original);
+  git(f.member,'add','--',path);git(f.member,'commit','-qm','Java source');const commit=git(f.member,'rev-parse','HEAD');
+  const changed='public class ReportPreviewFilter { String updated; }\n';await writeFile(join(f.member,path),changed);
+  assert.equal((await store.get(ref)).text,changed);
+  const revision=await readRevision(store.project(ref),commit);assert.equal(revision.state,'available');assert.equal(revision.text,original);
+  const blob:any=await f.read({operation:'blob',commit,path});assert.equal(blob.state,'available');assert.equal(blob.data.text,original);
+  await mkdir(join(f.member,'credentials'));await writeFile(join(f.member,'credentials/Private.java'),'SYNTHETIC_PROTECTED_CANARY');
+  await symlink(join(f.member,path),join(f.member,'Linked.java'));await link(join(f.member,'credentials/Private.java'),join(f.member,'Alias.java'));
+  for(const excluded of ['credentials/Private.java','Linked.java','Alias.java'])assert.equal(store.register(f.member,excluded,'project-file',excluded,'member'),undefined,excluded);
+ }finally{await f.clean()}
+});
 test('bare Git stores are not checkouts and do not prevent inventory or selected history',async()=>{
  const f=await fixture({producer:async()=>undefined});try{
   const base=await f.commit('safe.txt','Base text','Base'),store=join(f.root,'store.git');

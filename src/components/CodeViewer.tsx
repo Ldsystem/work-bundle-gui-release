@@ -16,7 +16,7 @@ self.MonacoEnvironment={getWorker(_id,label){
 }};
 loader.config({monaco});
 const options:monaco.editor.IStandaloneEditorConstructionOptions={readOnly:true,domReadOnly:true,minimap:{enabled:false},scrollBeyondLastLine:false,automaticLayout:true,fontSize:13,wordWrap:'on',contextmenu:false,renderValidationDecorations:'off'};
-export function languageFor(path:string){const ext=path.split('.').pop()?.toLowerCase();return ({ts:'typescript',tsx:'typescript',js:'javascript',jsx:'javascript',json:'json',yaml:'yaml',yml:'yaml',md:'markdown',py:'python',sh:'shell',css:'css',html:'html',sql:'sql',xml:'xml'} as Record<string,string>)[ext??'']??'plaintext';}
+export function languageFor(path:string){const ext=path.split('.').pop()?.toLowerCase();return ({ts:'typescript',tsx:'typescript',js:'javascript',jsx:'javascript',java:'java',json:'json',yaml:'yaml',yml:'yaml',md:'markdown',py:'python',sh:'shell',css:'css',html:'html',sql:'sql',xml:'xml'} as Record<string,string>)[ext??'']??'plaintext';}
 export default function CodeViewer({text,path,original}:{text:string;path:string;original?:string}){
  const theme=useColorScheme()==='light'?'vs':'vs-dark';
  return <div className="code-editor" data-testid="code-viewer" aria-label="Read-only code viewer">
