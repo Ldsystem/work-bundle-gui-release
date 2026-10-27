@@ -23,6 +23,36 @@ async function fixture(options:RepositoryServiceOptions={},format:'sha1'|'sha256
  const commit=async(path:string,text:string|Buffer,subject='Synthetic')=>{await mkdir(join(member,path,'..'),{recursive:true});await writeFile(join(member,path),text);git(member,'add','--',path);git(member,'commit','-qm',subject);return git(member,'rev-parse','HEAD');};
  return {root,member,context,service,read,commit,clean:()=>rm(root,{recursive:true,force:true})};
 }
+test('bare Git stores are not checkouts and do not prevent inventory or selected history',async()=>{
+ const f=await fixture({producer:async()=>undefined});try{
+  const base=await f.commit('safe.txt','Base text','Base'),store=join(f.root,'store.git');
+  git(f.root,'clone','--bare','--quiet',f.member,store);await rm(f.member,{recursive:true,force:true});
+  git(store,'worktree','add','--quiet',f.member,'main');
+  f.context.members[0].expectedCommonDir=store;
+  const topic=join(f.root,'topic'),detached=join(f.root,'detached');
+  git(f.member,'worktree','add','--quiet','-b','topic',topic);
+  await writeFile(join(topic,'safe.txt'),'Topic text');git(topic,'add','safe.txt');
+  git(topic,'-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid','commit','-qm','Topic');
+  const tip=git(topic,'rev-parse','HEAD');
+  git(f.member,'branch','branch-only',tip);git(f.member,'worktree','add','--quiet','--detach',detached,tip);
+  const inventory:any=await f.read({operation:'inventory'});
+  assert.equal(inventory.state,'available');assert.equal(inventory.data.coverage.state,'complete');
+  assert.deepEqual(inventory.data.counts.checkouts,{state:'known',value:3});
+  assert.ok(inventory.data.items.flatMap((item:any)=>item.checkouts.items).every((checkout:any)=>checkout.path!==store));
+  for(const ref of ['refs/heads/main','refs/heads/topic','refs/heads/branch-only',null]){
+   const row=inventory.data.items.find((item:any)=>item.branch.value===ref)!;assert.ok(row);
+   assert.equal(row.checkouts.coverage.state,'complete');
+   if(ref==='refs/heads/branch-only')assert.equal(row.rowKind,'branch-only');
+   else {assert.equal(row.checkouts.items.length,1);assert.equal(row.checkouts.items[0].presence.value,'present');assert.equal(row.status.state,'known')}
+   const history:any=await f.read({operation:'log',itemKey:row.itemKey});
+   assert.equal(history.state,'available',String(ref));assert.equal(history.data.coverage.state,'complete');
+   assert.ok(history.data.commits.some((commit:any)=>commit.id===base));
+   if(ref!=='refs/heads/main')assert.equal(history.data.commits[0].id,tip);
+  }
+  const content:any=await f.read({operation:'blob',commit:tip,path:'safe.txt'});
+  assert.equal(content.state,'available');assert.equal(content.data.text,'Topic text');
+ }finally{await f.clean()}
+});
 test('safe deleted historical text is exact and protected/hostile reads never run helpers',async()=>{
  const calls:string[][]=[];const f=await fixture({producer:async()=>{throw new Error('attribution must remain deferred')},git:{spawn:(command,args,options)=>{calls.push([...args]);return spawn(command,[...args],options)}}});
  try {

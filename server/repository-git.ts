@@ -190,13 +190,16 @@ function parseBranches(buffer: Buffer): GitBranch[] {
 function parseWorktrees(buffer: Buffer): Pick<GitCheckout, 'path' | 'registeredTip' | 'registeredBranch'>[] {
  const text = buffer.toString('utf8');
  if (!text.endsWith('\0\0')) throw new RepositoryReadError();
- return text.split('\0\0').filter(Boolean).map(record => {
+ return text.split('\0\0').filter(Boolean).flatMap(record => {
   const fields = record.split('\0'), path = fields[0].slice(9);
-  if (!fields[0].startsWith('worktree ') || !isAbsolute(path) || /[\x00-\x1f\x7f]/.test(path) || fields.includes('bare')) throw new RepositoryReadError();
+  if (!fields[0].startsWith('worktree ') || !isAbsolute(path) || /[\x00-\x1f\x7f]/.test(path)) throw new RepositoryReadError();
+  // Git also lists a shared bare store. It has no working checkout or HEAD;
+  // excluding that record must not discard the linked working trees after it.
+  if (fields.includes('bare')) { if (fields.length !== 2) throw new RepositoryReadError(); return []; }
   const head = fields.find(field => field.startsWith('HEAD '))?.slice(5);
   const branch = fields.find(field => field.startsWith('branch '))?.slice(7) ?? null;
   if (head && !commitSchema.safeParse(head).success || branch && !branchRefSchema.safeParse(branch).success) throw new RepositoryReadError();
-  return { path, registeredTip: head && !/^0+$/.test(head) ? head : null, registeredBranch: branch };
+  return [{ path, registeredTip: head && !/^0+$/.test(head) ? head : null, registeredBranch: branch }];
  });
 }
 export async function observeGit(root: string, options: RepositoryGitReadOptions = {}): Promise<GitObservation> {
