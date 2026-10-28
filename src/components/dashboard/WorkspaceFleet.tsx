@@ -3,6 +3,7 @@ import type {Workspace} from '../../../shared/contracts.ts';
 import {ACTIVITY_WEEKS, weeklyActivity, workspacesByRecentActivity} from '../../dashboard.ts';
 import {Badge, LegendItem} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
+import {Copyable,CopyButton} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 import {Sparkline} from '../viz/Sparkline.tsx';
 import {StackedBar} from '../viz/StackedBar.tsx';
@@ -13,7 +14,7 @@ function FleetRow({workspace:w,endDay,onOpen}:{workspace:Workspace;endDay:string
  const weekly=weeklyActivity(w.activity,endDay,ACTIVITY_WEEKS);
  const specDate=spec?.data.last_updated??spec?.data.date_created;
  return <li className={'fleet-row'+(w.available?'':' is-unavailable')}>
-  <div className="fleet-id"><Clip text={w.slug} className="fleet-slug"/><Clip text={w.id} className="record-id"/></div>
+  <div className="fleet-id"><Clip text={w.slug} className="fleet-slug"/><Copyable value={w.id} className="record-id" label="Copy workspace ID"/></div>
   {!w.available?<div className="fleet-down"><Badge tone="red" dot>Unavailable</Badge><Clip text={w.reason??'Workspace could not be read.'}/></div>:<>
    <div className="fleet-cell fleet-repos"><span className="cell-label" aria-hidden="true">Repositories</span><RepositoryHealth repositories={w.repositories}/></div>
    <div className="fleet-cell fleet-specs"><span className="cell-label" aria-hidden="true">Specifications</span>{c?<>
@@ -25,8 +26,8 @@ function FleetRow({workspace:w,endDay,onOpen}:{workspace:Workspace;endDay:string
     <b className="mono" aria-hidden="true">{weekly.total}</b>
    </div>:<span className="muted">Unavailable</span>}</div>
    <div className="fleet-cell fleet-latest">
-    <p><FileText size={14} aria-hidden="true"/><span className="sr-only">Latest specification: </span>{spec?<><Clip text={`${spec.title} · ${spec.artifactType} · ${spec.id}`}/><time className="mono" dateTime={typeof specDate==='string'?specDate:undefined}>{shortDate(typeof specDate==='string'?specDate:null)}</time></>:<span className="muted">Unavailable</span>}</p>
-    <p><GitCommitHorizontal size={14} aria-hidden="true"/><span className="sr-only">Latest source commit: </span>{commit?<><Clip text={`${commit.subject} · ${commit.repositoryId} · ${commit.id.slice(0,12)}`}/><time className="mono" dateTime={commit.date}>{shortDate(commit.date)}</time></>:<span className="muted">Unavailable</span>}</p>
+    <p><FileText size={14} aria-hidden="true"/><span className="sr-only">Latest specification: </span>{spec?<><Clip text={`${spec.title} · ${spec.artifactType} · ${spec.id}`}/><CopyButton value={spec.id} label="Copy latest specification ID"/><time className="mono" dateTime={typeof specDate==='string'?specDate:undefined}>{shortDate(typeof specDate==='string'?specDate:null)}</time></>:<span className="muted">Unavailable</span>}</p>
+    <p><GitCommitHorizontal size={14} aria-hidden="true"/><span className="sr-only">Latest source commit: </span>{commit?<><Clip text={`${commit.subject} · ${commit.repositoryId} · ${commit.id.slice(0,12)}`}/><CopyButton value={commit.id} label="Copy full latest commit ID"/><time className="mono" dateTime={commit.date}>{shortDate(commit.date)}</time></>:<span className="muted">Unavailable</span>}</p>
    </div>
    <div className="fleet-cell fleet-notes"><span className="cell-label" aria-hidden="true">Notes</span><span className="sr-only">Curated notes: </span><b className="mono">{formatCount(w.counts.notes)}</b></div>
   </>}

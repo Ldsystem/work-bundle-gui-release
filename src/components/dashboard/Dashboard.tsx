@@ -21,7 +21,7 @@ export default function Dashboard({snapshot,navigate,onRead}:{snapshot:Snapshot;
   <WorkspaceFleet workspaces={snapshot.workspaces} endDay={endDay} onOpen={id=>navigate({...initialSelection,view:'workspace',workspaceId:id})}/>
   <ActivityPanel workspaces={snapshot.workspaces} endDay={endDay}/>
   <InvocationPanel inv={snapshot.invocations} capturedAt={snapshot.capturedAt}/>
-  <div className="dash-pair"><RulePanel rules={snapshot.rules} incomplete={ruleIndexIncomplete(snapshot)} onRead={onRead}/><DefectPanel defects={snapshot.defects} incomplete={defectIndexIncomplete(snapshot)}/></div>
+  <div className="dash-pair"><RulePanel rules={snapshot.rules} workspaces={snapshot.workspaces} incomplete={ruleIndexIncomplete(snapshot)} onRead={onRead}/><DefectPanel defects={snapshot.defects} incomplete={defectIndexIncomplete(snapshot)}/></div>
   <details className="disclosure">
    <summary>Supported contracts and observation diagnostics{snapshot.diagnostics.length>0&&<span className="warning"> · {snapshot.diagnostics.length} diagnostics</span>}</summary>
    <div className="disclosure-body">

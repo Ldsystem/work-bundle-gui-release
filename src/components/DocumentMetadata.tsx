@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {formatTimestamp} from '../format.ts';
+import {Copyable} from './viz/Copy.tsx';
 function LongValue({value}:{value:string}){
  const [expanded,setExpanded]=useState(false);
  return <details className="metadata-long-value" onToggle={event=>setExpanded(event.currentTarget.open)}>
@@ -7,18 +8,19 @@ function LongValue({value}:{value:string}){
   <div className="metadata-value-full">{value}</div>
  </details>;
 }
-function Value({value,depth=0,ancestors=[]}:{value:unknown;depth?:number;ancestors?:unknown[]}){
+function Value({value,field,depth=0,ancestors=[]}:{value:unknown;field?:string;depth?:number;ancestors?:unknown[]}){
  if(value===null)return <span className="muted">null</span>;
+ if(typeof value==='string'&&value&&field&&/^(?:id|path|[a-z_]+_ids?|[a-z_]+_paths?|commit|commit_id|head|from_commit|to_commit)$/.test(field))return <Copyable value={value} label={'Copy '+field.replaceAll('_',' ')}/>;
  if(typeof value==='string'&&value.length>240)return <LongValue value={value}/>;
  if(typeof value!=='object')return <span title={typeof value==='string'?value:undefined}>{typeof value==='string'?(value?formatTimestamp(value):'""'):String(value)}</span>;
  if(depth>8||ancestors.includes(value))return <span className="muted">See original YAML for this nested value.</span>;
  const next=[...ancestors,value];
- if(Array.isArray(value))return value.length?<details><summary>{value.length} entries</summary><ul>{value.map((entry,i)=><li key={i}><Value value={entry} depth={depth+1} ancestors={next}/></li>)}</ul></details>:<span className="muted">[]</span>;
+ if(Array.isArray(value))return value.length?<details><summary>{value.length} entries</summary><ul>{value.map((entry,i)=><li key={i}><Value value={entry} field={field} depth={depth+1} ancestors={next}/></li>)}</ul></details>:<span className="muted">[]</span>;
  const rows=Object.entries(value as Record<string,unknown>);
  return rows.length?<details><summary>{rows.length} fields</summary><Fields rows={rows} depth={depth+1} ancestors={next}/></details>:<span className="muted">{'{}'}</span>;
 }
 function Fields({rows,depth,ancestors}:{rows:[string,unknown][];depth:number;ancestors:unknown[]}){
- return <dl>{rows.map(([key,entry])=><div key={key}><dt>{key}</dt><dd><Value value={entry} depth={depth} ancestors={ancestors}/></dd></div>)}</dl>;
+ return <dl>{rows.map(([key,entry])=><div key={key}><dt>{key}</dt><dd><Value value={entry} field={key} depth={depth} ancestors={ancestors}/></dd></div>)}</dl>;
 }
 
 export const METADATA_PREVIEW_ROWS=2;

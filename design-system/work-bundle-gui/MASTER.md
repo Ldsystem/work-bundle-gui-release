@@ -13,8 +13,8 @@
 
 **Migration status:** complete. Every view uses this system: shell, workspace console and login
 (`pages/shell.md`), Dashboard (`pages/dashboard.md`), Overview (`pages/overview.md`), Rules
-(`pages/rules.md`), Credentials (`pages/credentials.md`), Specifications with task and authored
-timelines (`pages/specifications.md`), Agenda (`pages/agenda.md`), Knowledge (`pages/knowledge.md`)
+(`pages/rules.md`), Credentials (`pages/credentials.md`), Specifications with task drawers
+(`pages/specifications.md`), Agenda with sprint-group authored updates (`pages/agenda.md`), Knowledge (`pages/knowledge.md`)
 and the read-only viewer (`pages/viewer.md`). The legacy `.panel`, `.section-heading`, `.record-row`
 and `.commit-id` classes are retired.
 
@@ -190,6 +190,7 @@ cannot read CSS (Monaco, WebGL) follow `useColorScheme()` in `src/theme.ts`.
 | Status dot | `.dot.tone-*` | always followed by a text label |
 | Legend | `LegendItem` | swatch + label + optional value; once per chart, never per row |
 | Compact text | `Clip` | single line + ellipsis; DOM text stays complete. When clipped it shows the full text in an overlay portalled to `document.body` (`position: fixed`, measured from the host, copies its font, shifted to stay inside the viewport) so no `overflow: hidden` ancestor clips it; it hides on scroll, resize and Escape. Standalone clips become focusable and open on hover, focus and tap. Inside a button or link pass `focusable={false}`: the overlay follows the parent's hover, focus-within and touch press (no nested tab stops). `Clip` is its own element, never nested in `.chip`; pill styling goes on the clip (`.clip.fact-chip`). Don't rely on `title` for full text |
+| Copyable identity/path | `Copyable`, `CopyButton` | Explicit raw value; preserve ordinary text and clipping. Reserve icon space, reveal on hover/focus, retain touch access, and show actual copy success/failure. Copy is a sibling action outside navigation buttons, links and summaries; it never activates them. Never infer a copy target from arbitrary prose or hidden routing keys. |
 | Compact record row | `.fleet-row`, `.catalog-row`, `.failure-row` | grid rows, identity · facts · action side by side; secondary lines span the row |
 | Disclosure | native `details/summary` | labelled summary ≥ 32px (44px for page-level); content does not change on refresh |
 | Buttons | base `button` | `--raised` fill, hairline, `--radius-sm`; `.primary` `--gradient-strong` + white text; `aria-pressed` uses accent wash + accent border; text labels, icon-only only with `aria-label` |

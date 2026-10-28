@@ -10,11 +10,11 @@ import {stringify,parse} from 'yaml';
 import {ObservationFacade} from '../server/facade.ts';
 import {planningLink,planningProgress} from '../server/planning.ts';
 import {loadCatalog,buildRelationships} from '../server/orchestration.ts';
-import {artifact} from './fixtures.ts';
+import {artifact,resolveTestToolkitRoot} from './fixtures.ts';
 const exec=promisify(execFile);
 export async function planningFixture(){
  const root=await mkdtemp(join(tmpdir(),'wb-gui-planning-')),config=join(root,'home/.work-bundle');
- const toolkit=process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main');
+ const toolkit=await resolveTestToolkitRoot();
  const yaml=async(path:string,data:unknown)=>{await mkdir(resolve(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
  const workspaces=['a','b'].map(s=>({id:'wb-'+s,path:join(root,s)}));
  for(const w of workspaces){await mkdir(join(w.path,'source'),{recursive:true});await yaml(join(w.path,'.work-bundle/project.yaml'),{metadata_version:4,authority:'canonical',workspace:{id:w.id,slug:w.id,mode:'multi-repository'},control_plane:{schema_version:1,repository:{remote:''},sync_policy:{mode:'manual'}},source_repositories:[{id:'source',role:'source',locator:{type:'manual',value:'fixture'},default_branch:'main',workspace_binding:{type:'member',name:'source'},materialization:{required:true},operation_policy:'inherit'}]})}
@@ -49,7 +49,7 @@ test('native planning records remain workspace bound and resolve ordered members
  }finally{await f.close()}
 });
 test('planning links preserve exact catalog namespaces, canonical note IDs and historical acceptance with unresolved current references',async()=>{
- const toolkit=process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main');const {catalog}=await loadCatalog(toolkit);
+ const toolkit=await resolveTestToolkitRoot();const {catalog}=await loadCatalog(toolkit);
  const task={...artifact('task','task-one',{plan_id:'plan-one',phase_id:'phase-one',status:'planned'}),contentRef:'1'.repeat(32)};
  const accepted=artifact('accepted-task-result','accepted-one',{plan_id:'plan-one',task_id:'task-one',authority_identity:{id:'task-one',sha256:'historical'},executor_result:{id:'result-one',sha256:'old'}});
  const result=artifact('executor-result','result-one',{plan_id:'plan-one',task_id:'task-one',__digest:'new'});

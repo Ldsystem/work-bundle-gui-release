@@ -8,7 +8,7 @@ export const TIMELINE={width:1000,top:12,spine:34,cardX:56,cardWidth:924,phaseHe
 /** Approximate characters per wrapped line inside a card, per text style (kept slightly conservative). */
 const PER_LINE={title:88,id:112,purpose:112,facts:120,note:126};
 /** Line heights in user units matching `.task-card` typography. */
-const LINE={title:22,id:17,purpose:20,facts:24,note:17};
+const LINE={title:30,id:22,purpose:20,facts:24,note:17};
 const CARD_CHROME=26,CARD_GAP=5,SLACK=6;
 const lines=(text:string,perLine:number)=>Math.max(1,Math.ceil(text.length/perLine));
 

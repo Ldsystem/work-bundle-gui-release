@@ -4,7 +4,20 @@ import { ContentStore, noteMetadata, safeRead, frontmatter } from './safe-read.t
 import { filesWithin } from './orchestration.ts';
 import type { Rule, Defect, Note, Diagnostic } from '../shared/contracts.ts';
 export async function readRules(root:string,path:string,scope:Rule['scope'],store:ContentStore,workspaceId?:string,optional=false,deferred=false):Promise<{rules:Rule[];available:boolean;diagnostics:Diagnostic[]}> {let data;try{data=parse(await safeRead(root,path));if(data&&Object.hasOwn(data,'rules')&&data.rules===null)data.rules=[];if(!Array.isArray(data?.rules)||data.rules.some((r:unknown)=>!r||typeof r!=='object'))throw new Error()}catch(error){if(optional&&(error as NodeJS.ErrnoException).code==='ENOENT')return {rules:[],available:true,diagnostics:[]};return {rules:[],available:false,diagnostics:[{code:'RULE_INDEX_UNAVAILABLE',message:'Rule index unavailable or malformed',source:scope}]}}return {available:true,diagnostics:[],rules:data.rules.map((entry:any)=>{const diagnostics:string[]=[];const p=typeof entry.path==='string'?path.slice(0,path.lastIndexOf('/')+1)+entry.path:'';const contentRef=p?(deferred?store.declare(root,p,'rule',String(entry.id)):store.register(root,p,'rule',String(entry.id))):undefined;if(!contentRef)diagnostics.push('Indexed rule body unavailable or excluded');return {id:String(entry.id??'unavailable'),scope,workspaceId,path:p,status:typeof entry.status==='string'?entry.status:null,appliesWhen:entry.applies_when??null,metadata:entry,contentRef,diagnostics}})}}
-export function markDuplicateRules(rules:Rule[]):Rule[]{const ids=new Map<string,number>();for(const rule of rules)ids.set(rule.id,(ids.get(rule.id)??0)+1);return rules.map(r=>({...r,diagnostics:[...r.diagnostics,...((ids.get(r.id)??0)>1?['Duplicate rule identity across visible scopes']:[])]}))}
+/** Shared scopes participate in each workspace independently; local IDs never collide across workspaces. */
+export function markDuplicateRules(rules:Rule[]):Rule[]{
+ const shared=new Map<string,number>(),local=new Map<string,Map<string|undefined,number>>();
+ for(const rule of rules){
+  if(rule.scope!=='workspace')shared.set(rule.id,(shared.get(rule.id)??0)+1);
+  else {const counts=local.get(rule.id)??new Map<string|undefined,number>();counts.set(rule.workspaceId,(counts.get(rule.workspaceId)??0)+1);local.set(rule.id,counts)}
+ }
+ const warning='Duplicate rule identity across visible scopes';
+ return rules.map(rule=>{
+  const common=shared.get(rule.id)??0,counts=local.get(rule.id);
+  const duplicate=rule.scope==='workspace'?common+(counts?.get(rule.workspaceId)??0)>1:common>1||!!counts?.size;
+  return {...rule,diagnostics:[...rule.diagnostics.filter(message=>message!==warning),...(duplicate?[warning]:[])]};
+ });
+}
 export async function readDefects(configRoot:string,store?:ContentStore):Promise<{defects:Defect[];diagnostics:Diagnostic[]}>{try{const data=parse(await safeRead(configRoot,'defect/index.yaml'));const defects:Defect[]=[];for(const status of ['active','archived'])for(const [id,v] of Object.entries(data[status]??{})){const entry=v as any;defects.push({id,status:typeof entry.status==='string'?entry.status:null,lifecycle:status,severity:typeof entry.severity==='string'?entry.severity:null,deviation:typeof entry.deviation==='string'?entry.deviation:null,...(typeof entry.path==='string'?{path:'defect/'+entry.path,contentRef:store?.register(configRoot,'defect/'+entry.path,'artifact',id)}:{}),action:typeof entry.action==='string'?entry.action:null})}return {defects,diagnostics:[]}}catch{return {defects:[],diagnostics:[{code:'DEFECT_INDEX_UNAVAILABLE',message:'Defect index unavailable'}]}}}
 interface DeclaredNoteReference { target:string; origin:'metadata'|'body' }
 function bodyRelatedNotes(body:string,knownIds:Set<string>):DeclaredNoteReference[] {

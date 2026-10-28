@@ -3,6 +3,7 @@ import type {Defect} from '../../../shared/contracts.ts';
 import {defectDistribution, keyed, sharedValue} from '../../dashboard.ts';
 import {Badge, Chip, LegendItem, type Tone} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
+import {Copyable} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 import {StackedBar} from '../viz/StackedBar.tsx';
 import {formatCount} from './display.ts';
@@ -26,7 +27,7 @@ export function DefectPanel({defects,incomplete=false}:{defects:Defect[];incompl
   </div>
   <div className="bounded-list defects-list catalog-list" data-testid="defects-list">{!defects.length?<p className="empty">{incomplete?'Defect records unavailable.':'No defects are listed in the current index.'}</p>:keyed(defects,x=>(x.lifecycle??'')+'\u0000'+x.id).map(({key,item:x})=><div className="catalog-row" key={key}>
    <div className="catalog-severity"><Badge tone={severityTone(x.severity)}><span className="sr-only">Severity: </span>{declared(x.severity)}</Badge></div>
-   <div className="catalog-main"><Clip text={x.id} className="catalog-title"/>{x.deviation&&<Clip text={x.deviation} className="catalog-text"/>}</div>
+   <div className="catalog-main"><Copyable value={x.id} className="catalog-title" label="Copy defect ID"/>{x.deviation&&<Clip text={x.deviation} className="catalog-text"/>}</div>
    <div className="catalog-facts">
     <Chip><span className="sr-only">Index section: </span>{x.lifecycle??'Section unavailable'}</Chip>
     {!sharedStatus&&<Chip><span className="sr-only">Declared status: </span>{x.status??'Status not declared'}</Chip>}

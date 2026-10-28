@@ -5,8 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {AdmittedMarkdown,AdmittedLinks} from '../src/components/ReadOnlyViewer.tsx';
 import {evidenceLinks} from '../server/references.ts';
 import {loadCatalog} from '../server/orchestration.ts';
-import {artifact} from './fixtures.ts';
-import {resolve} from 'node:path';
+import {artifact,resolveTestToolkitRoot} from './fixtures.ts';
 import {stringify} from 'yaml';
 import type {ContentLink} from '../shared/contracts.ts';
 import {parseMarkdownDocument} from '../src/markdown.ts';
@@ -28,12 +27,12 @@ test('qualified instants follow locale and timezone, date-only values retain the
 });
 
 test('typed producer links render canonical evidence and follow only their supplied opaque destination',async()=>{
- const {catalog}=await loadCatalog(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));
+ const {catalog}=await loadCatalog(await resolveTestToolkitRoot());
  const targets=['one','two'].map((suffix,i)=>({...artifact('task','task-shared',{plan_id:'plan-'+suffix,phase_id:'phase-'+suffix}),path:'target/'+suffix,contentRef:String(i+1).repeat(32)}));
  const evidence=[...targets.map(t=>({type:'task',id:t.id,bindings:{plan:t.data.plan_id,phase:t.data.phase_id},relation:'validates'})),{type:'task',id:'task-shared',relation:'validates'}];
  const metadata={schema_version:2,id:'note-source',evidence},links=evidenceLinks(metadata,'wb-one',catalog,targets,[],targets.map(t=>({path:t.path,contentRef:t.contentRef})),[]);
  const content={kind:'note' as const,title:'Source',text:'---\n'+stringify(metadata)+'---\n# Source',links};
- const sourceHtml=renderToStaticMarkup(createElement(AdmittedMarkdown,{content}));assert.match(sourceHtml,/<dt>evidence<\/dt>/);assert.match(sourceHtml,/task-shared/);assert.doesNotMatch(sourceHtml,/<button/);assert.doesNotMatch(sourceHtml,/target\/one/);
+ const sourceHtml=renderToStaticMarkup(createElement(AdmittedMarkdown,{content}));assert.match(sourceHtml,/<dt>evidence<\/dt>/);assert.match(sourceHtml,/task-shared/);assert.doesNotMatch(sourceHtml,/>Open<\/button>|class="admitted-links"/);assert.doesNotMatch(sourceHtml,/target\/one/);
  const followed:ContentLink[]=[],panel=AdmittedLinks({links,busy:false,onFollow:link=>followed.push(link)}),html=renderToStaticMarkup(panel);
  assert.match(html,/task:task-shared/);assert.match(html,/validates/);assert.match(html,/plan=plan-one/);assert.match(html,/Invalid or incomplete evidence namespace/);
  const buttons:any[]=[];const walk=(node:any)=>{if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(walk);return}if(node.type==='button')buttons.push(node);walk(node.props?.children)};walk(panel);

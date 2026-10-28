@@ -36,7 +36,7 @@ The right sidebar (clock, Quick Operations, workspace metadata) is shared shell 
 | Median latency | `invocations.latency` (snapshot, or `/api/invocations` for a custom range) | `latencyBySlowest`, `latencyBand` | `BarList` toned by band (MASTER latency scale), band legend once | `x ms · n samples`, slowest median first; `Slow`/`Very slow` badges; `Unavailable` median has no bar and sorts last |
 | Failures | `invocations.failures` | `FAILURE_LIST_LIMIT` | compact timeline rows | surface/command, time, code chip, message (`Clip`) |
 | Rule distribution | `rules` | `ruleDistribution` | per-scope `StackedBar` sharing one scale | totals per row; legend with totals |
-| Rule list | `rules` | `keyed` | `.catalog-row` | id, path, scope (+workspace id), enforcement badge, load chip, `Read`, applicability/metadata disclosure, diagnostics |
+| Rule list | `rules` | `keyed` | `.catalog-row` | copyable id/path, scope and readable workspace-name filter labels, enforcement badge, load chip, `Read`, applicability/metadata disclosure, workspace-local collision diagnostics |
 | Defect distribution | `defects` | `defectDistribution` (numeric-aware severity order, undeclared last) | per-severity `StackedBar` active/archived | totals; legend; declared-status counts |
 | Defect list | `defects` | `keyed`, `sharedValue` | `.catalog-row` | severity badge, id, deviation, index section, action; declared status per row only when it differs between defects, otherwise once in the distribution note (`… on all n defects`) |
 | Contracts | `contracts`, `diagnostics` | — | chips | catalog id, family → schema, diagnostics |

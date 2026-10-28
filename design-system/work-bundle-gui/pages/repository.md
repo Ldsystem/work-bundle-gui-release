@@ -58,6 +58,8 @@ Red is reserved for a missing mandatory branch, a `Deleted` file and read errors
 - Secondary actions (paging, parents, breadcrumbs) are `.link-button`s (accent text, 32px touch height). Paging appears only when another page exists or a later page is shown.
 - The changed-files strip scrolls inside `max-height:188px`; the tree list fills its pane (240px cap when stacked ≤ 640px); the commit list scrolls inside `min(70dvh,620px)`; all use `overscroll-behavior: contain`.
 - Unavailable tree entries keep a focusable button with `aria-disabled` and an sr-only `(unavailable)`; activating it does nothing.
+- Existing visible IDs, refs, commit hashes and paths pair their ordinary clipped text with a sibling copy-icon button. The icon reserves space, appears on hover or keyboard focus, and stays reachable when moving from the value to the icon. Copying never selects the row or navigates; navigation buttons and artifact links remain separate controls, with no nested buttons.
+- Copy values come from the complete source field: full commit IDs behind short SHAs, raw inventory/log refs behind shortened labels, and complete checkout/file/directory paths behind basenames or breadcrumb segments. A directory keeps its canonical trailing slash and a relative path stays relative. `Root` is the existing empty-path navigation control; it does not invent an absolute copy value. Counts (`+N`), missing-value words, opaque routing keys and undisplayed reference paths do not gain copy actions.
 
 ## Page-specific rules
 

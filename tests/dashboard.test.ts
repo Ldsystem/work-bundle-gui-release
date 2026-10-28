@@ -161,7 +161,7 @@ test('month labels need three columns of room; a crowded leading partial month y
 const task=(id:string,patch:Partial<TimelineTask>={}):TimelineTask=>({id,path:id+'.task.yaml',planId:'P',phaseId:'H',title:'Task '+id,purpose:'Short purpose.',status:'done',order:0,timing:{state:'unavailable',totalMs:null,basis:'',intervals:[],timestamps:[],sources:[]},categories:[],...patch});
 test('task cards are sized from their content and the first card follows the phase head without a gap',()=>{
  const short=estimateTaskCardHeight(task('a'));
- assert.ok(short<160,'a minimal card stays compact: '+short);
+ assert.ok(short<180,'a minimal card with keyboard/copy controls stays compact: '+short);
  assert.ok(estimateTaskCardHeight(task('b',{purpose:'x'.repeat(600)}))>short+80,'long purposes grow the card');
  const plan:TimelinePlan={id:'P',path:'p.plan.yaml',specificationId:'S',title:'Plan',status:null,ordering:'canonical',phases:[{id:'H',path:'h.phase.yaml',title:'Phase',status:null,order:0,tasks:[task('a'),task('b')]},{id:'J',path:'j.phase.yaml',title:'Empty',status:null,order:1,tasks:[]}]};
  const layout=layoutTimeline(plan),[first,second]=layout.rows;

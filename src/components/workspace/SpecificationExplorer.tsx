@@ -4,11 +4,12 @@ import {countBy, keyed} from '../../dashboard.ts';
 import {clearExploration, exactArtifact, type Selection} from '../../state.ts';
 import {taskPlanContext} from '../../presentation.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
-import SprintTimeline from '../SprintTimeline.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
+import {compareArtifacts} from '../../artifact-order.ts';
 import {observed, statusTone} from '../dashboard/display.ts';
 import {Badge, Chip, type Tone} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
+import {Copyable} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 import {StackedBar} from '../viz/StackedBar.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
@@ -75,15 +76,14 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
   {selection.artifactFamily==='task-plan'&&<p className="warning">Exact selected task plan or its declared source unavailable in this workspace.</p>}
   <HudPanel id="specifications" title="Admitted specifications" icon={FileText} aside={<Badge tone="blue">{w.specifications.length} specifications</Badge>}>
    {w.specifications.length>0&&<SpecificationSummary specifications={w.specifications}/>}
-   <div className="bounded-list specifications-list">{w.specifications.length?w.specifications.map(a=><button className="specification-row" key={a.family+a.path} onClick={()=>openRoot(a)}>
-    <span className="grow spec-row-main">
-     <span className="spec-row-title"><Clip text={a.title} className="catalog-title" focusable={false}/><Clip text={a.id} className="record-id" focusable={false}/></span>
-     <Clip text={a.family+' · '+a.path} className="file-path" focusable={false}/>
-     <ArtifactFacts artifact={a} inButton/>
-     <Clip text={observed(a.data.purpose)} className="spec-purpose" focusable={false}/>
-    </span>
-    <ChevronRight size={18} aria-hidden="true"/>
-   </button>):<p className="empty">No admitted specifications available.</p>}</div>
+   <div className="bounded-list specifications-list">{w.specifications.length?[...w.specifications].sort(compareArtifacts).map(a=><div className="specification-row" key={a.family+a.path}>
+    <div className="grow spec-row-main">
+     <span className="spec-row-title"><button className="specification-open" onClick={()=>openRoot(a)}><Clip text={a.title} className="catalog-title" focusable={false}/><ChevronRight size={18} aria-hidden="true"/></button><Copyable value={a.id} className="record-id"/></span>
+     <span className="file-path">{a.family} · <Copyable value={a.path}/></span>
+     <ArtifactFacts artifact={a}/>
+     <Clip text={observed(a.data.purpose)} className="spec-purpose"/>
+    </div>
+   </div>):<p className="empty">No admitted specifications available.</p>}</div>
   </HudPanel>
   <Diagnostics workspace={w}/>
  </div>;
@@ -95,7 +95,6 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
  const planPaths=new Set(w.relationships.filter(r=>r.target===timelineOwner.path&&r.field==='source_spec_id').map(r=>r.source));
  const plans=w.timelines.filter(p=>planPaths.has(p.path)||(p.specificationId===timelineOwner.id&&w.specifications.filter(a=>a.id===timelineOwner.id).length===1));
  const owners=new Set(selected.path===root.path?[root.path,...plans.flatMap(p=>[p.path,...p.phases.flatMap(ph=>[ph.path,...ph.tasks.map(t=>t.path)])])]:[selected.path]);
- const historyOwner=selection.taskPath?exactArtifact(w.artifacts,selection.taskPath,'task')??selected:selected;
  const stages=Array.isArray(selected.data.stages)?selected.data.stages as Record<string,unknown>[]:[];
  const crumbs=[...new Set(context?.breadcrumbs??[root.path,...selection.breadcrumbs])];
  return <div className="workspace-view">
@@ -106,14 +105,13 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
   </span>;})}</nav>
   <div className="page-heading spec-heading">
    <h1>{selected.title}</h1>
-   <p className="mono">{selected.id}</p>
-   <p className="file-path"><Clip text={selected.family+' · '+selected.path}/></p>
+   <p className="mono"><Copyable value={selected.id}/></p>
+   <p className="file-path">{selected.family} · <Copyable value={selected.path}/></p>
    <ArtifactFacts artifact={selected}/>
    {selected.family!=='task-plan'&&<p className="spec-purpose-full" role="region" aria-label="Purpose" tabIndex={0}>{observed(selected.data.purpose)}</p>}
    {selected.contentRef&&<button onClick={()=>onRead({ref:selected.contentRef!,label:selected.title,type:selected.artifactType,scope:'workspace',workspaceId:w.id})}>Read {selected.family}</button>}
   </div>
   {selected.family==='task-plan'&&<TaskPlanOutcome artifact={selected}/>}
-  <SprintTimeline key={historyOwner.path+selection.stageId} workspace={w} recordKey={historyOwner.recordKey} stageId={historyOwner.family==='outline-specification'?selection.stageId||undefined:undefined} contextLabel={historyOwner.title+(selection.stageId?' / '+selection.stageId:'')}/>
   {selected.artifactType==='outline-specification'&&<HudPanel id="stages" title="Declared stages" icon={Layers} aside={<Badge tone="cyan">{stages.length} stages</Badge>}>
    {stages.length?<ol className="stage-track">{stages.map((stage,i)=>{const id=String(stage.id??stage.stage_id);const active=selection.stageId===id;return <li className={'stage'+(active?' is-active':'')} key={String(stage.id??stage.stage_id??i)}>
     <span className="stage-marker mono" aria-hidden="true">{i+1}</span>
@@ -123,8 +121,8 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
      </div>
      {stage.intended_outcome!==undefined&&<p className="stage-outcome">{observed(stage.intended_outcome)}</p>}
      <div className="stage-actions">
-      <button aria-pressed={active} onClick={()=>navigate({taskId:'',taskPath:'',planPath:'',phasePath:'',stageId:active?'':id})}>Show stage timeline</button>
-      {relations.filter(r=>r.source===selected.path&&r.stageId===id).map(r=>{const a=w.artifacts.find(a=>a.path===r.target);return <p className="stage-link" key={r.field+r.target}><span className="mono">{r.field}</span> → <Clip text={r.target} className="mono"/> {a?<button onClick={()=>explore(a)}>{a.title}</button>:<span className="warning">Target unavailable.</span>}</p>;})}
+      <button aria-pressed={active} onClick={()=>navigate({taskId:'',taskPath:'',planPath:'',phasePath:'',stageId:active?'':id})}>{active?'Clear stage selection':'Select stage'}</button>
+      {relations.filter(r=>r.source===selected.path&&r.stageId===id).map(r=>{const a=w.artifacts.find(a=>a.path===r.target);return <p className="stage-link" key={r.field+r.target}><span className="mono">{r.field}</span> → <Copyable value={r.target} className="mono"/> {a?<button onClick={()=>explore(a)}>{a.title}</button>:<span className="warning">Target unavailable.</span>}</p>;})}
      </div>
      {stage.closure!==undefined&&<details className="stage-closure"><summary>Inline stage closure</summary><pre>{JSON.stringify(stage.closure,null,2)}</pre></details>}
     </div>
@@ -136,9 +134,9 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
    <ul className="bounded-list relation-list">{relations.length?keyed(relations,r=>r.source+'\u0000'+r.field+'\u0000'+r.target+'\u0000'+(r.stageId??'')).map(({key,item:r})=>{const outgoing=r.source===selected.path;const path=outgoing?r.target:r.source;const a=w.artifacts.find(a=>a.path===path);return <li className="relation-row" key={key}>
     <Badge tone={outgoing?'cyan':'purple'}>{outgoing?<ArrowUpRight size={13} aria-hidden="true"/>:<ArrowDownLeft size={13} aria-hidden="true"/>}{outgoing?'Outgoing':'Incoming'}</Badge>
     <div className="relation-main">
-     <strong className="mono">{r.field}{r.stageId?' · Stage '+r.stageId:''}</strong>
-     <Clip text={r.source+' → '+r.target} className="file-path"/>
-     {a?<><span className="relation-owner"><Clip text={a.title+' · '+a.id}/></span><ArtifactFacts artifact={a}/></>:<p className="warning">Related owner unavailable.</p>}
+     <strong className="mono">{r.field}{r.stageId&&<> · Stage <Copyable value={r.stageId}/></>}</strong>
+     <span className="file-path"><Copyable value={r.source}/> → <Copyable value={r.target}/></span>
+     {a?<><span className="relation-owner"><Clip text={a.title}/> · <Copyable value={a.id}/></span><ArtifactFacts artifact={a}/></>:<p className="warning">Related owner unavailable.</p>}
     </div>
     {a&&<button onClick={()=>explore(a)}>Explore {a.family}</button>}
    </li>;}):<li className="empty">No exact declared relations.</li>}</ul>
@@ -146,12 +144,12 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
   {selected.references.length>0&&<HudPanel id="references" title="Declared references" icon={Link2} aside={<Badge tone="muted">{selected.references.length} references</Badge>}>
    <ul className="bounded-list relation-list">{keyed(selected.references,r=>r.kind+'\u0000'+r.label+'\u0000'+(r.contentRef??'')).map(({key,item:r})=><li className="relation-row" key={key}>
     <Chip mono>{r.kind}</Chip>
-    <div className="relation-main"><Clip text={r.label} className="catalog-title"/><span className="muted">{r.sourceScope??'scope unavailable'}</span>{r.reason&&<p className="warning">{r.reason}</p>}</div>
+    <div className="relation-main">{['project-file','note'].includes(r.kind)||w.artifacts.some(a=>a.id===r.label||a.path===r.label)||/^[^\s]+\/[^\s]+$/.test(r.label)?<Copyable value={r.label} className="catalog-title"/>:<Clip text={r.label} className="catalog-title"/>}<span className="muted">{r.sourceScope??'scope unavailable'}</span>{r.reason&&<p className="warning">{r.reason}</p>}</div>
     {r.contentRef&&<button onClick={()=>onRead({ref:r.contentRef!,label:r.label,type:r.kind,scope:r.sourceScope??'workspace',workspaceId:w.id})}>Read</button>}
    </li>)}</ul>
   </HudPanel>}
   {w.unresolved.filter(u=>owners.has(u.source)).length>0&&<HudPanel id="unresolved" title="Unresolved declared links" icon={AlertTriangle}>
-   <ul className="bounded-list unresolved-list">{keyed(w.unresolved.filter(u=>u.source===selected.path),u=>u.source+'\u0000'+u.field+'\u0000'+u.targetId).map(({key,item:u})=><li key={key} className="warning"><AlertTriangle size={14} aria-hidden="true"/><span><span className="mono">{u.source} · {u.field} → {u.targetId}</span>: {u.reason}</span></li>)}</ul>
+   <ul className="bounded-list unresolved-list">{keyed(w.unresolved.filter(u=>u.source===selected.path),u=>u.source+'\u0000'+u.field+'\u0000'+u.targetId).map(({key,item:u})=><li key={key} className="warning"><AlertTriangle size={14} aria-hidden="true"/><span><span className="mono"><Copyable value={u.source}/> · {u.field} → <Copyable value={u.targetId}/></span>: {u.reason}</span></li>)}</ul>
   </HudPanel>}
  </div>;
 }

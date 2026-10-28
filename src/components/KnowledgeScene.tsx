@@ -8,6 +8,7 @@ import { AlertTriangle, BookOpen, Focus, RotateCcw } from 'lucide-react';
 import { useColorScheme } from '../theme.ts';
 import { Badge } from './viz/Badge.tsx';
 import { Clip } from './viz/Clip.tsx';
+import {Copyable} from './viz/Copy.tsx';
 import { statusTone } from './dashboard/display.ts';
 
 interface SceneHandle { focus:(id:string)=>void; reset:()=>void; render:()=>void }
@@ -130,6 +131,6 @@ export default function KnowledgeScene({notes,noteId,mode,focusedTag,diagnostics
    </div>
   </div>}
   {notes.length>0&&mode==='notes'&&(referenceDiagnostics.length>0||layout.unresolved.length>0)&&<details className="disclosure knowledge-reference-diagnostics"><summary><AlertTriangle size={14} aria-hidden="true"/>Unavailable note reference notices ({referenceDiagnostics.length+layout.unresolved.length})</summary><div className="disclosure-body bounded-list">{referenceDiagnostics.map((d,i)=><p key={i}>{d.message}{d.source&&<small className="mono"> · {d.source}</small>}</p>)}{layout.unresolved.map((r,i)=><p key={'layout'+i}><span className="mono">{r.source}</span>: declared Related Notes target unavailable.</p>)}</div></details>}
-  {notes.length>0&&<details className="disclosure scene-note-directory" open><summary><BookOpen size={14} aria-hidden="true"/>Navigate {visibleNotes.length} notes{mode==='tags'&&tag?' in '+tag:''}</summary><div className="bounded-list note-directory">{visibleNotes.map(note=><button key={note.id} aria-pressed={noteId===note.id} onClick={()=>openNote(note.id)} className="note-row"><Clip text={note.title} className="note-title" focusable={false}/><Clip text={note.id} className="record-id" focusable={false}/><span className="note-meta"><Clip text={mode==='notes'?note.relations.filter(r=>r.type==='related_notes').length+' declared Related Notes':note.tags.join(', ')||'Untagged'} focusable={false}/><Badge tone={statusTone(note.status??null)} dot>{note.status??'status not declared'}</Badge></span></button>)}</div></details>}
+  {notes.length>0&&<details className="disclosure scene-note-directory" open><summary><BookOpen size={14} aria-hidden="true"/>Navigate {visibleNotes.length} notes{mode==='tags'&&tag?' in '+tag:''}</summary><div className="bounded-list note-directory">{visibleNotes.map(note=><div key={note.id} className="note-row"><button aria-pressed={noteId===note.id} onClick={()=>openNote(note.id)} className="note-open"><Clip text={note.title} className="note-title" focusable={false}/></button><Copyable value={note.id} className="record-id" label="Copy note ID"/><span className="note-meta"><Clip text={mode==='notes'?note.relations.filter(r=>r.type==='related_notes').length+' declared Related Notes':note.tags.join(', ')||'Untagged'} focusable={false}/><Badge tone={statusTone(note.status??null)} dot>{note.status??'status not declared'}</Badge></span></div>)}</div></details>}
  </section>;
 }

@@ -7,6 +7,7 @@ import type {CheckoutKind, Known, OwnerChain, RepositoryItem, RepositoryObservat
 import {formatCount, shortDate} from '../dashboard/display.ts';
 import {Badge} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
+import {Copyable,CopyButton} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 import {KpiTile} from '../viz/KpiTile.tsx';
 import {Ring} from '../viz/Ring.tsx';
@@ -24,6 +25,11 @@ const kindIcon:Record<CheckoutKind,LucideIcon>={'member-checkout':FolderGit2,'ex
 const ownerIcon={'work-bundle':Workflow,harness:Bot,user:UserRound,unknown:UserRound};
 const Muted=({children}:{children:ReactNode})=><span className="muted">{children}</span>;
 const isMuted=(fact:Fact)=>fact.tone==='muted';
+// Live presentation refs are shortened by the projection; copy their admitted raw facts.
+const branchValue=(item:RepositoryItem)=>item.live?(item.live.branch.state==='known'?item.live.branch.value:null):(item.branch.state==='known'?item.branch.value:null);
+const upstreamValue=(item:RepositoryItem)=>item.live?(item.live.upstream.state==='known'?item.live.upstream.value?.ref:undefined):(item.upstream.state==='known'?item.upstream.value?.ref:undefined);
+const BranchLabel=({item,className}:{item:RepositoryItem;className?:string})=>{const value=branchValue(item);return value?<Copyable value={value} text={branchText(item)} textClassName={className} label="Copy branch ref"/>:<Clip text={branchText(item)} className={className}/>;};
+const CommitLabel=({value,short=false}:{value:string;short?:boolean})=>value==='Unborn'?<span className="mono">{value}</span>:<Copyable value={value} text={short?shortSha(value):value} textClassName="mono" label="Copy commit ID"/>;
 /** Facts that only say a value is missing read as muted text, not as a pill. */
 const FactText=({fact,dot=false,prefix}:{fact:Fact;dot?:boolean;prefix?:string})=>isMuted(fact)?<span className="fact-muted">{prefix&&<span className="sr-only">{prefix}: </span>}{fact.label}</span>:<FactBadge fact={fact} dot={dot} prefix={prefix}/>;
 
@@ -48,7 +54,7 @@ function UpstreamText({item}:{item:RepositoryItem}){
  if(u.state!=='known')return <span className="cell-sub muted">Upstream unavailable</span>;
  if(!u.value)return <span className="cell-sub muted">No upstream</span>;
  const {ref,ahead,behind}=u.value;
- return <span className="cell-sub upstream-line"><Clip text={ref} className="mono"/>{ahead||behind?<span className="mono">↑{ahead} ↓{behind}</span>:<span className="tone-green">in sync</span>}</span>;
+ return <span className="cell-sub upstream-line"><Copyable value={upstreamValue(item)??ref} text={ref} textClassName="mono" label="Copy upstream ref"/>{ahead||behind?<span className="mono">↑{ahead} ↓{behind}</span>:<span className="tone-green">in sync</span>}</span>;
 }
 
 function TaskCell({item}:{item:RepositoryItem}){
@@ -58,7 +64,7 @@ function TaskCell({item}:{item:RepositoryItem}){
  if(item.live){const latest=item.live.latestChain;task=latest.state==='known'&&latest.value?.task.state==='known'?latest.value.task.value.id:null;const extra=item.live.additionalTaskCount;more=extra.state==='known'?extra.value:extra.state==='partial'&&extra.minimum>0?extra.minimum:-1;}
  else{const chains=item.attribution.value,first=chains[0];task=first?first.taskId??first.planId??first.specificationId??'Unidentified link':null;more=Math.max(0,chains.length-1);}
  return <span className="cell-stack">
-  {task?<span className="task-line"><Clip text={task} className="mono"/>{more>0&&<span className="chip mono">+{more}{item.live?.additionalTaskCount.state==='partial'?'+':''}</span>}{more<0&&<span className="chip mono muted" title="Additional task count unavailable">+?<span className="sr-only"> additional tasks unavailable</span></span>}</span>:<Muted>{item.attribution.value.length?'Latest task unavailable':'No task chain'}</Muted>}
+  {task?<span className="task-line">{task==='Unidentified link'?<Clip text={task} className="mono"/>:<Copyable value={task} textClassName="mono" label="Copy task reference ID"/>}{more>0&&<span className="chip mono">+{more}{item.live?.additionalTaskCount.state==='partial'?'+':''}</span>}{more<0&&<span className="chip mono muted" title="Additional task count unavailable">+?<span className="sr-only"> additional tasks unavailable</span></span>}</span>:<Muted>{item.attribution.value.length?'Latest task unavailable':'No task chain'}</Muted>}
   {accept??(task&&!isMuted(fact)?null:item.acceptance!=='not-attributed'&&item.acceptance!=='unavailable'?<span className="cell-sub muted">{fact.label}</span>:null)}
  </span>;
 }
@@ -66,10 +72,10 @@ function TaskCell({item}:{item:RepositoryItem}){
 function Heading({draft,title,picker}:{draft:RepositoryObservationDraft|null;title:string;picker?:ReactNode}){
  return <div className="page-heading view-heading repository-heading">
   <div className="repository-title">
-   <h1>{draft?.repositoryId??title}</h1>
+   <h1>{draft?<Copyable value={draft.repositoryId} label="Copy repository ID"/>:title}</h1>
    {draft&&<p className="repository-meta">
     <span className="meta-item"><FolderGit2 size={13} aria-hidden="true"/>{draft.remote?<span className="mono">{draft.remote}</span>:<Muted>Remote unavailable</Muted>}</span>
-    <span className="meta-item"><GitBranch size={13} aria-hidden="true"/><span className="sr-only">Default branch </span>{draft.inventory&&draft.inventory.defaultBranch.state!=='known'?<Muted>Default branch unavailable</Muted>:<span className="mono">{draft.defaultBranch}</span>}</span>
+    <span className="meta-item"><GitBranch size={13} aria-hidden="true"/><span className="sr-only">Default branch </span>{draft.inventory&&draft.inventory.defaultBranch.state!=='known'?<Muted>Default branch unavailable</Muted>:<Copyable value={draft.inventory?.defaultBranch.state==='known'?draft.inventory.defaultBranch.value:draft.defaultBranch} text={draft.defaultBranch} textClassName="mono" label="Copy default branch ref"/>}</span>
     <span className="meta-item">Observed <time className="mono" dateTime={draft.observedAt}>{shortDate(draft.observedAt)}</time></span>
    </p>}
   </div>
@@ -105,18 +111,18 @@ function RepositoryPanel({draft}:{draft:RepositoryObservationDraft}){
  const releases=draft.mandatory.filter(m=>m.role==='release');
  return <HudPanel id="repository-status" title="Repository" icon={FolderGit2} className="repository-status" aside={draft.releaseConvention?<span className="chip mono" title="Release branches are local branches matching this user-declared pattern">{'release: '+draft.releaseConvention}</span>:undefined}>
   <dl className="fact-grid">
-   <div><dt>Member branch</dt><dd>{draft.member.branch.state==='known'?<Clip text={draft.member.branch.value??'Detached HEAD'} className="mono"/>:<Muted>Unavailable</Muted>}</dd></div>
-   <div><dt>HEAD</dt><dd>{draft.member.head.state==='known'?<span className="mono" title={draft.member.head.value}>{shortSha(draft.member.head.value)}</span>:<Muted>Unavailable</Muted>}</dd></div>
+   <div><dt>Member branch</dt><dd>{draft.member.branch.state==='known'?(draft.member.branch.value?<Copyable value={draft.inventory?.member.state==='known'&&draft.inventory.member.value.branch.state==='known'?draft.inventory.member.value.branch.value??draft.member.branch.value:draft.member.branch.value} text={draft.member.branch.value} textClassName="mono" label="Copy member branch ref"/>:<Clip text="Detached HEAD" className="mono"/>):<Muted>Unavailable</Muted>}</dd></div>
+   <div><dt>HEAD</dt><dd>{draft.member.head.state==='known'?<CommitLabel value={draft.member.head.value} short/>:<Muted>Unavailable</Muted>}</dd></div>
    <div><dt>Working tree</dt><dd><FactText fact={memberTree} dot/></dd></div>
    <div><dt>Upstream</dt><dd>{main?<UpstreamText item={main}/>:<Muted>Unavailable</Muted>}</dd></div>
   </dl>
   <h3 className="detail-heading" id="mandatory-title"><ShieldCheck size={14} aria-hidden="true"/>Mandatory branches</h3>
   <ul className="mandatory-list" aria-labelledby="mandatory-title">
-   {draft.mandatory.map(m=><li key={m.name} className="mandatory-row">
-    <span className="mandatory-name">{m.role==='default'?<GitBranch size={14} aria-hidden="true"/>:<Tag size={14} aria-hidden="true"/>}<Clip text={m.name} className="mono"/></span>
+   {draft.mandatory.map((m,index)=><li key={m.name} className="mandatory-row">
+    <span className="mandatory-name">{m.role==='default'?<GitBranch size={14} aria-hidden="true"/>:<Tag size={14} aria-hidden="true"/>}<Copyable value={draft.inventory?.mandatoryBranches.items[index]?.ref??m.name} text={m.name} textClassName="mono" label="Copy mandatory branch ref"/></span>
     <span className="chip">{(m.roles??[m.role]).map(role=>role==='default'?'Default':'Release').join(' · ')}</span>
     {m.exists.state!=='known'?<Muted>Presence unavailable</Muted>:m.exists.value?<Badge tone="green" dot>Exists</Badge>:<Badge tone="red" dot>Missing</Badge>}
-    {!draft.inventory&&<span className="mandatory-where">{m.checkedOutAt?<Clip text={'Checked out · '+m.checkedOutAt}/>:<Muted>Not checked out</Muted>}</span>}
+    {!draft.inventory&&<span className="mandatory-where">{m.checkedOutAt?<Copyable value={m.checkedOutAt} text={'Checked out · '+m.checkedOutAt} label="Copy checkout path"/>:<Muted>Not checked out</Muted>}</span>}
    </li>)}
   </ul>
   {!draft.mandatory.length&&<p className="empty">No mandatory branches observed.</p>}
@@ -148,14 +154,14 @@ function InventoryPanel({draft,controls}:{draft:RepositoryObservationDraft;contr
    <thead><tr><th scope="col">Branch / checkout</th>{!sharedAttribution&&<th scope="col">Task</th>}<th scope="col">Working tree</th><th scope="col">vs {draft.defaultBranch}</th><th scope="col">{draft.inventory?'Tip · upstream':'Last commit'}</th></tr></thead>
    <tbody>{draft.items.map(item=>{const Icon=kindIcon[item.kind],selected=item.key===draft.selectedKey;return <tr key={item.key} className={'inventory-row'+(selected?' is-selected':'')} aria-current={selected||undefined} data-selectable={controls?'':undefined} onClick={controls&&rowClick(()=>controls.selectItem(item.key))}>
     <td><div className="item-cell">
-     <span className="item-head"><Icon size={15} aria-hidden="true"/>{controls?<button className="mono item-branch" aria-pressed={selected} onClick={()=>controls.selectItem(item.key)}><Clip text={branchText(item)} focusable={false}/></button>:<Clip text={branchText(item)} className="mono item-branch"/>}</span>
-     <span className="item-meta"><span className="item-kind">{itemKindLabel(item)}</span>{item.path&&<Clip text={item.path} className="mono item-path"/>}</span>
+     <span className="item-head"><Icon size={15} aria-hidden="true"/>{controls?<span className="copyable item-identity"><button className="mono item-branch" aria-pressed={selected} onClick={()=>controls.selectItem(item.key)}><Clip text={branchText(item)} focusable={false}/></button>{branchValue(item)&&<CopyButton value={branchValue(item)!} label="Copy branch ref"/>}</span>:<BranchLabel item={item} className="mono item-branch"/>}</span>
+     <span className="item-meta"><span className="item-kind">{itemKindLabel(item)}</span>{item.path&&<Copyable value={item.path} textClassName="mono item-path" label="Copy checkout path"/>}</span>
      {item.drift.length>0&&<span className="drift-flag"><AlertTriangle size={12} aria-hidden="true"/><Clip text={'Drift · '+driftText(item)}/></span>}
     </div></td>
     {!sharedAttribution&&<td><TaskCell item={item}/></td>}
     <td><TreeCell item={item}/></td>
     <td><IntegrationCell item={item} draft={draft} scale={scale}/></td>
-    <td>{draft.inventory?<span className="cell-stack">{item.head.state==='known'?<span className="mono">{shortSha(item.head.value)}</span>:<Muted>Tip unavailable</Muted>}<UpstreamText item={item}/></span>:item.lastCommit.state==='known'?<span className="cell-stack"><span className="mono">{shortSha(item.lastCommit.value.id)}</span><span className="cell-sub muted">{ageText(item.lastCommit.value.date,draft.observedAt)}</span></span>:<Muted>Unavailable</Muted>}</td>
+    <td>{draft.inventory?<span className="cell-stack">{item.head.state==='known'?<CommitLabel value={item.head.value} short/>:<Muted>Tip unavailable</Muted>}<UpstreamText item={item}/></span>:item.lastCommit.state==='known'?<span className="cell-stack"><CommitLabel value={item.lastCommit.value.id} short/><span className="cell-sub muted">{ageText(item.lastCommit.value.date,draft.observedAt)}</span></span>:<Muted>Unavailable</Muted>}</td>
    </tr>;})}</tbody>
   </table></div>}
   {paging&&<div className="panel-foot pager">{controls.inventoryPaged&&<button className="link-button" onClick={controls.inventoryFirst}>First page</button>}{controls.inventoryNext&&<button className="link-button" onClick={controls.inventoryNext}>Next page</button>}</div>}
@@ -170,11 +176,11 @@ function InventoryPanel({draft,controls}:{draft:RepositoryObservationDraft;contr
 function Chain({chain,controls}:{chain:OwnerChain;controls?:RepositoryControls}){
  const links=chainLinks(chain);
  if(chain.references)return <div className="chain-block">
-  {(chain.association||chain.historical)&&<p className="chain-meta">{chain.historical&&<span className="chip">Historical</span>}{chain.association&&<span className="mono muted">{chain.association.executionId} · {chain.association.lifecycle.state==='known'?chain.association.lifecycle.value:'Lifecycle unavailable'} · {countValue(chain.association.bindingCount)!==null?countValue(chain.association.bindingCount)+' bindings':chain.association.bindingCount.state==='not-loaded'?'bindings not loaded':'bindings unavailable'}</span>}</p>}
-  <ol className="owner-chain" aria-label="Ownership chain">{chain.references.map((r,i)=><li key={r.recordKey??r.path+String(i)}><span className="chain-kind">{r.type}</span>{controls&&r.recordKey?<a className="mono" href={encodeSelection({workspaceId:controls.workspaceId,recordKey:r.recordKey})}><Clip text={r.id} focusable={false}/></a>:<Clip text={r.id} className="mono"/>}</li>)}</ol>
-  {chain.acceptedEntries?.map((a,i)=><p className="chain-accepted" key={a.reference.path+i}><CheckCircle2 size={13} aria-hidden="true"/><Clip text={a.reference.id} className="mono"/><span className="muted">{a.acceptedAt?'Accepted '+shortDate(a.acceptedAt):a.recordedDate?'Recorded '+a.recordedDate:'Date unavailable'}</span></p>)}
+  {(chain.association||chain.historical)&&<p className="chain-meta">{chain.historical&&<span className="chip">Historical</span>}{chain.association&&<span className="mono muted"><Copyable value={chain.association.executionId} label="Copy association execution ID"/> · {chain.association.lifecycle.state==='known'?chain.association.lifecycle.value:'Lifecycle unavailable'} · {countValue(chain.association.bindingCount)!==null?countValue(chain.association.bindingCount)+' bindings':chain.association.bindingCount.state==='not-loaded'?'bindings not loaded':'bindings unavailable'}</span>}</p>}
+  <ol className="owner-chain" aria-label="Ownership chain">{chain.references.map((r,i)=><li key={r.recordKey??r.path+String(i)}><span className="chain-kind">{r.type}</span>{controls&&r.recordKey?<span className="copyable"><a className="mono" href={encodeSelection({workspaceId:controls.workspaceId,recordKey:r.recordKey})}><Clip text={r.id} focusable={false}/></a><CopyButton value={r.id} label="Copy artifact ID"/></span>:<Copyable value={r.id} textClassName="mono" label="Copy artifact ID"/>}</li>)}</ol>
+  {chain.acceptedEntries?.map((a,i)=><p className="chain-accepted" key={a.reference.path+i}><CheckCircle2 size={13} aria-hidden="true"/><Copyable value={a.reference.id} textClassName="mono" label="Copy accepted result ID"/><span className="muted">{a.acceptedAt?'Accepted '+shortDate(a.acceptedAt):a.recordedDate?'Recorded '+a.recordedDate:'Date unavailable'}</span></p>)}
  </div>;
- return <div className="chain-block"><ol className="owner-chain" aria-label="Ownership chain">{links.map(l=><li key={l.kind}><span className="chain-kind">{l.kind}</span><Clip text={l.id} className="mono"/></li>)}</ol></div>;
+ return <div className="chain-block"><ol className="owner-chain" aria-label="Ownership chain">{links.map(l=><li key={l.kind}><span className="chain-kind">{l.kind}</span><Copyable value={l.id} textClassName="mono" label={'Copy '+l.kind.toLowerCase()+' ID'}/></li>)}</ol></div>;
 }
 
 function Checkouts({item}:{item:RepositoryItem}){
@@ -184,9 +190,9 @@ function Checkouts({item}:{item:RepositoryItem}){
   <colgroup><col className="c-path"/><col className="c-type"/><col className="c-head"/><col className="c-tree"/><col className="c-owner"/><col className="c-fresh"/></colgroup>
   <thead><tr><th scope="col">Path</th><th scope="col">Type</th><th scope="col">HEAD</th><th scope="col">Working tree</th><th scope="col">Native owner</th><th scope="col">Accepted commit</th></tr></thead>
   <tbody>{live.checkouts.items.map(c=>{const owners=c.associations.items.filter(a=>a.relation==='current-checkout').map(a=>a.nativeOwner.state==='known'?ownerLabel[a.nativeOwner.value]:'Unknown').join(', ');return <tr key={c.checkoutKey}>
-   <td><Clip text={c.path} className="mono"/></td>
+   <td><Copyable value={c.path} textClassName="mono" label="Copy checkout path"/></td>
    <td>{c.type.state==='known'?kindLabel[c.type.value]:<Muted>Unknown</Muted>}</td>
-   <td>{c.tip.state==='known'?<span className="mono" title={c.tip.value??undefined}>{c.tip.value?shortSha(c.tip.value):'Unborn'}</span>:<Muted>Unavailable</Muted>}</td>
+   <td>{c.tip.state==='known'?(c.tip.value?<CommitLabel value={c.tip.value} short/>:<span className="mono">Unborn</span>):<Muted>Unavailable</Muted>}</td>
    <td><FactText fact={workingTreeFact({workingTree:c.status.state==='known'?c.status:{state:'unknown',reason:'Unavailable'}} as RepositoryItem)} dot/></td>
    <td>{owners&&owners!=='Unknown'?owners:<Muted>Unknown</Muted>}</td>
    <td>{c.acceptanceFreshness.state==='known'?(c.acceptanceFreshness.value==='at-accepted-commit'?<span className="state-line tone-green"><i className="dot" aria-hidden="true"/>At accepted commit</span>:<span className="state-line tone-amber"><i className="dot" aria-hidden="true"/>Moved since acceptance</span>):<Muted>Unavailable</Muted>}</td>
@@ -201,21 +207,21 @@ function DetailPanel({draft,item,controls}:{draft:RepositoryObservationDraft;ite
  const scale=item.integration.state==='known'?Math.max(1,item.integration.value.ahead,item.integration.value.behind):1;
  return <HudPanel id="item-detail" title="Selected item" icon={ListTree} className="detail-panel" aside={<FactText fact={acceptanceFact(item)}/>}>
   <div className="detail-body">
-   <div className="detail-title"><Clip text={branchText(item)} className="mono"/><span className="chip">{itemKindLabel(item)}</span>{item.owner!=='unknown'&&<span className="owner-kind"><Icon size={13} aria-hidden="true"/>{ownerLabel[item.owner]}</span>}</div>
+   <div className="detail-title"><BranchLabel item={item} className="mono"/><span className="chip">{itemKindLabel(item)}</span>{item.owner!=='unknown'&&<span className="owner-kind"><Icon size={13} aria-hidden="true"/>{ownerLabel[item.owner]}</span>}</div>
    <dl className="fact-grid">
-    {!draft.inventory&&<div><dt>Path</dt><dd><Clip text={item.path??'Not checked out'} className="mono"/></dd></div>}
-    <div><dt>HEAD</dt><dd>{item.head.state==='known'?<Clip text={item.head.value} className="mono"/>:<Muted>Unavailable</Muted>}</dd></div>
+    {!draft.inventory&&<div><dt>Path</dt><dd>{item.path?<Copyable value={item.path} textClassName="mono" label="Copy checkout path"/>:<Clip text="Not checked out" className="mono"/>}</dd></div>}
+    <div><dt>HEAD</dt><dd>{item.head.state==='known'?<CommitLabel value={item.head.value}/>:<Muted>Unavailable</Muted>}</dd></div>
     <div><dt>Working tree</dt><dd><FactText fact={workingTreeFact(item)} dot/></dd></div>
     <div><dt>vs {draft.defaultBranch}</dt><dd className="cell-stack"><FactText fact={integration}/>{item.integration.state==='known'&&integration.label!=='Is default branch'&&<Divergence ahead={item.integration.value.ahead} behind={item.integration.value.behind} scale={scale} base={draft.defaultBranch}/>}</dd></div>
-    <div><dt>Upstream</dt><dd><FactText fact={upstreamFact(item)}/></dd></div>
+    <div><dt>Upstream</dt><dd><span className="copyable"><FactText fact={upstreamFact(item)}/>{upstreamValue(item)&&<CopyButton value={upstreamValue(item)!} label="Copy upstream ref"/>}</span></dd></div>
     {chains!==null&&<div><dt>Accepted</dt><dd>{accepted?.acceptedAt?<time className="mono" dateTime={accepted.acceptedAt}>{shortDate(accepted.acceptedAt)}</time>:<Muted>{chains.length?'Time unavailable':'No accepted result'}</Muted>}</dd></div>}
-    {!draft.inventory&&<div><dt>Last commit</dt><dd>{item.lastCommit.state==='known'?<span className="mono">{shortSha(item.lastCommit.value.id)} · {ageText(item.lastCommit.value.date,draft.observedAt)}</span>:<Muted>Unavailable</Muted>}</dd></div>}
+    {!draft.inventory&&<div><dt>Last commit</dt><dd>{item.lastCommit.state==='known'?<span className="mono"><CommitLabel value={item.lastCommit.value.id} short/> · {ageText(item.lastCommit.value.date,draft.observedAt)}</span>:<Muted>Unavailable</Muted>}</dd></div>}
    </dl>
    {item.drift.length>0&&<p className="drift-note"><AlertTriangle size={14} aria-hidden="true"/>{driftText(item)}</p>}
    {!draft.inventory&&<h3 className="detail-heading"><Workflow size={14} aria-hidden="true"/>Runtime record</h3>}
    {!draft.inventory&&(r?<dl className="fact-grid">
-    <div><dt>Execution</dt><dd><Clip text={r.executionId??'Unavailable'} className="mono"/></dd></div>
-    <div><dt>Base commit</dt><dd><Clip text={r.baseCommit?shortSha(r.baseCommit):'Unavailable'} className="mono"/></dd></div>
+    <div><dt>Execution</dt><dd>{r.executionId?<Copyable value={r.executionId} textClassName="mono" label="Copy execution ID"/>:<Clip text="Unavailable" className="mono"/>}</dd></div>
+    <div><dt>Base commit</dt><dd>{r.baseCommit?<CommitLabel value={r.baseCommit} short/>:<Clip text="Unavailable" className="mono"/>}</dd></div>
     <div><dt>Created</dt><dd><time className="mono" dateTime={r.createdAt}>{shortDate(r.createdAt)}</time></dd></div>
     <div><dt>Cleanup policy</dt><dd className="mono">{r.cleanupPolicy}</dd></div>
     <div><dt>Recorded lifecycle</dt><dd><span className="mono">{r.lifecycle}</span> <span className="muted">· as recorded</span></dd></div>
@@ -238,7 +244,7 @@ function TreeCrumbs({path,controls}:{path:string;controls:RepositoryControls}){
  const parts=directory?directory.split('/'):[];
  return <nav className="tree-crumbs" aria-label="Directory">
   <button className="link-button" aria-current={!parts.length||undefined} onClick={()=>controls.selectPath('')}>Root</button>
-  {parts.map((part,i)=>{const target=parts.slice(0,i+1).join('/')+'/';return <span key={target} className="tree-crumb"><ChevronRight size={12} aria-hidden="true"/><button className="link-button mono" aria-current={i===parts.length-1||undefined} onClick={()=>controls.selectPath(target)}>{part}</button></span>;})}
+  {parts.map((part,i)=>{const target=parts.slice(0,i+1).join('/')+'/';return <span key={target} className="tree-crumb"><ChevronRight size={12} aria-hidden="true"/><span className="copyable"><button className="link-button mono" aria-current={i===parts.length-1||undefined} onClick={()=>controls.selectPath(target)}>{part}</button><CopyButton value={target} label="Copy directory path"/></span></span>;})}
  </nav>;
 }
 
@@ -247,9 +253,9 @@ function ChangedFiles({draft,controls}:{draft:RepositoryObservationDraft;control
  return <section className="file-changes" aria-labelledby="changed-files-title">
   <h3 className="detail-heading" id="changed-files-title">Changed in this commit {files.length>0&&<span className="mono muted">{files.length}</span>}</h3>
   {files.length>0&&<div className="change-summary"><StackedBar legend label="Changed files by status" segments={(['A','M','D','R'] as const).map(s=>({key:s,label:statusWord[s],value:files.filter(f=>f.status===s).length,tone:statusTone[s]})).filter(s=>s.value>0)}/></div>}
-  {files.length>0&&<ul className="changed-files row-list">{files.map(f=><li key={f.path} className={controls?.selectedPath===f.path?'is-selected':undefined} onClick={controls&&rowClick(()=>controls.selectPath(f.path))}><span className={'status-letter tone-'+statusTone[f.status]} title={statusWord[f.status]}>{f.status}<span className="sr-only"> {statusWord[f.status]}</span></span>{controls?<button className="mono" aria-pressed={controls.selectedPath===f.path} onClick={()=>controls.selectPath(f.path)}><Clip text={f.path} focusable={false}/></button>:<Clip text={f.path} className="mono"/>}</li>)}</ul>}
+  {files.length>0&&<ul className="changed-files row-list">{files.map(f=><li key={f.path} className={controls?.selectedPath===f.path?'is-selected':undefined} onClick={controls&&rowClick(()=>controls.selectPath(f.path))}><span className={'status-letter tone-'+statusTone[f.status]} title={statusWord[f.status]}>{f.status}<span className="sr-only"> {statusWord[f.status]}</span></span>{controls?<span className="copyable file-identity"><button className="mono" aria-pressed={controls.selectedPath===f.path} onClick={()=>controls.selectPath(f.path)}><Clip text={f.path} focusable={false}/></button><CopyButton value={f.path} label="Copy changed file path"/></span>:<Copyable value={f.path} textClassName="mono" label="Copy changed file path"/>}</li>)}</ul>}
   {controls&&!files.length&&readState(controls,'detail',draft.selectedCommit?'No changed files observed.':'Select a commit.')}
-  {controls?.parents&&<p className="parent-line">{controls.parents.length?<>{controls.parents.length>1?'Parents':'Parent'}{controls.parents.map(parent=><button key={parent} className="link-button mono" onClick={()=>controls.selectCommit(parent)}>{shortSha(parent)}</button>)}<span className="muted">· diff against the first parent</span></>:<span className="muted">Root commit · compared with an empty tree</span>}</p>}
+  {controls?.parents&&<p className="parent-line">{controls.parents.length?<>{controls.parents.length>1?'Parents':'Parent'}{controls.parents.map(parent=><span key={parent} className="copyable"><button className="link-button mono" onClick={()=>controls.selectCommit(parent)}>{shortSha(parent)}</button><CopyButton value={parent} label="Copy parent commit ID"/></span>)}<span className="muted">· diff against the first parent</span></>:<span className="muted">Root commit · compared with an empty tree</span>}</p>}
   {controls?.changesNext&&<div className="panel-foot pager"><button className="link-button" onClick={controls.changesNext}>More changed files</button></div>}
  </section>;
 }
@@ -260,7 +266,7 @@ function FileNavigation({draft,controls}:{draft:RepositoryObservationDraft;contr
  return <section className="file-nav" aria-labelledby="tree-title">
   <div className="file-nav-tree">
    {draft.tree.length>0&&<ul className="file-tree row-list">{draft.tree.map(e=>{const depth=Math.max(0,e.path.split('/').length-1-baseDepth),name=e.path.split('/').pop()!,target=e.path+(e.type==='tree'?'/':''),selected=controls?controls.selectedPath===target:e.path===draft.preview.path;return <li key={e.path} style={{'--depth':depth} as CSSProperties} className={selected?'is-selected':undefined} aria-current={selected||undefined} onClick={controls&&e.type!=='unavailable'?rowClick(()=>controls.selectPath(target)):undefined}>
-    {e.type==='tree'?<Folder size={14} aria-hidden="true" className="tree-folder"/>:<File size={14} aria-hidden="true"/>}{controls?<button className="mono" aria-pressed={selected} aria-disabled={e.type==='unavailable'||undefined} onClick={()=>{if(e.type!=='unavailable')controls.selectPath(target);}}><Clip text={name} focusable={false}/>{e.type==='unavailable'&&<span className="sr-only"> (unavailable)</span>}</button>:<span className="mono">{name}</span>}
+    {e.type==='tree'?<Folder size={14} aria-hidden="true" className="tree-folder"/>:<File size={14} aria-hidden="true"/>}{controls?<span className="copyable file-identity"><button className="mono" aria-pressed={selected} aria-disabled={e.type==='unavailable'||undefined} onClick={()=>{if(e.type!=='unavailable')controls.selectPath(target);}}><Clip text={name} focusable={false}/>{e.type==='unavailable'&&<span className="sr-only"> (unavailable)</span>}</button><CopyButton value={target} label={e.type==='tree'?'Copy directory path':'Copy file path'}/></span>:<Copyable value={target} text={name} textClassName="mono" label={e.type==='tree'?'Copy directory path':'Copy file path'}/>}
    </li>;})}</ul>}
    {controls&&!draft.tree.length&&readState(controls,'tree',draft.selectedCommit?'No entries observed.':'Select a commit.')}
    {controls?.treeNext&&<div className="panel-foot pager"><button className="link-button" onClick={controls.treeNext}>More entries</button></div>}
@@ -272,7 +278,7 @@ function FileViewer({draft,controls}:{draft:RepositoryObservationDraft;controls?
  const text=draft.preview.text,start=controls?.blobOffset??0,total=controls?.blobTotal;
  return <section className="file-viewer" aria-labelledby="file-preview-title">
   <h3 className="sr-only" id="file-preview-title">File preview</h3>
-  <div className="file-preview-head"><FileCode2 size={14} aria-hidden="true"/><Clip text={draft.preview.path||controls?.selectedPath||'No file selected'} className="mono"/></div>
+  <div className="file-preview-head"><FileCode2 size={14} aria-hidden="true"/>{draft.preview.path||controls?.selectedPath?<Copyable value={draft.preview.path||controls!.selectedPath} textClassName="mono" label="Copy preview path"/>:<Clip text="No file selected" className="mono"/>}</div>
   {draft.preview.path?<div className="file-preview-body code-preview"><Suspense fallback={<p className="empty" role="status">Loading local code viewer…</p>}><CodeViewer text={text} path={draft.preview.path}/></Suspense></div>:<div className="preview-empty">{readState(controls,'blob','Select a file in the commit tree or changed files.')}</div>}
   {controls&&draft.preview.path&&<div className="panel-foot pager"><span className="muted">Characters <span className="mono">{formatCount(text.length?start+1:0)}–{formatCount(start+text.length)}</span>{total!==undefined&&<> of <span className="mono">{formatCount(total)}</span></>}</span>{controls.blobBack&&<button className="link-button" onClick={controls.blobBack}>Previous part</button>}{controls.blobNext&&<button className="link-button" onClick={controls.blobNext}>Next part</button>}</div>}
  </section>;
@@ -280,7 +286,7 @@ function FileViewer({draft,controls}:{draft:RepositoryObservationDraft;controls?
 
 function FilesPanel({draft,controls}:{draft:RepositoryObservationDraft;controls?:RepositoryControls}){
  const commit=draft.commits.find(c=>c.id===draft.selectedCommit);
- return <HudPanel id="commit-files" title="Files" icon={FileCode2} className="files-panel" aside={draft.selectedCommit?<span className="mono muted">at {shortSha(draft.selectedCommit)}{commit?' · '+shortDate(commit.date):''}</span>:undefined}>
+ return <HudPanel id="commit-files" title="Files" icon={FileCode2} className="files-panel" aside={draft.selectedCommit?<span className="mono muted">at <CommitLabel value={draft.selectedCommit} short/>{commit?' · '+shortDate(commit.date):''}</span>:undefined}>
   <ChangedFiles draft={draft} controls={controls}/>
   <div className="file-lower">
    <div className="file-lower-head"><h3 className="sr-only" id="tree-title">Tree at this commit</h3>{controls&&draft.selectedCommit&&<TreeCrumbs path={controls.selectedPath} controls={controls}/>}</div>
@@ -311,7 +317,7 @@ export function RepositoryView({draft,controls,picker,title='Repository',pending
   <InventoryPanel draft={draft} controls={controls}/>
   {!selected&&controls&&<HudPanel id="item-detail" title="Selected item" icon={ListTree} className="detail-panel"><p className="empty">Select a branch or checkout above to see its checkouts, task associations and commits.</p></HudPanel>}
   {selected&&<DetailPanel draft={draft} item={selected} controls={controls}/>}
-  <HudPanel id="commit-browser" title="Commits" icon={GitCommitHorizontal} className="commit-panel" aside={selected?<span className="panel-aside-line muted"><Clip text={branchText(selected)} className="mono"/>{draft.commits.length>0&&<span className="nowrap">· <span className="mono">{draft.commits.length}</span> shown</span>}</span>:undefined}>
+  <HudPanel id="commit-browser" title="Commits" icon={GitCommitHorizontal} className="commit-panel" aside={selected?<span className="panel-aside-line muted"><BranchLabel item={selected} className="mono"/>{draft.commits.length>0&&<span className="nowrap">· <span className="mono">{draft.commits.length}</span> shown</span>}</span>:undefined}>
    {controls&&!draft.commits.length?readState(controls,'log',selected?'No commits observed.':'Select an item.'):<CommitGraph commits={draft.commits} selected={draft.selectedCommit} defaultBranch={draft.defaultBranch} onSelect={controls?.selectCommit}/>}
    {controls&&selected&&(controls.logNext||controls.logPaged)&&<div className="panel-foot pager">{controls.logPaged&&<button className="link-button" onClick={controls.logFirst}>Back to latest</button>}{controls.logNext&&<button className="link-button" onClick={controls.logNext}>Older commits</button>}</div>}
   </HudPanel>

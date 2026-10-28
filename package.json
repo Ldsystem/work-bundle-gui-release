@@ -14,7 +14,7 @@
     "test:server": "tsx --test tests/server-*.test.ts",
     "test:security": "tsx --test tests/server-auth.test.ts tests/server-safe-read.test.ts tests/server-git.test.ts",
     "account": "node lib/server/account.js",
-    "test:frontend": "tsx --test tests/frontend-state.test.ts tests/dashboard.test.ts tests/dashboard-coverage.test.ts tests/theme.test.ts tests/shell-controls.test.ts tests/time-range.test.ts tests/repository-model.test.ts tests/repository-interactions.test.ts",
+    "test:frontend": "tsx --test tests/frontend-*.test.ts tests/dashboard.test.ts tests/dashboard-coverage.test.ts tests/theme.test.ts tests/shell-controls.test.ts tests/time-range.test.ts tests/repository-model.test.ts tests/repository-interactions.test.ts",
     "mcp": "node lib/server/mcp.js",
     "build:mcp": "tsx scripts/compile-mcp.ts",
     "test:mcp": "tsx --test tests/mcp-tools.test.ts tests/mcp-grant.test.ts tests/mcp-workspaces.test.ts",

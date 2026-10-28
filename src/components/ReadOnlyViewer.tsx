@@ -10,6 +10,7 @@ import {formatTimestamp} from '../format.ts';
 import {parseMarkdownDocument} from '../markdown.ts';
 import DocumentMetadata from './DocumentMetadata.tsx';
 import { Clip } from './viz/Clip.tsx';
+import {Copyable,CopyButton} from './viz/Copy.tsx';
 import {useViewerDrag} from './viewerDrag.ts';
 const CodeViewer=lazy(()=>import('./CodeViewer.tsx'));
 export interface ViewerTarget { ref:string; label:string; type:string; scope:string;workspaceId?:string }
@@ -62,18 +63,18 @@ export default function ReadOnlyViewer({target,onClose,scene=false}:{target:View
    {error&&<p role="alert" className="warning">{error}</p>}
    {!content&&!error&&<div className="skeleton viewer-loading">Loading admitted content…</div>}
    {content&&<>
-    {content.path&&<p className="file-path"><Clip text={(content.repositoryId?content.repositoryId+' / ':'')+content.path}/></p>}
+    {content.path&&<p className="file-path">{content.repositoryId&&<><Copyable value={content.repositoryId} label="Copy repository ID"/> / </>}<Copyable value={content.path} label="Copy content path"/></p>}
     {content.kind==='project-file'&&<section className="git-controls" aria-label="File history">
      <h4><GitBranch size={15} aria-hidden="true"/> History</h4>
      {!content.historyAvailable?<p>History unavailable for this file.</p>:!history?<p>Reading file history…</p>:history.state==='unavailable'?<p>{history.reason??'History unavailable.'}</p>:<>
       <div className="viewer-tabs"><button aria-pressed={mode==='current'} onClick={()=>setMode('current')}>Current</button><button disabled={!to} aria-pressed={mode==='revision'} onClick={()=>setMode('revision')}>Revision</button><button disabled={!from||!to} aria-pressed={mode==='diff'} onClick={()=>setMode('diff')}>Diff</button></div>
       <label>Revision<select aria-label="Git revision" value={to} onChange={e=>setTo(e.target.value)}>{history.commits.map(c=><option key={c.id} value={c.id}>{c.id.slice(0,10)} · {c.subject} · {formatTimestamp(c.date)}</option>)}</select></label>
-      {mode==='diff'&&<label>Compare from<select aria-label="Diff from revision" value={from} onChange={e=>setFrom(e.target.value)}>{history.commits.map(c=><option key={c.id} value={c.id}>{c.id.slice(0,10)} · {c.subject}</option>)}</select></label>}
-      {to&&<p className="commit-ref"><Clip text={'Selected commit: '+to} className="mono"/></p>}
+      {mode==='diff'&&<label>Compare from<select aria-label="Diff from revision" value={from} onChange={e=>setFrom(e.target.value)}>{history.commits.map(c=><option key={c.id} value={c.id}>{c.id.slice(0,10)} · {c.subject}</option>)}</select>{from&&<CopyButton value={from} label="Copy diff source commit ID"/>}</label>}
+      {to&&<p className="commit-ref">Selected commit: <Copyable value={to} className="mono" label="Copy selected commit ID"/></p>}
       {!history.commits.length&&<p>No recorded history for this admitted file.</p>}
      </>}
     </section>}
-    {gitBusy?<div className="skeleton viewer-loading">Reading exact Git revision…</div>:mode==='revision'?revision?.state==='available'&&revision.text!==null?<><p className="commit-ref"><Clip text={revision.repositoryId+' · '+revision.commit} className="mono"/></p><Suspense fallback={<div className="viewer-loading">Loading code viewer…</div>}><CodeViewer path={content.path??content.title} text={revision.text}/></Suspense></>:<p>{revision?.reason??'Revision unavailable.'}</p>:mode==='diff'?diff?.state==='available'&&diff.original!==null&&diff.modified!==null?<><p className="commit-ref"><Clip text={diff.repositoryId+' · '+diff.from+' → '+diff.to} className="mono"/></p><Suspense fallback={<div className="viewer-loading">Loading diff viewer…</div>}><CodeViewer path={content.path??content.title} text={diff.modified} original={diff.original}/></Suspense></>:<p>{diff?.reason??'Diff unavailable.'}</p>:md?<AdmittedMarkdown content={content}/>:<Suspense fallback={<div className="viewer-loading">Loading code viewer…</div>}><CodeViewer text={content.text} path={content.path??content.title}/></Suspense>}
+    {gitBusy?<div className="skeleton viewer-loading">Reading exact Git revision…</div>:mode==='revision'?revision?.state==='available'&&revision.text!==null?<><p className="commit-ref"><Copyable value={revision.repositoryId} className="mono" label="Copy repository ID"/> · {revision.commit&&<Copyable value={revision.commit} className="mono" label="Copy revision commit ID"/>}</p><Suspense fallback={<div className="viewer-loading">Loading code viewer…</div>}><CodeViewer path={content.path??content.title} text={revision.text}/></Suspense></>:<p>{revision?.reason??'Revision unavailable.'}</p>:mode==='diff'?diff?.state==='available'&&diff.original!==null&&diff.modified!==null?<><p className="commit-ref"><Copyable value={diff.repositoryId} className="mono" label="Copy repository ID"/> · {diff.from&&<Copyable value={diff.from} className="mono" label="Copy diff source commit ID"/>} → {diff.to&&<Copyable value={diff.to} className="mono" label="Copy diff target commit ID"/>}</p><Suspense fallback={<div className="viewer-loading">Loading diff viewer…</div>}><CodeViewer path={content.path??content.title} text={diff.modified} original={diff.original}/></Suspense></>:<p>{diff?.reason??'Diff unavailable.'}</p>:md?<AdmittedMarkdown content={content}/>:<Suspense fallback={<div className="viewer-loading">Loading code viewer…</div>}><CodeViewer text={content.text} path={content.path??content.title}/></Suspense>}
     {!!content.links?.length&&<AdmittedLinks links={content.links} busy={linkBusy} onFollow={link=>void follow(link)}/>}
    </>}
   </div>

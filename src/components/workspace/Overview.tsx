@@ -4,9 +4,9 @@ import {BookOpen, ChevronRight, FileText, GitBranch, GitCommitHorizontal, KeyRou
 import type {Workspace} from '../../../shared/contracts.ts';
 import {repositoryState, ruleDistribution} from '../../dashboard.ts';
 import type {Selection} from '../../state.ts';
-import SprintTimeline from '../SprintTimeline.tsx';
 import {formatCount, shortDate} from '../dashboard/display.ts';
 import {Badge} from '../viz/Badge.tsx';
+import {Copyable,CopyButton} from '../viz/Copy.tsx';
 import {Clip} from '../viz/Clip.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 import {KpiTile} from '../viz/KpiTile.tsx';
@@ -19,11 +19,11 @@ function Repositories({workspace:w,navigate,refresh}:{workspace:Workspace;naviga
  const summaries=useRepositoryRead<RepositorySummaryPage>({workspaceId:w.id,operation:'summary'},refresh,'items');
  return <HudPanel id="repositories" title="Source repositories" icon={GitBranch} className="repo-panel" aside={<RepositoryHealth repositories={w.repositories}/>}>
   {!w.repositories.length?<p className="empty">No source members are declared.</p>:<ul className="bounded-list repo-list">{w.repositories.map(r=>{const state=repositoryState(r),commit=r.latestCommit;return <li className="repo-row" key={r.id}>
-   <div className="repo-id"><button className="catalog-title repo-open" onClick={()=>navigate({operation:'repository',repositoryId:r.id,itemKey:'',commit:'',path:''})}><Clip text={r.id} focusable={false}/><ChevronRight size={14} aria-hidden="true"/><span className="sr-only"> · open branches and worktrees</span></button><Badge tone={repositoryTone[state]} dot><span className="sr-only">{state==='unavailable'?'Repository: ':'Working tree: '}</span>{repositoryLabel[state]}</Badge></div>
+   <div className="repo-id"><button className="catalog-title repo-open" onClick={()=>navigate({operation:'repository',repositoryId:r.id,itemKey:'',commit:'',path:''})}><Clip text={r.id} focusable={false}/><ChevronRight size={14} aria-hidden="true"/><span className="sr-only"> · open branches and worktrees</span></button><CopyButton value={r.id} label="Copy repository ID"/><Badge tone={repositoryTone[state]} dot><span className="sr-only">{state==='unavailable'?'Repository: ':'Working tree: '}</span>{repositoryLabel[state]}</Badge></div>
    {!r.available?<p className="warning repo-reason">{r.reason??'Reason unavailable'}</p>:<>
     <dl className="repo-facts">
-     <div><dt>Branch</dt><dd><Clip text={r.branch??'Unavailable'} className="mono"/></dd></div>
-     <div><dt>HEAD</dt><dd><Clip text={r.head??'Unavailable'} className="mono"/></dd></div>
+     <div><dt>Branch</dt><dd>{r.branch?<Copyable value={r.branch} className="mono"/>:<span className="muted">Unavailable</span>}</dd></div>
+     <div><dt>HEAD</dt><dd>{r.head?<Copyable value={r.head} className="mono"/>:<span className="muted">Unavailable</span>}</dd></div>
     </dl>
     <p className="repo-commit"><GitCommitHorizontal size={14} aria-hidden="true"/><span className="sr-only">Latest commit: </span>{commit?<><Clip text={`${commit.subject} · ${commit.repositoryId}`}/><time className="mono" dateTime={commit.date}>{shortDate(commit.date)}</time></>:<span className="muted">Unavailable</span>}</p>
    </>}
@@ -49,7 +49,7 @@ export function Overview({workspace:w,navigate,refresh=''}:{workspace:Workspace;
  const rules=ruleDistribution(w.rules),rulesMatch=w.counts.rules!==null&&w.counts.rules===rules.total&&rules.total>0;
  const credentials=w.credentials.state==='unavailable'?'Index unavailable':w.credentials.generatedAt?'Generated '+shortDate(w.credentials.generatedAt):'Generation time unavailable';
  return <div className="workspace-view">
-  <div className="page-heading view-heading"><h1>{w.slug}</h1><p className="mono">{w.id}</p></div>
+  <div className="page-heading view-heading"><h1>{w.slug}</h1><p className="mono"><Copyable value={w.id}/></p></div>
   <dl className="kpi-strip kpi-4" aria-label="Workspace summary">
    <KpiTile label="Specifications" icon={FileText} tone="blue" value={formatCount(w.counts.specifications)}
     detail={w.specificationCounts?`${formatCount(w.specificationCounts.active)} in the active folder`:'Folder counts unavailable'}/>
@@ -63,7 +63,6 @@ export function Overview({workspace:w,navigate,refresh=''}:{workspace:Workspace;
    <Repositories workspace={w} navigate={navigate} refresh={refresh}/>
    <SpecificationState workspace={w} onExplore={()=>navigate({operation:'specifications'})}/>
   </div>
-  <SprintTimeline key={w.id} workspace={w}/>
   <Diagnostics workspace={w}/>
  </div>;
 }
