@@ -45,6 +45,5 @@ export default function StoragePanel({workspaceId,refresh}:{workspaceId?:string;
    {!workspaceId?<StoragePlaceholder message="Select an accessible workspace."/>:usage?<StorageReading usage={usage} stale={error}/>:<StoragePlaceholder message={error?'Storage unavailable. Use Refresh now to retry.':'Measuring file sizes…'}/>}
    {busy&&usage&&<p className="storage-refresh muted" role="status">Measuring…</p>}
   </div>
-  <details className="storage-scope"><summary>Measurement scope</summary><p>Logical file sizes in this workspace’s .work-bundle only. Sources, free disk space and filesystem overhead are outside this total. No file contents are read.</p><p>Runtime &amp; generated includes runtime, caches, logs, artifacts and knowledge/orchestration indexes. Git storage is retained separately; Other files includes rules, configuration and remaining knowledge files. Categories do not overlap.</p><p>Links, special entries, mounted filesystems and protected directories are excluded. Reads stop after 20,000 entries, 64 levels or 1.5 seconds between filesystem operations. A changing tree is an observation, not an atomic snapshot.</p></details>
  </HudPanel>;
 }

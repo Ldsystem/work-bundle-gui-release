@@ -102,7 +102,6 @@ figure{margin:0}
 .storage-categories dd .muted{font-family:var(--font-sans);font-size:10.5px}.storage-stamp{font-size:11px;margin:10px 0 0;min-height:34px}.storage-message{margin:0;font-size:12px}
 .storage-placeholder{margin-top:44px;color:var(--muted)}
 .storage-limit{font-size:11px;color:var(--warning);margin:10px 0 0}.storage-refresh{position:absolute;top:10px;right:14px;margin:0;font-size:10px}
-.storage-scope{border-top:1px solid var(--border-soft);padding:4px 14px}.storage-scope summary{min-height:32px;align-content:center;color:var(--muted)}.storage-scope p{font-size:11.5px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 .workspace-console{display:flex;flex-direction:column;min-height:0;overflow:hidden;border-right:1px solid var(--border);padding:24px 14px;min-width:0}
 .workspace-console h2{padding:0 8px 14px;font-size:14px;color:var(--muted)}
 .registry-list{min-height:0;flex:1;max-height:none}
