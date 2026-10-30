@@ -13,6 +13,7 @@ import {KpiTile} from '../viz/KpiTile.tsx';
 import {Ring} from '../viz/Ring.tsx';
 import {StackedBar} from '../viz/StackedBar.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
+import {WorkspaceMetadata} from './WorkspaceMetadata.tsx';
 import {RepositoryHealth, repositoryLabel, repositoryTone} from './repository.tsx';
 
 function Repositories({workspace:w,navigate,refresh}:{workspace:Workspace;navigate:(p:Partial<Selection>)=>void;refresh:string}){
@@ -63,6 +64,7 @@ export function Overview({workspace:w,navigate,refresh=''}:{workspace:Workspace;
    <Repositories workspace={w} navigate={navigate} refresh={refresh}/>
    <SpecificationState workspace={w} onExplore={()=>navigate({operation:'specifications'})}/>
   </div>
+  <WorkspaceMetadata workspace={w}/>
   <Diagnostics workspace={w}/>
  </div>;
 }

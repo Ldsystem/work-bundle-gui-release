@@ -11,6 +11,7 @@ export async function buildPackage(){
  execFileSync('pnpm',['exec','vite','build','--outDir','../lib/dist'],{cwd:root,stdio:'inherit'});
  for(const entry of ['server/index.ts','server/account.ts','scripts/install-skill.ts'])await build({entryPoints:[resolve(root,entry)],outfile:resolve(root,'lib',entry.replace(/\.ts$/,'.js')),bundle:true,packages:'external',platform:'node',format:'esm',target:'node24',logLevel:'warning'});
  await import('./compile-mcp.ts');
+ await writeFile(join(root,'lib/server/storage-helper.py'),await readFile(join(root,'server/storage-helper.py')));
  await mkdir(join(root,'lib/skills/work-bundle-gui'),{recursive:true});
  await writeFile(join(root,'lib/skills/work-bundle-gui/SKILL.md'),await readFile(join(root,'skills/work-bundle-gui/SKILL.md')));
  await mkdir(join(root,'lib/rules'),{recursive:true});
@@ -18,7 +19,7 @@ export async function buildPackage(){
  const stage=await mkdtemp(join(tmpdir(),'wb-gui-package-'));
  try{
   await mkdir(join(stage,'lib/server'),{recursive:true});await mkdir(join(stage,'lib/scripts'),{recursive:true});await mkdir(join(stage,'lib/skills/work-bundle-gui'),{recursive:true});await mkdir(join(stage,'lib/libraries'),{recursive:true});await mkdir(join(stage,'lib/rules'),{recursive:true});await mkdir(join(stage,'docs'),{recursive:true});
-  for(const path of ['package.json','pnpm-lock.yaml','README.md','docs/live-page-libraries.md','lib/server/index.js','lib/server/account.js','lib/server/mcp.js','lib/server/runtime-cli.js','lib/scripts/install-skill.js','lib/libraries/browser-tool-dispatcher.js','lib/libraries/live-page-bridge.js','lib/libraries/socket-transport.js','lib/rules/work-bundle-gui-presentation.md','lib/rules/index.yaml'])await writeFile(join(stage,path),await readFile(join(root,path)));
+  for(const path of ['package.json','pnpm-lock.yaml','README.md','docs/live-page-libraries.md','lib/server/index.js','lib/server/account.js','lib/server/mcp.js','lib/server/runtime-cli.js','lib/server/storage-helper.py','lib/scripts/install-skill.js','lib/libraries/browser-tool-dispatcher.js','lib/libraries/live-page-bridge.js','lib/libraries/socket-transport.js','lib/rules/work-bundle-gui-presentation.md','lib/rules/index.yaml'])await writeFile(join(stage,path),await readFile(join(root,path)));
   await regularTree(join(root,'lib/dist'));await cp(join(root,'lib/dist'),join(stage,'lib/dist'),{recursive:true});
   await writeFile(join(stage,'lib/skills/work-bundle-gui/SKILL.md'),await readFile(join(root,'lib/skills/work-bundle-gui/SKILL.md')));
   await mkdir(join(root,'artifacts'),{recursive:true});execFileSync('tar',['-czf',join(root,'artifacts/work-bundle-gui.tar.gz'),'-C',stage,'.']);

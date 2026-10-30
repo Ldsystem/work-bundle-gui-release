@@ -20,9 +20,17 @@ export interface Page<T> {items:T[];nextCursor:string|null}
 export interface TextPage {offset?:number;maxChars?:number}
 export interface GitQuery extends TextPage,BoundedPage {operation:'history'|'revision'|'diff';commit?:string;from?:string;to?:string}
 function integer(value:unknown,fallback:number,min:number,max:number):number {if(value===undefined)return fallback;if(typeof value!=='number'||!Number.isSafeInteger(value)||value<min||value>max)throw new Error('INVALID_BOUND');return value}
+import {measureStorage} from './storage.ts';
 export class ObservationFacade {
  readonly reader:SnapshotReader;readonly repositories:RepositoryService;private allowed?:Set<string>;private cursors=new Map<string,{scope:string;offset:number}>();
  constructor(options:ReaderOptions={}){this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.reader=new SnapshotReader(options);this.repositories=new RepositoryService(options.repository)}
+ async getStorage(workspaceId:string,signal?:AbortSignal){
+  const {snapshot}=await this.workspace(workspaceId,true),root=this.reader.workspaceRoot(workspaceId,snapshot);if(!root)throw Error('WORKSPACE_UNAVAILABLE');
+  const usage=await measureStorage(root,workspaceId,signal);
+  const current=await this.workspace(workspaceId,true);signal?.throwIfAborted();
+  if(this.reader.workspaceRoot(workspaceId,current.snapshot)!==root)throw Error('WORKSPACE_UNAVAILABLE');
+  return usage;
+ }
  async getRepository(input:RepositoryQuery,signal?:AbortSignal){const query=repositoryQuerySchema.safeParse(input);if(!query.success)throw new Error('INVALID_REPOSITORY_QUERY');const {snapshot}=await this.workspace(query.data.workspaceId,true);const context=this.reader.repositoryContext(query.data.workspaceId,snapshot);if(!context)throw new Error('WORKSPACE_UNAVAILABLE');const result=await this.repositories.read(query.data,context,signal);if(signal?.aborted)throw new Error('REPOSITORY_READ_CANCELLED');if(!repositoryDataSchema.safeParse(result.data).success)throw new Error('REPOSITORY_UNAVAILABLE');return result}
  async snapshot(workspaceId?:string):Promise<Snapshot>{const snapshot=await this.reader.snapshot(workspaceId);for(const w of snapshot.workspaces){const admitted=this.admitted(w,snapshot);for(const artifact of w.artifacts)artifact.recordKey=admitted.find(a=>a.path===artifact.path)?.recordKey;w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved)}return snapshot}
  async observe(input:BrowserObservation):Promise<Snapshot>{

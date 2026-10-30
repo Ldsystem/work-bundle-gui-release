@@ -11,7 +11,7 @@ export const presentationInputSchema=z.strictObject({
  recordKey:recordKeySchema.optional(),
  contentRef:contentRefSchema.optional(),
  ...repositorySelectionFields,
- clientId:presentationClientIdSchema.optional(),
+ pageHandle:z.string({error}).regex(/^[a-f0-9]{32}$/,{error}).optional(),
 },{error}).refine(input=>(input.recordKey===undefined||input.contentRef===undefined)&&validRepositoryTarget(input)&&(!input.repositoryId||input.view==='repository')&&(input.view!=='repository'||!input.recordKey&&!input.contentRef),{error});
 export type PresentationInput=z.output<typeof presentationInputSchema>;
 export type PresentationTarget=z.output<typeof presentationTargetSchema>;

@@ -7,7 +7,8 @@
 1. Page heading — workspace slug (`h1`) + copyable mono workspace id.
 2. KPI strip — four tiles (`.kpi-4`; 2-up ≤ 860px view container).
 3. `.overview-grid` — Source repositories (1.7fr) | Specification state (1fr); stacked ≤ 860px.
-4. Observation diagnostics — closed `.disclosure` (only when diagnostics exist).
+4. Workspace metadata — full key/value panel and safe project.yaml disclosure, moved out of the common sidebar.
+5. Observation diagnostics — closed `.disclosure` (only when diagnostics exist).
 
 ## Widget inventory
 

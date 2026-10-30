@@ -7,6 +7,7 @@ import { BrowserToolDispatcher, LIVE_PAGE_EXPIRY_META } from '../libraries/brows
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { io } from 'socket.io-client';
 import { presentationDeliverySchema, presentationSelectionSchema, type PresentationClient, type PresentationDelivery, type PresentationSelection } from '../shared/presentation.ts';
+import {interactionId,type InteractionState} from '../shared/interaction.ts';
 
 /** The admitted record chooses its view; authored reference labels do not. */
 export function planningRecordFragment(link:PlanningLink):string {if(!link.recordKey)throw new Error('TARGET_UNAVAILABLE');return encodeSelection({workspaceId:link.workspaceId,recordKey:link.recordKey})}
@@ -126,11 +127,25 @@ export interface PresentationPageOptions {
  summary:()=>PageSummary;
  apply:(selection:PresentationSelection,request:{signal:AbortSignal;expiresAt:number})=>Promise<PresentationDelivery>;
  cancel:()=>void;
+ state?:(state:InteractionState)=>void;
 }
+declare global {interface Window {WorkBundleInteraction?:{prepareInteraction:(requestRef:string)=>Promise<{status:string}>}}}
 /** GUI-specific composition; the reusable dispatcher and transport remain free of
  * workspace policy. A lost connection sends no buffered commands or navigation. */
-export async function connectPresentationPage(options:PresentationPageOptions):Promise<{update:()=>void;dispose:()=>Promise<void>}> {
+export async function connectPresentationPage(options:PresentationPageOptions):Promise<{update:()=>void;approve:(requestRef:string,approved:boolean)=>Promise<void>;detach:()=>Promise<void>;dispose:()=>Promise<void>}> {
  const socket=io({autoConnect:false,transports:['websocket'],reconnection:false});
+ let context='',pending:{requestRef:string;challenge:string}|undefined,controlled=false,disposed=false;
+ const state=(value:InteractionState)=>{if(controlled&&value.status!=='controlled')options.cancel();controlled=value.status==='controlled';if(value.status!=='awaiting-approval')pending=undefined;options.state?.(value);};
+ const prepareInteraction=async(requestRef:string)=>{
+  if(disposed||!context||!socket.connected||!interactionId.safeParse(requestRef).success)return {status:'unavailable'};
+  try{const result=await socket.timeout(5000).emitWithAck('interaction:prepare',{context,requestRef});
+   if(result.status!=='awaiting-approval'||typeof result.challenge!=='string'||disposed)return {status:'unavailable'};
+   pending={requestRef,challenge:result.challenge};return {status:'awaiting-approval'};
+  }catch{return {status:'unavailable'};}
+ };
+ const hook=Object.freeze({prepareInteraction});Object.defineProperty(window,'WorkBundleInteraction',{value:hook,configurable:true});
+ socket.on('interaction:document',value=>{if(typeof value?.context==='string'){context=value.context;const {context:_private,...publicState}=value;state(publicState);}});
+ socket.on('interaction:state',state);
  const dispatcher=new BrowserToolDispatcher({name:'work-bundle-gui-page',version:'0.1.0'});
  dispatcher.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async(selection,context)=>{
   const expiry=context.mcpReq._meta?.[LIVE_PAGE_EXPIRY_META];
@@ -138,8 +153,10 @@ export async function connectPresentationPage(options:PresentationPageOptions):P
   return {content:[{type:'text',text:JSON.stringify(delivery)}],structuredContent:delivery};
  });
  const update=()=>{if(socket.connected)socket.emit('presentation:state',options.summary());};
- socket.on('connect',update);socket.on('disconnect',options.cancel);
+ socket.on('connect',update);socket.on('disconnect',()=>{context='';pending=undefined;options.cancel();state({status:'disconnected'});});
  try{await dispatcher.connect(new SocketMcpTransport(socket));socket.connect();}
  catch{socket.disconnect();await dispatcher.dispose();throw new Error('PAGE_UNAVAILABLE');}
- return {update,dispose:async()=>{socket.off('disconnect',options.cancel);options.cancel();await dispatcher.dispose();socket.disconnect();}};
+ return {update,approve:async(requestRef,approved)=>{if(!pending||pending.requestRef!==requestRef||!context)throw Error('ATTACHMENT_UNAVAILABLE');const proof=pending;const result=await socket.timeout(5000).emitWithAck('interaction:approve',{context,requestRef,challenge:proof.challenge,approved});if(result.status!=='confirmed')throw Error('ATTACHMENT_UNAVAILABLE');if(pending===proof)pending=undefined;},
+  detach:async()=>{options.cancel();const result=await socket.timeout(5000).emitWithAck('interaction:detach',{context});if(result.status!=='detached')throw Error('PAGE_UNAVAILABLE');},
+  dispose:async()=>{disposed=true;if(window.WorkBundleInteraction===hook)delete window.WorkBundleInteraction;context='';pending=undefined;options.cancel();await dispatcher.dispose();socket.disconnect();}};
 }

@@ -1,0 +1,45 @@
+import * as z from 'zod/v4';
+
+export const REFERENCE_PREFIX='wbgui1.';
+export const REFERENCE_LIMIT=2048;
+export const REFERENCE_BYTES=1536;
+export const interactionId=z.string().regex(/^[a-f0-9]{32}$/);
+export const pageReferenceSchema=z.strictObject({
+ kind:z.literal('interactive-page-reference'),version:z.literal(1),application:z.literal('work-bundle-gui'),
+ runtimeRef:z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),documentRef:interactionId,
+ expiresAt:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),bootstrapMode:z.literal('reference-rendezvous-v1'),
+});
+export type PageReference=z.output<typeof pageReferenceSchema>;
+const invalid=()=>new Error('PAGE_REFERENCE_INVALID');
+/** Canonical field order/JSON is part of v1; this also rejects duplicate keys. */
+export function encodePageReference(input:PageReference):string {
+ const data=pageReferenceSchema.parse(input),bytes=new TextEncoder().encode(JSON.stringify(data));
+ if(bytes.length>REFERENCE_BYTES)throw invalid();
+ return REFERENCE_PREFIX+btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+}
+export function decodePageReference(value:unknown,now=Date.now()):PageReference {
+ try{
+  if(typeof value!=='string'||value.length>REFERENCE_LIMIT||!value.startsWith(REFERENCE_PREFIX))throw invalid();
+  const encoded=value.slice(REFERENCE_PREFIX.length);
+  if(!/^[A-Za-z0-9_-]+$/.test(encoded)||encoded.length%4===1)throw invalid();
+  const binary=atob(encoded.replaceAll('-','+').replaceAll('_','/'));
+  if(binary.length>REFERENCE_BYTES)throw invalid();
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(binary,c=>c.charCodeAt(0)));
+  const data=pageReferenceSchema.parse(JSON.parse(text));
+  if(encodePageReference(data)!==value||data.expiresAt<=now)throw invalid();
+  return data;
+ }catch{throw invalid();}
+}
+export const publicReferenceInput=z.string().min(1).max(REFERENCE_LIMIT);
+export interface InteractionPrompt {requestRef:string;owner:string;workspaceId:string;expiresAt:number}
+export interface InteractionState {
+ status:'unavailable'|'disconnected'|'available'|'awaiting-approval'|'controlled';
+ reference?:string;documentRef?:string;prompt?:InteractionPrompt;owner?:string;workspaceId?:string;expiresAt?:number;reason?:string;
+}
+export const interactionRequestSchema=z.discriminatedUnion('operation',[
+ z.strictObject({operation:z.literal('register')}),z.strictObject({operation:z.literal('renew')}),z.strictObject({operation:z.literal('close')}),
+ z.strictObject({operation:z.literal('prepare'),reference:publicReferenceInput,workspaceId:z.string().min(1).max(128)}),
+ z.strictObject({operation:z.literal('status'),requestRef:interactionId}),z.strictObject({operation:z.literal('pages')}),
+ z.strictObject({operation:z.literal('capabilities'),pageHandle:interactionId}),z.strictObject({operation:z.literal('detach'),pageHandle:interactionId}),
+]);
+export type InteractionRequest=z.output<typeof interactionRequestSchema>;

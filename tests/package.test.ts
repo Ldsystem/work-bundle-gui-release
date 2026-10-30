@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, symlink, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ const libraryNames = ['browser-tool-dispatcher', 'live-page-bridge', 'socket-tra
 const libraryFiles = libraryNames.map(name => `lib/libraries/${name}.js`);
 const allowedFiles = [
   'package.json', 'pnpm-lock.yaml', 'README.md', 'docs/live-page-libraries.md',
-  'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js',
+  'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js', 'lib/server/storage-helper.py',
   'lib/scripts/install-skill.js', 'lib/skills/work-bundle-gui/SKILL.md', ...libraryFiles,
   'lib/rules/work-bundle-gui-presentation.md', 'lib/rules/index.yaml',
 ];
@@ -60,6 +60,11 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
 
     // Reuse this checkout's prepared declared dependencies instead of an install replay.
     await symlink(resolve('node_modules'), join(target, 'node_modules'), 'dir');
+    const storageRoot=await mkdtemp(join(tmpdir(),'wb-package-storage-'));
+    try{
+      const measured=JSON.parse(execFileSync('uv',['run','--offline','--no-project','--python','3.13','--script',join(target,'lib/server/storage-helper.py'),await realpath(storageRoot),'20000','1500'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+      assert.equal(measured.state,'available');assert.equal(measured.totalBytes,0,'packaged helper runs from its extracted location');
+    }finally{await rm(storageRoot,{recursive:true,force:true})}
     const publicExports = ['BrowserToolDispatcher', 'LivePageBridge', 'SocketMcpTransport'];
     for (const [index, path] of libraryFiles.entries()) {
       const exported = await import(pathToFileURL(join(target, path)).href);

@@ -7,6 +7,7 @@ import type { Observation } from '../shared/contracts.ts';
 import { INVOCATION_INSTANT, invocationInstant } from '../shared/invocation-range.ts';
 import type { RuntimeHandle } from '../shared/runtime.ts';
 import { repositoryQuerySchema, repositoryReasons } from '../shared/repository.ts';
+import {interactionId,publicReferenceInput,type InteractionRequest} from '../shared/interaction.ts';
 
 const error='INVALID_ARGUMENTS';
 const workspaceId=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[^\u0000-\u001f\u007f/\\]+$/,{error});
@@ -21,11 +22,12 @@ const families=['agenda','sprint','outline-specification','specification','root-
 const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const safeCodes=new Set(['WORKSPACE_UNAVAILABLE','RECORD_UNAVAILABLE','CONTENT_UNAVAILABLE','CONTENT_EXCLUDED','NOTE_EXCLUDED','CURSOR_UNAVAILABLE','COLLECTION_UNAVAILABLE','FAMILY_UNAVAILABLE','SECTION_UNAVAILABLE','INVALID_BOUND','INVALID_GIT_QUERY','TARGET_UNAVAILABLE','ORIGIN_UNAVAILABLE','HISTORY_UNAVAILABLE','VIEW_UNAVAILABLE','PRESENTATION_GRANT_REQUIRED','RUNTIME_START_GRANT_REQUIRED','RUNTIME_UNAVAILABLE','PRESENTATION_CANCELLED','PRESENTATION_EXPIRED','SPRINT_READ_UNAVAILABLE','SPRINT_READ_CANCELLED','INVALID_RANGE']);
 for(const code of repositoryReasons)safeCodes.add(code);
+safeCodes.add('PAGE_HANDLE_REQUIRED');safeCodes.add('INTERACTION_UNAVAILABLE');
 export interface RuntimeToolClient {
  discover(options?:{deadline?:number;signal?:AbortSignal}):Promise<{ok:true;handle:RuntimeHandle}|{ok:false;reason:string}>;
  ensure():Promise<{ok:true;handle:RuntimeHandle;status:'started'|'reused'}|{ok:false;reason:string}>;
 }
-export interface PresentationToolOptions {granted:boolean;publish?:(input:PresentationInput,destination:Observation<PresentDestination>,deadline:number,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<Observation<PresentationData>>}
+export interface PresentationToolOptions {granted:boolean;publish?:(input:PresentationInput,destination:Observation<PresentDestination>,deadline:number,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<Observation<PresentationData>>;interact?:(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<unknown>}
 export interface StartupToolOptions {granted:boolean}
 const failureCode=(error:unknown)=>error instanceof Error&&safeCodes.has(error.message)?error.message:'OBSERVATION_UNAVAILABLE';
 class PresentationFailure extends Error {
@@ -53,10 +55,11 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
  async function discover(options:{deadline?:number;signal?:AbortSignal}){const read=()=>runtime.discover(options);const result=options.deadline===undefined?await read():await admitPresentation(read,options.deadline,options.signal);if(!result.ok)throw new Error('RUNTIME_UNAVAILABLE');return result.handle}
  add('wb_gui_deep_link','Link exactly one admitted record/content to the discovered local GUI; browser authentication remains required.',z.strictObject({workspaceId,recordKey:recordKey.optional(),contentRef:contentRef.optional()},{error}).refine(a=>(a.recordKey!==undefined)!==(a.contentRef!==undefined),{error}),async({workspaceId,...target},context)=>{const handle=await discover({signal:context.mcpReq.signal});return facade.deepLink(workspaceId,target,handle.origin)});
  add('wb_gui_ensure_runtime','Start or reuse the shared local GUI; requires the separate local-start launch grant and does not sign in or widen workspace access.',z.strictObject({},{error}),async()=>{if(!startup.granted)throw new Error('RUNTIME_START_GRANT_REQUIRED');const result=await runtime.ensure();return result.ok?{status:result.status,origin:result.handle.origin,pid:result.handle.pid,instance_id:result.handle.instance_id}:{status:'unavailable',reason:result.reason}},{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
- add('wb_gui_present','Present one exact workspace view in an authenticated open page; requires the separate local-present launch grant.',presentationInputSchema,async (input,context)=>{
+ add('wb_gui_present','Present an admitted workspace view on an explicitly approved pageHandle owned by this adapter. Pair first; no implicit page selection. Requires local-present launch grant.',presentationInputSchema,async (input,context)=>{
   let publicationAttempted=false;
   try{
    if(!presentation.granted)throw new Error('PRESENTATION_GRANT_REQUIRED');
+   if(!input.pageHandle)throw Error('PAGE_HANDLE_REQUIRED');
    const deadline=Date.now()+5000,signal=context.mcpReq.signal;
    const handle=await discover({deadline,signal});
    const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path},handle.origin,signal),deadline,signal);
@@ -67,4 +70,10 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
    return await presentation.publish(input,destination,deadline,signal,handle);
   }catch(error){throw new PresentationFailure(input.workspaceId,{status:publicationAttempted?'unknown':'not_delivered',reason:publicationAttempted?'APPLICATION_UNKNOWN':failureCode(error)},failureCode(error))}
  },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
+ async function interact(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,context:ServerContext){if(!presentation.granted)throw Error('PRESENTATION_GRANT_REQUIRED');const handle=await discover({deadline:Date.now()+5000,signal:context.mcpReq.signal});if(!presentation.interact)throw Error('INTERACTION_UNAVAILABLE');return presentation.interact(input,context.mcpReq.signal,handle);}
+ add('wb_gui_prepare_attachment','Prepare an exact copied wbgui1. page reference for this isolated adapter owner. Invoke the returned fixed hook on that exact document; genuine page-local approval is required. Shared adapters share one owner. No private proof enters tool I/O.',z.strictObject({workspaceId,reference:publicReferenceInput}),async(args,context)=>interact({operation:'prepare',...args},context),{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
+ add('wb_gui_get_attachment','Read authoritative pairing status for this owner. Only ready returns an owned page handle; hook success grants nothing.',z.strictObject({requestRef:interactionId}),async(args,context)=>interact({operation:'status',...args},context));
+ add('wb_gui_list_pages','List only ready pages explicitly approved for this isolated adapter owner. Unpaired and foreign pages are excluded.',z.strictObject({}),async(_args,context)=>interact({operation:'pages'},context));
+ add('wb_gui_page_capabilities','Discover the existing registered presentation operation for an exact current owned page handle.',z.strictObject({pageHandle:interactionId}),async(args,context)=>interact({operation:'capabilities',...args},context));
+ add('wb_gui_detach_page','Revoke this owner’s exact page binding without closing the tab or stopping ordinary page reads. Fresh approval is required to attach again.',z.strictObject({pageHandle:interactionId}),async(args,context)=>interact({operation:'detach',...args},context),{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
 }
