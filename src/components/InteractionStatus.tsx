@@ -12,7 +12,7 @@ export function InteractionStatus({state,approve,detach}:{state:InteractionState
  const dismiss=()=>{if(consent&&prompt)void act(()=>approve(prompt.requestRef,false));else setOpen(false);trigger.current?.focus();};
  const label=state.status==='controlled'?'Connected':consent?'Approval needed':state.status==='available'?'Connect agent':'Agent offline';
  return <div className="interaction-status" data-wb-document-ref={state.documentRef} data-wb-page-reference={state.reference}>
-  <button ref={trigger} className={'interaction-trigger '+(state.status==='controlled'?'is-controlled':'')} aria-haspopup="dialog" onClick={()=>setOpen(true)}><Link2 size={15} aria-hidden="true"/><span>{label}</span><i aria-hidden="true"/></button>
+  <button ref={trigger} className={'header-badge interaction-trigger '+(state.status==='controlled'?'is-controlled':'')} aria-label={label} aria-haspopup="dialog" onClick={()=>setOpen(true)}><span className="badge-icon"><Link2 size={15} aria-hidden="true"/></span><span className="badge-details"><span><span className="interaction-label">{label}<i aria-hidden="true"/></span></span></span></button>
   <dialog ref={dialog} className="interaction-dialog" aria-labelledby="interaction-title" onCancel={e=>{e.preventDefault();dismiss();}} onClose={()=>{setOpen(false);trigger.current?.focus();}}>
    <header className="interaction-dialog-head"><span className="interaction-mark"><ShieldCheck size={22} aria-hidden="true"/></span><h2 id="interaction-title">{consent?'Allow this agent to present?':'Agent connection'}</h2><button className="icon-button" aria-label="Close agent connection" disabled={busy} onClick={dismiss}><X size={18}/></button></header>
    <div className="interaction-dialog-body">

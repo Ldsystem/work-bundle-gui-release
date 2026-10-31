@@ -5,18 +5,26 @@
 
 ## Layout
 
-- Header 72px (64px ≤ 900px): brand mark + word, nav pills, then the right-aligned `.header-actions`
+- Header 72px (minimum 64px ≤ 900px): brand mark + word, nav pills, then the right-aligned `.header-actions`
   cluster, in order: refresh group, agent connection, theme toggle, a 1px × 20px `--border` divider (`.account-group::before`),
   then the account group (username, Sign out). The cluster is dense: 8px gaps (6px ≤ 640px), header
   icon buttons 32px square with 16px icons, borderless and unfilled at rest with the `--accent-wash`
   fill on hover (never below the 32px hit target; focus-visible outline unchanged). The latency range
   reset uses the same borderless treatment. The username is hidden ≤ 640px; the divider and Sign out stay.
+- Refresh and agent badges rest as 32px circular icons. Hover animates each circle into an inline
+  pill: icon on the left, label on the right, with the same fill, border and status dot.
+  Pointer leave reverses the animation. Keyboard-visible focus also expands the pill, and touch
+  focus keeps its controls reachable. Labels always stay inside their pill. At ≤900px the header
+  can wrap its actions when needed; the body uses the remaining viewport height. Use the shared
+  150ms transition and reduced-motion override.
+  Both badges use the same `--fill-soft` background and `--border` hairline; status colors remain
+  on the icons and labels.
 - Refresh group (`div.live-indicator`, `role="group"`): one tone pill (green live, muted manual, amber
-  failed) holding two 32px-tall buttons. The leading lucide `RefreshCw` button follows
+  failed) holding the leading lucide `RefreshCw` button and live/manual toggle. The icon follows
   `refreshControl({live,inFlight})` (`src/refresh.tsx`, tested): in Manual mode it triggers the
   existing refresh-now action (`Refresh now`); in Live mode it is `aria-disabled` with title
   `Live loading is on`. It spins only while a snapshot load is in flight (`Loading…` name); under
-  `prefers-reduced-motion` it does not spin and dims instead. The trailing `Live`/`Manual`/`Refresh
+  `prefers-reduced-motion` it does not spin and dims instead. The disclosed `Live`/`Manual`/`Refresh
   failed` + capture-time button keeps toggling live loading (`aria-pressed`). There is no separate
   `Refresh now` text button. `inFlight` tracks the current load's abort signal in `App`, separate
   from `loading`, so `#main` is not marked busy by background loads.
@@ -41,7 +49,7 @@
 | Workspace console rows | `snapshot.workspaces` (registry order) | icon tile (gradient when selected, red when unavailable), `Clip` slug | full slug via overlay on button hover/focus (`Clip focusable={false}`); unavailable reason as visible warning text; `aria-pressed` |
 | Clock | browser time | mono time, date, two tiles | two equal side-by-side cards (`repeat(2,minmax(0,1fr))`) at every width, label above a mono value. Budget at the 280px sidebar: 108px cards, 92px text width after 7px padding, and 13 mono characters at 11.5px (−.01em) need ≈ 89px, so `Asia/Shanghai` and `UTC+08:00` show in full; very long zones truncate via `Clip`. No breakpoint changes the layout |
 | Control-plane storage | selected `/api/storage/:workspaceId` initial read and existing snapshot refresh generation | total + shared stacked bar + five compact rows | logical bytes; selected initial read only; partial lower bounds, unavailable distinct from zero; material limits remain visible |
-| Refresh group | `snapshot.capturedAt`, refresh error, live preference, in-flight load | pill: `RefreshCw` button + toggle button | `Live` / `Manual` / `Refresh failed` + capture time; icon named `Refresh now`, `Loading…` or `Live loading is on` |
+| Refresh group | `snapshot.capturedAt`, refresh error, live preference, in-flight load | circular `RefreshCw`; expands to reveal toggle | `Live` / `Manual` / `Refresh failed` + capture time; icon named `Refresh now`, `Loading…` or `Live loading is on` |
 
 ## Page-specific rules
 
@@ -55,7 +63,7 @@
 
 ## Agent connection
 
-The compact header pill uses shared hairline, status dot and semantic tone tokens. Connect agent opens an inspect/copy dialog; an active binding reads Connected in green. At narrow widths retain the accessible label with an icon and status dot. The native modal uses the HUD surface and cyan progression (reference → approval → connected), with stationary header/actions and a body that alone scrolls within 16px viewport margins. Consent shows the exact public agent identity, approved workspace and expiry. Allow presentation is a primary button; decline/close remain reachable by keyboard and Escape. A copied reference is non-authorizing. Private context/challenges are never rendered.
+The collapsible header badge uses shared hairline and semantic tone tokens, with only the link icon visible at rest; its disclosed label includes the status dot. Connect agent opens an inspect/copy dialog; an active binding reads Connected in green. Keep the current state as its accessible name at every width. The native modal uses the HUD surface and cyan progression (reference → approval → connected), with stationary header/actions and a body that alone scrolls within 16px viewport margins. Consent shows the exact public agent identity, approved workspace and expiry. Allow presentation is a primary button; decline/close remain reachable by keyboard and Escape. A copied reference is non-authorizing. Private context/challenges are never rendered.
 
 ## Storage observation
 
