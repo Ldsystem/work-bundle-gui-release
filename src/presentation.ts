@@ -129,21 +129,22 @@ export interface PresentationPageOptions {
  cancel:()=>void;
  state?:(state:InteractionState)=>void;
 }
-declare global {interface Window {WorkBundleInteraction?:{prepareInteraction:(requestRef:string)=>Promise<{status:string}>}}}
 /** GUI-specific composition; the reusable dispatcher and transport remain free of
  * workspace policy. A lost connection sends no buffered commands or navigation. */
-export async function connectPresentationPage(options:PresentationPageOptions):Promise<{update:()=>void;approve:(requestRef:string,approved:boolean)=>Promise<void>;detach:()=>Promise<void>;dispose:()=>Promise<void>}> {
- const socket=io({autoConnect:false,transports:['websocket'],reconnection:false});
- let context='',pending:{requestRef:string;challenge:string}|undefined,controlled=false,disposed=false;
- const state=(value:InteractionState)=>{if(controlled&&value.status!=='controlled')options.cancel();controlled=value.status==='controlled';if(value.status!=='awaiting-approval')pending=undefined;options.state?.(value);};
+export async function connectPresentationPage(options:PresentationPageOptions,socket=io({autoConnect:false,transports:['websocket'],reconnection:false})):Promise<{update:()=>void;approve:(requestRef:string,approved:boolean)=>Promise<void>;detach:()=>Promise<void>;dispose:()=>Promise<void>}> {
+ let context='',pending:{requestRef:string;challenge:string}|undefined,controlled=false,disposed=false,preparation=0;
+ const state=(value:InteractionState)=>{if(controlled&&value.status!=='controlled')options.cancel();controlled=value.status==='controlled';if(value.status!=='awaiting-approval'){pending=undefined;preparation++;}options.state?.(value);};
  const prepareInteraction=async(requestRef:string)=>{
   if(disposed||!context||!socket.connected||!interactionId.safeParse(requestRef).success)return {status:'unavailable'};
+  const generation=++preparation;
   try{const result=await socket.timeout(5000).emitWithAck('interaction:prepare',{context,requestRef});
-   if(result.status!=='awaiting-approval'||typeof result.challenge!=='string'||disposed)return {status:'unavailable'};
+   if(result.status!=='awaiting-approval'||typeof result.challenge!=='string'||disposed||generation!==preparation)return {status:'unavailable'};
    pending={requestRef,challenge:result.challenge};return {status:'awaiting-approval'};
   }catch{return {status:'unavailable'};}
  };
- const hook=Object.freeze({prepareInteraction});Object.defineProperty(window,'WorkBundleInteraction',{value:hook,configurable:true});
+ // The server routes only a public reference over this exact authenticated
+ // socket. Private proof stays in this closure; approval remains a human action.
+ socket.on('interaction:request',value=>{if(value&&Object.keys(value).join(',')==='requestRef')void prepareInteraction(value.requestRef);});
  socket.on('interaction:document',value=>{if(typeof value?.context==='string'){context=value.context;const {context:_private,...publicState}=value;state(publicState);}});
  socket.on('interaction:state',state);
  const dispatcher=new BrowserToolDispatcher({name:'work-bundle-gui-page',version:'0.1.0'});
@@ -158,5 +159,5 @@ export async function connectPresentationPage(options:PresentationPageOptions):P
  catch{socket.disconnect();await dispatcher.dispose();throw new Error('PAGE_UNAVAILABLE');}
  return {update,approve:async(requestRef,approved)=>{if(!pending||pending.requestRef!==requestRef||!context)throw Error('ATTACHMENT_UNAVAILABLE');const proof=pending;const result=await socket.timeout(5000).emitWithAck('interaction:approve',{context,requestRef,challenge:proof.challenge,approved});if(result.status!=='confirmed')throw Error('ATTACHMENT_UNAVAILABLE');if(pending===proof)pending=undefined;},
   detach:async()=>{options.cancel();const result=await socket.timeout(5000).emitWithAck('interaction:detach',{context});if(result.status!=='detached')throw Error('PAGE_UNAVAILABLE');},
-  dispose:async()=>{disposed=true;if(window.WorkBundleInteraction===hook)delete window.WorkBundleInteraction;context='';pending=undefined;options.cancel();await dispatcher.dispose();socket.disconnect();}};
+  dispose:async()=>{disposed=true;preparation++;context='';pending=undefined;options.cancel();await dispatcher.dispose();socket.disconnect();}};
 }

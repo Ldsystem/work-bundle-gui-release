@@ -5,7 +5,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 export const OWNER_LEASE_MS=30000, PAGE_LIFETIME_MS=8*60*60*1000, GRANT_MS=30*60*1000, PENDING_MS=120000;
 interface Owner {key:string;label:string;expiresAt:number}
 interface Binding {owner:Owner;handle:string;workspaceId:string;expiresAt:number;cancel:AbortController}
-interface Document {clientId:string;ref:string;context:string;expiresAt:number;authenticated:()=>boolean;notify:(state:InteractionState)=>void;ready:boolean;promptRef?:string;binding?:Binding}
+interface Document {clientId:string;ref:string;context:string;expiresAt:number;authenticated:()=>boolean;notify:(state:InteractionState)=>void;request:(requestRef:string)=>void;ready:boolean;promptRef?:string;binding?:Binding}
 interface Pending {doc:Document;owner:Owner;workspaceId:string;expiresAt:number;grantExpiresAt?:number;state:'awaiting-page'|'awaiting-approval'|'refused'|'active';challenge?:string;binding?:Binding}
 /** Product policy stays here; transport and canonical navigation stay with their owners. */
 export class InteractionBroker {
@@ -15,9 +15,9 @@ export class InteractionBroker {
  private owner(credential:string){const owner=/^[a-f0-9]{64}$/.test(credential)?this.owners.get(digest(credential)):undefined;if(!owner||owner.expiresAt<=this.now())throw Error('OWNER_UNAVAILABLE');return owner;}
  renew(credential:string){const owner=this.owner(credential);owner.expiresAt=this.now()+OWNER_LEASE_MS;return {status:'renewed'};}
  closeOwner(credential:string){const owner=this.owner(credential);this.owners.delete(owner.key);this.sweep();return {status:'closed'};}
- registerDocument(clientId:string,authenticated:()=>boolean,notify:Document['notify']) {
+ registerDocument(clientId:string,authenticated:()=>boolean,notify:Document['notify'],request:Document['request']) {
   this.sweep();if(this.documents.size>=200||!authenticated())throw Error('PAGE_UNAVAILABLE');
-  const doc:Document={clientId,ref:id(),context:randomBytes(32).toString('hex'),expiresAt:this.now()+PAGE_LIFETIME_MS,authenticated,notify,ready:false};this.documents.set(clientId,doc);
+  const doc:Document={clientId,ref:id(),context:randomBytes(32).toString('hex'),expiresAt:this.now()+PAGE_LIFETIME_MS,authenticated,notify,request,ready:false};this.documents.set(clientId,doc);
   return {context:doc.context,...this.publicState(doc)};
  }
  ready(clientId:string){const doc=this.documents.get(clientId);if(doc){doc.ready=true;this.notify(doc);}}
@@ -27,7 +27,7 @@ export class InteractionBroker {
  private page(clientId:string,context:string){const doc=this.documents.get(clientId);if(!doc||!this.live(doc)||context!==doc.context)throw Error('PAGE_UNAVAILABLE');return doc;}
  private reference(doc:Document){return encodePageReference({kind:'interactive-page-reference',version:1,application:'work-bundle-gui',runtimeRef:this.runtimeRef,documentRef:doc.ref,expiresAt:doc.expiresAt,bootstrapMode:'reference-rendezvous-v1'});}
  private publicState(doc:Document):InteractionState {const binding=doc.binding;return {status:binding&&this.bindingLive(doc,binding)?'controlled':'available',reference:this.reference(doc),documentRef:doc.ref,...(binding&&this.bindingLive(doc,binding)?{owner:binding.owner.label,workspaceId:binding.workspaceId,expiresAt:binding.expiresAt}:{})};}
- private notify(doc:Document){if(this.live(doc))doc.notify(this.publicState(doc));}
+ private notify(doc:Document){if(this.live(doc)){const p=doc.promptRef?this.pending.get(doc.promptRef):undefined;doc.notify(p&&this.pendingLive(p)&&p.state==='awaiting-approval'?{...this.publicState(doc),status:'awaiting-approval',prompt:{requestRef:doc.promptRef!,owner:p.owner.label,workspaceId:p.workspaceId,expiresAt:p.grantExpiresAt!}}:this.publicState(doc));}}
  prepare(credential:string,reference:string,workspaceId:string){
   this.sweep();const owner=this.owner(credential),value=decodePageReference(reference,this.now());
   const doc=[...this.documents.values()].find(d=>d.ref===value.documentRef);
@@ -38,7 +38,8 @@ export class InteractionBroker {
   const requestRef=id();
   // The owner's rolling lease is revalidated, but does not truncate the request window.
   const pending:Pending={doc,owner,workspaceId,expiresAt:Math.min(this.now()+PENDING_MS,doc.expiresAt),state:'awaiting-page'};this.pending.set(requestRef,pending);
-  return {status:'awaiting-page',owner:owner.label,requestRef,expiresAt:pending.expiresAt,bootstrap:{hook:'WorkBundleInteraction.prepareInteraction',argument:requestRef,approval:'page-local',readiness:'wb_gui_get_attachment'}};
+  doc.request(requestRef);
+  return {status:'awaiting-page',owner:owner.label,requestRef,expiresAt:pending.expiresAt,bootstrap:{delivery:'authenticated-page-connection',approval:'page-local',readiness:'wb_gui_get_attachment'}};
  }
  private pendingLive(p:Pending){return p.expiresAt>this.now()&&this.live(p.doc)&&this.ownerLive(p.owner);}
  preparePage(clientId:string,context:string,requestRef:string){

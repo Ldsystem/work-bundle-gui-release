@@ -3,7 +3,26 @@ import assert from 'node:assert/strict';
 import {InteractionBroker,OWNER_LEASE_MS} from '../server/interaction.ts';
 import {encodePageReference,decodePageReference,REFERENCE_PREFIX} from '../shared/interaction.ts';
 
-function fixture(){let now=1000,authenticated=true;const broker=new InteractionBroker('runtime-a',()=>now),states:any[]=[];const a=broker.registerDocument('socket-a',()=>authenticated,s=>states.push(s)),b=broker.registerDocument('socket-b',()=>true,()=>{});const owner=broker.registerOwner(),foreign=broker.registerOwner();const request=(credential=owner.credential,reference=a.reference!)=>broker.prepare(credential,reference,'wb-a');const approve=(r:any)=>{const prepared=broker.preparePage('socket-a',a.context,r.requestRef);broker.approve('socket-a',a.context,r.requestRef,prepared.challenge,true);return broker.status(owner.credential,r.requestRef) as any;};return {broker,a,b,owner,foreign,request,approve,states,expireSession:()=>{authenticated=false;broker.sweep();},advance:(ms:number)=>{now+=ms;broker.sweep();}};}
+function fixture(){let now=1000,authenticated=true;const broker=new InteractionBroker('runtime-a',()=>now),states:any[]=[];const a=broker.registerDocument('socket-a',()=>authenticated,s=>states.push(s),()=>{}),b=broker.registerDocument('socket-b',()=>true,()=>{},()=>{});const owner=broker.registerOwner(),foreign=broker.registerOwner();const request=(credential=owner.credential,reference=a.reference!)=>broker.prepare(credential,reference,'wb-a');const approve=(r:any)=>{const prepared=broker.preparePage('socket-a',a.context,r.requestRef);broker.approve('socket-a',a.context,r.requestRef,prepared.challenge,true);return broker.status(owner.credential,r.requestRef) as any;};return {broker,a,b,owner,foreign,request,approve,states,expireSession:()=>{authenticated=false;broker.sweep();},advance:(ms:number)=>{now+=ms;broker.sweep();}};}
+
+test('prepare delivers only the public request reference to its exact authenticated document without granting control',()=>{
+ const broker=new InteractionBroker('runtime-a'),aRequests:string[]=[],bRequests:string[]=[];
+ try{
+  broker.registerDocument('a',()=>true,()=>{},ref=>aRequests.push(ref));
+  const b=broker.registerDocument('b',()=>true,()=>{},ref=>bRequests.push(ref)),owner=broker.registerOwner();
+  const request=broker.prepare(owner.credential,b.reference!,'wb-a');
+  assert.deepEqual(aRequests,[]);assert.deepEqual(bRequests,[request.requestRef]);
+  assert.equal(broker.status(owner.credential,request.requestRef).status,'awaiting-page');
+  assert.deepEqual(broker.pages(owner.credential).pages,[]);
+  assert.deepEqual(request.bootstrap,{delivery:'authenticated-page-connection',approval:'page-local',readiness:'wb_gui_get_attachment'});
+  broker.disconnect('b');assert.throws(()=>broker.prepare(owner.credential,b.reference!,'wb-a'));
+  assert.equal(bRequests.length,1);
+ }finally{broker.close();}
+});
+
+test('SDK readiness cannot dismiss a delivered approval prompt while its private proof is pending',()=>{
+ const f=fixture();try{const request=f.request();f.broker.preparePage('socket-a',f.a.context,request.requestRef);f.broker.ready('socket-a');assert.equal(f.states.at(-1).status,'awaiting-approval');assert.equal(f.states.at(-1).prompt.requestRef,request.requestRef);assert.equal(f.broker.status(f.owner.credential,request.requestRef).status,'awaiting-approval');assert.deepEqual(f.broker.pages(f.owner.credential).pages,[]);}finally{f.broker.close();}
+});
 
 test('public locator is bounded canonical UTF8/Base64url with a closed schema; encoded claims grant no rights',()=>{const f=fixture(),reference=f.a.reference!;const parsed=decodePageReference(reference,1000);assert.equal(encodePageReference(parsed),reference);const raw=JSON.stringify(parsed);const encode=(text:string)=>REFERENCE_PREFIX+Buffer.from(text).toString('base64url');for(const input of [reference+'=',reference+'A',raw,'x'.repeat(2049),encode(raw.replace('"version":1','"version":1,"version":1')),encode(raw.replace('"version":1','"version":2')),encode(raw.replace('"version":1','"version":1,"secret":"x"')),REFERENCE_PREFIX+Buffer.from([255]).toString('base64url'),encode(' '+raw)])assert.throws(()=>decodePageReference(input,1000),/PAGE_REFERENCE_INVALID/);assert.throws(()=>decodePageReference(reference,parsed.expiresAt),/PAGE_REFERENCE_INVALID/);const wrong=encodePageReference({...parsed,runtimeRef:'runtime-b'});assert.throws(()=>f.request(f.owner.credential,wrong),/PAGE_REFERENCE_UNAVAILABLE/);f.broker.close();});
 

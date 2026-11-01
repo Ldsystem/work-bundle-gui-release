@@ -10,6 +10,7 @@ import { BrowserToolDispatcher } from '../libraries/browser-tool-dispatcher.ts';
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { presentationSelectionSchema,presentationDeliverySchema } from '../shared/presentation.ts';
 import { encodeSelection } from '../shared/navigation.ts';
+import { connectPresentationPage } from '../src/presentation.ts';
 
 async function fixture(){const root=mkdtempSync(join(tmpdir(),'wb-present-'));let now=100;const stateRoot=join(root,'private');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:stateRoot,clock:()=>now});await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;let resolutions=0;
  app.facade.presentDestination=async(workspaceId,view)=>{resolutions++;const selection={workspaceId,workspaceView:view};return {state:'available',provenance:{workspaceId,source:'authenticated-local-gui'},data:{url:origin+'/'+encodeSelection(selection),selection}}};
@@ -18,6 +19,35 @@ async function fixture(){const root=mkdtempSync(join(tmpdir(),'wb-present-'));le
  let appClosed=false;const closeApp=async()=>{if(!appClosed){appClosed=true;await app.close()}};
  return {app,closeApp,origin,token,stateRoot,destination,publish,page,owner,resolutions:()=>resolutions,expire:()=>{now+=8*60*60*1000},close:async()=>{await owner.close();for(const page of pages)await page.dispatcher.dispose();await closeApp();rmSync(root,{recursive:true,force:true})}};
 }
+
+test('native prepare reaches the real page listener and prompts without browser execution; approval remains separate',async()=>{
+ const f=await fixture();const connections:Awaited<ReturnType<typeof connectPresentationPage>>[]=[];
+ try{
+  let effects=0;const states:any[][]=[[],[]];const requests:any[][]=[[],[]];
+  const sockets=[0,1].map(()=>io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:'wb_session='+f.token}}));
+  for(const [index,socket]of sockets.entries()){
+   socket.on('interaction:request',value=>requests[index].push(value));
+   const available=new Promise<void>(resolve=>socket.once('interaction:document',()=>resolve()));
+   connections.push(await connectPresentationPage({summary:()=>({workspaceId:'wb-a',workspaceView:'overview'}),apply:async()=>{effects++;return {status:'applied'};},cancel:()=>{},state:state=>states[index].push(state)},socket));
+   await available;
+  }
+  const prompt=new Promise<any>(resolve=>sockets[1].on('interaction:state',value=>{if(value.status==='awaiting-approval')resolve(value);}));
+  const request=await f.owner.call({operation:'prepare',reference:states[1][0].reference,workspaceId:'wb-a'});
+  assert.equal((await prompt).status,'awaiting-approval');
+  // Round trip status also lets the private page acknowledgment settle.
+  assert.equal((await f.owner.call({operation:'status',requestRef:request.requestRef})).status,'awaiting-approval');
+  assert.deepEqual(requests[0],[]);assert.deepEqual(requests[1],[{requestRef:request.requestRef}]);
+  assert.equal(states[0].some(state=>state.prompt),false);
+  assert.equal(states[1].at(-1).prompt.workspaceId,'wb-a');
+  assert.equal(effects,0);assert.deepEqual((await f.owner.call({operation:'pages'})).pages,[]);
+  // Synthetic fixture approval tests the protocol, never live human consent.
+  await connections[1].approve(request.requestRef,true);
+  const ready=await f.owner.call({operation:'status',requestRef:request.requestRef});assert.equal(ready.status,'ready');
+  assert.equal((await f.owner.publish({workspaceId:'wb-a',view:'agenda',pageHandle:ready.page.pageHandle},f.destination)).data.delivery.status,'applied');
+  assert.equal(effects,1);
+  await connections[1].detach();assert.deepEqual((await f.owner.call({operation:'pages'})).pages,[]);
+ }finally{for(const connection of connections)await connection.dispose();await f.close();}
+});
 
 test('private publisher refuses wrong capabilities before targets; safe locator permissions and missing-page fallback',async()=>{const f=await fixture();try{const file=join(f.stateRoot,'presentation-'+new URL(f.origin).port+'.json');assert.equal(lstatSync(f.stateRoot).mode&0o777,0o700);assert.equal(lstatSync(file).mode&0o777,0o600);const denied=await fetch(f.origin+PUBLISH_PATH,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+'0'.repeat(64),Cookie:'wb_session='+f.token},body:JSON.stringify({workspaceId:'wb-a',view:'overview'})});assert.equal(denied.status,403);assert.equal(f.resolutions(),0);const missing=await f.publish({workspaceId:'wb-a',view:'overview'},f.destination);assert.deepEqual(missing.data.delivery,{status:'not_delivered',reason:'PAGE_HANDLE_REQUIRED'});assert.equal(JSON.stringify(missing).includes(f.token),false);
  // A locator with public mode or a symlink is never a publisher grant.
