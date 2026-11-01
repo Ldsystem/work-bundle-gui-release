@@ -104,9 +104,14 @@ export function aggregateTaskTiming(taskId:string,planId:string,intervals:Execut
 }
 export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]):TimelinePlan[] {
  const byPath=new Map(artifacts.map(a=>[a.path,a]));
+ const bySource=new Map<string,Relationship[]>();
+ for(const relationship of relationships){
+  const source=relationship.source,edges=bySource.get(source);
+  if(edges)edges.push(relationship);else bySource.set(source,[relationship]);
+ }
  const ordered=(items:Artifact[],index:unknown)=>{const rows=Array.isArray(index)?index:[];const order=(a:Artifact)=>Number(rows.find(r=>r?.id===a.id)?.order??a.data.order??0);return items.sort((a,b)=>order(a)-order(b)||a.path.localeCompare(b.path));};
  const parentFields:Record<string,string[]>={'specification':['source_spec_id','specification_id'],'root-plan':['plan_id'],'phase':['phase_id'],'task':['task_id']};
- const parent=(a:Artifact,family:string)=>relationships.filter(r=>r.source===a.path&&parentFields[family]?.includes(r.field)).map(r=>byPath.get(r.target)).find(p=>p?.family===family);
+ const parent=(a:Artifact,family:string)=>(bySource.get(a.path)??[]).filter(r=>parentFields[family]?.includes(r.field)).map(r=>byPath.get(r.target)).find(p=>p?.family===family);
  const item=(a:Artifact):TaskItem=>({id:a.id,label:a.title,type:a.family,sourceScope:'workspace',path:a.path,availability:a.contentRef?'available':'unavailable',contentRef:a.contentRef,...(!a.contentRef?{reason:'Artifact content unavailable or excluded'}:{})});
  return artifacts.filter(a=>a.family==='root-plan').flatMap(plan=>{const specification=parent(plan,'specification');if(!specification)return [];
   const phases=ordered(artifacts.filter(a=>a.family==='phase'&&parent(a,'root-plan')?.path===plan.path),plan.data.phase_index).map(phase=>({id:phase.id,path:phase.path,title:phase.title,status:phase.status,order:Number(phase.data.order),
