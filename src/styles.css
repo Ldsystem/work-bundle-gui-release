@@ -786,7 +786,7 @@ div.live-indicator{overflow:hidden}
 .commit-subject>.commit-ref>.ref-chip.is-default{border-color:color-mix(in srgb,var(--cyan) 50%,transparent);color:var(--cyan-fg)}
 .item-head>.item-identity,.row-list .file-identity{display:flex;flex:1;min-width:0}.item-identity>.item-branch,.file-identity>button{min-width:0;flex:1}.row-list .file-identity>button[aria-disabled=true]{cursor:default;color:var(--muted)}
 .panel-aside-line>.copyable,.detail-title>.copyable,.item-meta>.copyable,.task-line>.copyable,.upstream-line>.copyable,.chain-accepted>.copyable,.mandatory-name>.copyable,.file-preview-head>.copyable{flex:0 1 auto;min-width:0}.detail-title>.copyable{flex-basis:200px;flex-grow:1}.file-preview-head>.copyable,.mandatory-name>.copyable{flex:1}
-.task-item-heading{display:flex;align-items:center;min-width:0;gap:4px}.task-item-heading>.task-item-open{flex:1}.task-item-open>.clip{flex:1;min-width:0}.task-item-open>svg{flex-shrink:0}
+.task-item-heading{display:flex;align-items:center;min-width:0;gap:4px}.task-item-heading>.task-item-open{flex:0 1 auto}.task-item-heading>.task-item-chevron{flex:0 0 auto;margin-left:auto}.task-item-open>.clip{flex:1;min-width:0}.task-item-open>svg{flex-shrink:0}
 .evidence-record{display:flex;align-items:flex-start;gap:4px;min-width:0}.evidence-record>.evidence{flex:1;min-width:0}.evidence-record:hover>.copy-control>.copy-button{opacity:1}
 .commit-date{font-size:11px;color:var(--muted);white-space:nowrap}
 .commit-more{display:flex;align-items:center;gap:7px;padding:8px 18px;font-size:12px}
