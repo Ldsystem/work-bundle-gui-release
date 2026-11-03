@@ -345,9 +345,44 @@ test('optional adapter loads maintained schema only and uses the shared screened
   const instrument:RepositorySpawner=(command,args,options)=>{launches++;observed.push({command,args,env:options.env});return spawn(process.execPath,['-e','process.stdout.write('+JSON.stringify(JSON.stringify(payload))+')'],options)};
   const result=await readExecutionInventoryWith(context,'summary',undefined,instrument);assert.equal(result?.schema_version,1);assert.equal(launches,1);
   const invocation=observed[0] as any;assert.equal(invocation.command,'uv');assert.ok(invocation.args.includes('execution-inventory'));assert.ok(!JSON.stringify(invocation).includes('CANARY'));assert.equal(invocation.env.WB_CONFIG_ROOT,f.config);
+  assert.ok(!invocation.args.includes('--response-version'),'v1-only toolkits keep their existing CLI arguments');
   const configIndex=invocation.args.indexOf('--config-root');assert.ok(configIndex>=0,'producer requires the explicit supported configuration selector');assert.equal(invocation.args[configIndex+1],f.config);
   const absent=await readExecutionInventoryWith({...context,toolkit:join(f.root,'not-installed')},'summary',undefined,instrument);assert.equal(absent,undefined);assert.equal(launches,1,'absent maintained interface never launches a private fallback');
  }finally{await f.clean()}
+});
+
+test('inventory adapter preserves v1 and admits versioned diagnostic context without loading owners',async()=>{
+ const f=await fixture(undefined,true);try{
+  const snapshot=await f.facade.reader.snapshot('wb-a','registry'),context={...f.facade.reader.repositoryContext('wb-a',snapshot)!,repositoryId:'member'};
+  await copyFile(new URL('./fixtures/execution-inventory-v2.schema.json',import.meta.url),join(context.toolkit,'references/execution-inventory-v2.schema.json'));
+  const legacy=producerEnvelope(context,'summary',[]);
+  const diagnostic={code:'WB_EXECUTION_INVENTORY_RECORD_INVALID' as const,execution_id:null,source:{root:'workspace' as const,path:'.work-bundle/execution-bindings/bad.json'},field:'workspace_id'};
+  const current={...legacy,schema_version:2,coverage:{...legacy.coverage,runtime_records:{state:'partial',reason:diagnostic.code}},counts:{...legacy.counts,invalid_candidates:1,coverage:{state:'partial',reason:diagnostic.code}},diagnostics:[diagnostic]};
+  assert.deepEqual(await validateExecutionInventory(legacy,context,'summary'),legacy);
+  assert.deepEqual(await validateExecutionInventory({...current,diagnostics:[]},context,'summary'),{...current,diagnostics:[]},'v2 context remains optional');
+  let launches=0;
+  const instrument:RepositorySpawner=(_command,args,options)=>{launches++;assert.equal(args[args.indexOf('--detail')+1],'summary');assert.equal(args[args.indexOf('--response-version')+1],'2');return spawn(process.execPath,['-e','process.stdout.write('+JSON.stringify(JSON.stringify(current))+')'],options);};
+  const result=await readExecutionInventoryWith(context,'summary',undefined,instrument);
+  assert.deepEqual(result,current);assert.equal(launches,1);
+  assert.deepEqual(result?.coverage.owner_chains,unloaded);assert.deepEqual(result?.coverage.accepted_results,unloaded);
+  let mismatchedCalls=0;
+  const mismatched:RepositorySpawner=(_command,_args,options)=>{mismatchedCalls++;return spawn(process.execPath,['-e','process.stdout.write('+JSON.stringify(JSON.stringify(legacy))+')'],options);};
+  assert.equal(await readExecutionInventoryWith(context,'summary',undefined,mismatched),undefined,'response must match requested version');
+  assert.equal(mismatchedCalls,1,'wrong response version never triggers a retry or downgrade');
+  for(const bad of [
+   {...legacy,diagnostics:[diagnostic]},
+   {...current,schema_version:3},
+   {...current,diagnostics:[{...diagnostic,field:'RAW_CANARY'}]},
+   ...[{root:'elsewhere',path:'bad.json'},{root:'workspace',path:'../bad.json'},{root:'runtime',path:'/tmp/bad.json'}].map(source=>({...current,diagnostics:[{...diagnostic,source}]})),
+  ])await assert.rejects(()=>validateExecutionInventory(bad,context,'summary'));
+  await rm(join(context.toolkit,'references/execution-inventory-v2.schema.json'));
+  await assert.rejects(()=>validateExecutionInventory(current,context,'summary'),'no fallback from unavailable v2 to v1');
+  await symlink(join(context.toolkit,'references/execution-inventory-v1.schema.json'),join(context.toolkit,'references/execution-inventory-v2.schema.json'));
+  assert.equal(await readExecutionInventoryWith(context,'summary',undefined,instrument),undefined,'unsafe v2 interface cannot silently downgrade');
+  assert.equal(launches,1,'unsafe interface refuses before spawning');
+  await rm(join(context.toolkit,'references/execution-inventory-v2.schema.json'));
+  assert.deepEqual(await validateExecutionInventory(legacy,context,'summary'),legacy,'v1-only toolkit remains supported');
+ }finally{await f.clean();}
 });
 
 test('repository admission rejects same-workspace member substitution and changed recorded common identity before inventory reads',async()=>{

@@ -4,7 +4,7 @@ import {
  repositoryQuerySchema, branchRefSchema, known, unknown, complete, unavailable, unloaded,
  type Fact, type Coverage, type Count, type RepositoryQuery, type RepositorySummary,
  type RepositoryInventory, type RepositoryItem, type RepositoryCheckout, type RepositoryAssociation,
- type ExecutionInventoryV1, type ExecutionRecord, type OwnerChain, type OwnerReference,
+ type ExecutionInventory, type ExecutionRecord, type OwnerChain, type OwnerReference,
  type RepositoryData, type Drift, type StatusCounts,
 } from '../shared/repository.ts';
 import type { Observation } from '../shared/contracts.ts';
@@ -40,7 +40,7 @@ function mergeCoverage(values: Coverage[]): Coverage {
  if (failed) return values.some(value => value.state === 'complete' || value.state === 'partial') ? { state: 'partial', reason: failed.reason! } : failed;
  return values.find(value => value.state === 'partial') ?? values.find(value => value.state === 'not-loaded') ?? complete;
 }
-const producerUnavailable = (): ExecutionInventoryV1['coverage'] => ({ runtime_records: unavailable(), bindings: unavailable(), owner_chains: unavailable(), accepted_results: unavailable() });
+const producerUnavailable = (): ExecutionInventory['coverage'] => ({ runtime_records: unavailable(), bindings: unavailable(), owner_chains: unavailable(), accepted_results: unavailable() });
 function recordIdentity(record: ExecutionRecord, git: GitObservation): boolean {
  return record.recorded_identity.source_repository.state === 'known' && samePath(record.recorded_identity.source_repository.value, git.identity.root)
   && record.recorded_identity.git_common_dir.state === 'known' && samePath(record.recorded_identity.git_common_dir.value, git.identity.commonDir);
@@ -55,7 +55,7 @@ function comparisonRecord(record: ExecutionRecord, checkout: GitCheckout, git: G
   && record.recorded_identity.git_dir.state === 'known' && samePath(record.recorded_identity.git_dir.value, checkout.identity.gitDir);
 }
 function retired(record: ExecutionRecord): boolean { return record.lifecycle_status.state === 'known' && ['retired', 'discarded'].includes(record.lifecycle_status.value) || record.checkout_presence.state === 'known' && record.checkout_presence.value === 'missing'; }
-function linkedCoverage(producer?: ExecutionInventoryV1): boolean { return !!producer && producer.coverage.runtime_records.state === 'complete' && producer.coverage.bindings.state === 'complete'; }
+function linkedCoverage(producer?: ExecutionInventory): boolean { return !!producer && producer.coverage.runtime_records.state === 'complete' && producer.coverage.bindings.state === 'complete'; }
 function decoratedChain(chain: OwnerChain, context: RepositoryContext): OwnerChain {
  const ref = (value: OwnerReference): OwnerReference => ({ ...value, recordKey: key([context.workspaceId, context.workspaceRoot, value.type, 'workspace', value.path]) });
  const fact = (value: Fact<OwnerReference>): Fact<OwnerReference> => value.state === 'known' ? known(ref(value.value)) : value;
@@ -158,7 +158,7 @@ export class RepositoryService {
   const failed=(reason:'REPOSITORY_UNAVAILABLE'|'REPOSITORY_IDENTITY_MISMATCH'|'REPOSITORY_READ_LIMIT'|'REPOSITORY_READ_CANCELLED')=>({data:{...base,coverage:unavailable(reason),member:unknown(reason)},signature:key([member,reason])});
   try { if (member.admissionReason || !member.root || !member.expectedCommonDir) return failed(member.admissionReason??'REPOSITORY_UNAVAILABLE'); git = await observeGit(member.root, options); }
   catch (error) { if (signal?.aborted) throw error; return failed(error instanceof RepositoryReadError?error.code:'REPOSITORY_UNAVAILABLE'); }
-  let producer: ExecutionInventoryV1 | undefined;
+  let producer: ExecutionInventory | undefined;
   const producerContext: ReadContext = { ...context, repositoryId: member.id };
   if (detail) {
    try {

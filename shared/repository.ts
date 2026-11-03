@@ -80,6 +80,11 @@ export interface ExecutionInventoryV1 {
  counts: { observed_records: number; observed_missing: number; observed_retired: number; invalid_candidates: number; coverage: Coverage };
  diagnostics: { code: ProducerReason; execution_id: string | null }[];
 }
+export interface ExecutionInventoryV2 extends Omit<ExecutionInventoryV1, 'schema_version' | 'diagnostics'> {
+ schema_version: 2;
+ diagnostics: (ExecutionInventoryV1['diagnostics'][number] & { source?: { root: 'workspace' | 'runtime'; path: string }; field?: string })[];
+}
+export type ExecutionInventory = ExecutionInventoryV1 | ExecutionInventoryV2;
 export interface StatusCounts { staged: number; unstaged: number; untracked: number; conflicted: number }
 export interface Ancestry { ahead: number; behind: number; contained: boolean }
 export interface Upstream { ref: string; ahead: number; behind: number; basis: 'as of last fetch' }

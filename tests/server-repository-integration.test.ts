@@ -12,7 +12,7 @@ import { loadCatalog } from '../server/orchestration.ts';
 import { ObservationFacade } from '../server/facade.ts';
 import { readExecutionInventory, validateExecutionInventory, type ExecutionInventoryContext } from '../server/execution-inventory.ts';
 import { boundedCommand, repositoryEnvironment } from '../server/repository-git.ts';
-import type { ExecutionInventoryV1, OwnerChain, RepositoryInventory } from '../shared/repository.ts';
+import type { ExecutionInventory, OwnerChain, RepositoryInventory } from '../shared/repository.ts';
 import { specification, plan, phase, task, resolveTestToolkitRoot } from './fixtures.ts';
 
 const workspaceId = 'wb-integration';
@@ -117,7 +117,7 @@ async function fileSnapshot(roots: string[]) {
  for (const root of roots) await walk(root);
  return entries;
 }
-function ownerChain(value: ExecutionInventoryV1): OwnerChain {
+function ownerChain(value: ExecutionInventory): OwnerChain {
  const record = value.records.find(record => record.execution_id === executionId);
  assert.ok(record); assert.equal(record.owner_chains.items.length, 1);
  return record.owner_chains.items[0];
@@ -126,8 +126,6 @@ function ownerChain(value: ExecutionInventoryV1): OwnerChain {
 test('actual public producer converges with the production adapter on native identity, parent qualifiers, acceptance and degraded coverage', async () => {
  const f = await fixture();
  try {
-  const responseSchema = JSON.parse(await readFile(join(f.context.toolkit, 'references/execution-inventory-v1.schema.json'), 'utf8'));
-  const validateResponse = ajv().compile(responseSchema);
   const observedRoots = [join(f.workspace, '.work-bundle'), f.runtime, join(f.config, 'bootstrap.yaml'), join(f.config, 'registry/projects.yaml')];
   const before = await fileSnapshot(observedRoots);
   const summary = await readExecutionInventory(f.context, 'summary');
@@ -140,8 +138,12 @@ test('actual public producer converges with the production adapter on native ide
   // Independently establish that this is a valid real producer response before
   // the adapter's semantic admission, so a malformed test fixture cannot mimic
   // the parent-qualifier regression.
-  const bytes = await boundedCommand('uv', ['run', '--python', '3.13', '--script', join(f.context.toolkit, 'scripts/orch.py'), 'execution-inventory', '--workspace-root', f.workspace, '--config-root', f.config, '--repository-id', repositoryId, '--detail', 'owners'], { cwd: f.workspace, env: { ...repositoryEnvironment(), WORK_BUNDLE_INVOCATION_LOG: '0' } });
-  const actual = JSON.parse(bytes.toString('utf8')) as ExecutionInventoryV1;
+  const bytes = await boundedCommand('uv', ['run', '--python', '3.13', '--script', join(f.context.toolkit, 'scripts/orch.py'), 'execution-inventory', '--workspace-root', f.workspace, '--config-root', f.config, '--repository-id', repositoryId, '--detail', 'owners', ...(summary.schema_version === 2 ? ['--response-version', '2'] : [])], { cwd: f.workspace, env: { ...repositoryEnvironment(), WORK_BUNDLE_INVOCATION_LOG: '0' } });
+  const actual = JSON.parse(bytes.toString('utf8')) as ExecutionInventory;
+  assert.equal(actual.schema_version, summary.schema_version);
+  assert.ok(actual.schema_version === 1 || actual.schema_version === 2);
+  const responseSchema = JSON.parse(await readFile(join(f.context.toolkit, `references/execution-inventory-v${actual.schema_version}.schema.json`), 'utf8'));
+  const validateResponse = ajv().compile(responseSchema);
   assert.ok(validateResponse(actual), 'actual reader emits its maintained schema: ' + JSON.stringify(validateResponse.errors));
   const rawChain = ownerChain(actual);
   assert.equal(rawChain.executor_results.items.length, 1, 'actual native fixture resolves executor references: ' + JSON.stringify({diagnostics:actual.diagnostics,chain:rawChain}));
@@ -172,10 +174,10 @@ test('actual public producer converges with the production adapter on native ide
   assert.deepEqual(await fileSnapshot(observedRoots), before, 'reader must not mutate or touch fixture records, canonical documents, registry or runtime files');
 
   for (const mutate of [
-   (value: ExecutionInventoryV1) => { ownerChain(value).executor_results.items[0].phase_id = 'phase-unrelated'; },
-   (value: ExecutionInventoryV1) => { ownerChain(value).executor_results.items[0].plan_id = 'plan-unrelated'; },
-   (value: ExecutionInventoryV1) => { ownerChain(value).executor_results.items[0].path = ownerChain(value).executor_results.items[0].path.replace('/' + taskId + '/', '/task-unrelated/'); },
-   (value: ExecutionInventoryV1) => { const result = ownerChain(value).accepted_results.items[0]; result.reference.phase_id = phaseId; },
+   (value: ExecutionInventory) => { ownerChain(value).executor_results.items[0].phase_id = 'phase-unrelated'; },
+   (value: ExecutionInventory) => { ownerChain(value).executor_results.items[0].plan_id = 'plan-unrelated'; },
+   (value: ExecutionInventory) => { ownerChain(value).executor_results.items[0].path = ownerChain(value).executor_results.items[0].path.replace('/' + taskId + '/', '/task-unrelated/'); },
+   (value: ExecutionInventory) => { const result = ownerChain(value).accepted_results.items[0]; result.reference.phase_id = phaseId; },
   ]) {
    const malformed = structuredClone(actual); mutate(malformed);
    await assert.rejects(() => validateExecutionInventory(malformed, f.context, 'owners'), /ATTRIBUTION_UNAVAILABLE/, 'allowing valid executor parent metadata must not admit unrelated parents or paths');
