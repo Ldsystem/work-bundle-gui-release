@@ -18,6 +18,7 @@ export function taskCardText(task:TimelineTask):{kind:keyof typeof LINE;text:str
  return [
   {kind:'title',text:task.title},
   {kind:'id',text:task.id+' · '+task.path},
+  {kind:'facts',text:task.repositoryIds===undefined?'Repositories not declared':task.repositoryIds.length?task.repositoryIds.join(' · '):'No repositories'},
   {kind:'purpose',text:task.purpose||'Purpose not declared.'},
   {kind:'facts',text:'Declared status: '+(task.status??'not declared')+' Start estimate → acceptance: '+elapsedLabel(estimate)},
   {kind:'note',text:'Wall-clock estimate including waiting and review. Basis: '+(estimate?.basis??'Endpoints unavailable.')},

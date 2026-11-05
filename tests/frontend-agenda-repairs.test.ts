@@ -8,12 +8,35 @@ import TaskTimeline from '../src/components/TaskTimeline.tsx';
 import AgendaView,{PlanningDetail} from '../src/components/AgendaView.tsx';
 import {SpecificationExplorer} from '../src/components/workspace/SpecificationExplorer.tsx';
 import {Overview} from '../src/components/workspace/Overview.tsx';
+import {ArtifactRepositories} from '../src/components/ArtifactRepositories.tsx';
 import {compareArtifacts} from '../src/artifact-order.ts';
 
 const artifact=(id:string,date?:string,status='open'):Artifact=>({id,family:'specification',artifactType:'specification',title:id,schemaVersion:1,status,lifecycle:'active',path:`spec/${id}.md`,data:date?{date_created:date}:{},references:[]});
 const workspace=(specifications:Artifact[]=[]):Workspace=>({id:'workspace-id',slug:'Workspace',available:true,metadata:{},repositories:[],specifications,artifacts:specifications,relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:specifications.length,notes:0,rules:0,credentials:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'available',reason:'',entries:[]},diagnostics:[]});
 const selection={...initialSelection,workspaceId:'workspace-id'};
 const renderSpec=(w:Workspace)=>renderToStaticMarkup(createElement(SpecificationExplorer,{workspace:w,selection,navigate:()=>{},onRead:()=>{}}));
+
+test('root rows omit absent optional purpose text and preserve authored purpose',()=>{
+ const declared={...artifact('spec-purpose'),data:{purpose:'Authored purpose'}};
+ const empty=[undefined,null,'','   '].map((purpose,i)=>({...artifact('spec-empty-'+i),data:{purpose}}));
+ const light={...artifact('light-purpose'),family:'task-plan',artifactType:'task-plan',data:{source_spec_id:null}};
+ const w={...workspace([declared,...empty]),artifacts:[declared,...empty,light]};
+ const html=renderSpec(w);assert.match(html,/Authored purpose/);assert.equal((html.match(/class="clip spec-purpose"/g)??[]).length,1);assert.doesNotMatch(html,/>Unavailable</);
+ const detail=renderToStaticMarkup(createElement(SpecificationExplorer,{workspace:w,selection:{...selection,specificationPath:empty[0].path,specificationFamily:'specification'},navigate:()=>{},onRead:()=>{}}));
+ assert.doesNotMatch(detail,/aria-label="Purpose"/);
+});
+
+test('root catalog includes linked and unbound lightweight plans without resolving their detail context',()=>{
+ const spec=artifact('spec-root');
+ const lights=['linked-light','unbound-light'].map(id=>({...artifact(id),family:'task-plan',artifactType:'task-plan',path:id+'.task-plan.md',data:{}}));
+ const w={...workspace([spec]),artifacts:[spec,...lights]};
+ const html=renderSpec(w);for(const a of lights)assert.ok(html.includes('>'+a.title+'</'));
+ let patch:Partial<typeof selection>={};
+ const tree=SpecificationExplorer({workspace:w,selection,navigate:next=>{patch=next;},onRead:()=>{}});
+ let button:any;walk(tree,node=>{if(node.type==='button'&&node.props.className==='specification-open'&&node.props.children?.[0]?.props?.text==='linked-light')button=node;});
+ assert.ok(button);button.props.onClick();
+ assert.equal(patch.artifactPath,lights[0].path);assert.equal(patch.artifactFamily,'task-plan');assert.equal(patch.specificationPath,'');
+});
 const records=(family:string):PlanningRecord[]=>[
  artifact('settled','2026-10-28','complete'),artifact('old','2026-10-01'),artifact('new','2026-10-27'),artifact('unknown'),artifact('tied','2026-10-27')
 ].map(a=>({artifact:{...a,family},members:[],links:[]}));
@@ -105,4 +128,22 @@ test('visible copy targets retain raw individual values and use sibling controls
  const evidence=artifact('result-id'),record={artifact:{...spec,family:'sprint'},links:[],members:[{reference:{type:'agenda',id:'reference-id'},workspaceId:w.id,state:'available' as const,progress:{acceptedResults:[evidence],closures:[],currentAmendment:false}}]};
  const planning=renderToStaticMarkup(createElement(PlanningDetail,{record,workspace:w,onRead:()=>{},onOpen:()=>{}}));for(const value of [spec.id,'reference-id','result-id'])assert.ok(planning.includes(`data-copy-value="${value}"`));
  for(const html of [catalog,detail,overview,tasks,planning])assertNoNestedCopy(html);
+});
+
+ test('repository labels distinguish undeclared, explicitly empty and unavailable member identities',()=>{
+ const render=(ids:unknown)=>renderToStaticMarkup(createElement(ArtifactRepositories,{ids,members:['member']}));
+ assert.match(render(undefined),/Repositories not declared/);assert.match(render([]),/No repositories/);
+ const html=render(['member','removed']);assert.match(html,/>member</);assert.match(html,/removed · unavailable/);assert.doesNotMatch(html,/Repositories not declared/);
+ });
+
+test('an unbound plan explores an exact related specification and keeps declared member labels',()=>{
+ const spec={...artifact('spec-related'),data:{repository_ids:['member']}};
+ const plan={...artifact('task-plan-unbound'),family:'task-plan',artifactType:'task-plan',path:'unbound.task-plan.md',data:{source_spec_id:null}};
+ const w={...workspace([spec]),metadata:{source_repositories:[{id:'member'}]},artifacts:[spec,plan],relationships:[{source:plan.path,target:spec.path,field:'related_artifacts'}]};
+ const selected={...selection,artifactPath:plan.path,artifactFamily:plan.family};let patch:Partial<typeof selected>={};
+ const tree=SpecificationExplorer({workspace:w,selection:selected,navigate:p=>{patch=p;},onRead:()=>{}});let button:any;
+ walk(tree,node=>{if(node.type==='button'&&node.props.children?.[0]==='Explore ')button=node;});assert.ok(button);button.props.onClick();
+ const opened=renderToStaticMarkup(createElement(SpecificationExplorer,{workspace:w,selection:{...selected,...patch},navigate:()=>{},onRead:()=>{}}));
+ assert.match(opened,/<h1>spec-related<\/h1>/);assert.equal(patch.specificationPath,spec.path);
+ const html=renderToStaticMarkup(tree);assert.doesNotMatch(html,/member · unavailable/);
 });

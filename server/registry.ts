@@ -82,7 +82,7 @@ export class SnapshotReader {
  const members:SourceMember[]=raw.source_repositories.flatMap((repo:any)=>{const local=localRoot(repo);return typeof local==='string'?[{id:String(repo.id),root:local,prefix:repo.workspace_binding?.type==='member'?String(repo.workspace_binding.name):''}]:[]});
  const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=kind==='detail'||kind==='overview'||kind==='credentials';
  const [graph,notes,localRules,repositories,credentials,ordering]=await Promise.all([
- graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[]}),
+ graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,includeTaskPlans:kind==='specifications',expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[]}),
  notesLoaded?readNotes(c.root,store,kind!=='knowledge'&&kind!=='detail'):Promise.resolve({notes:[],diagnostics:[],available:false}),
  rulesLoaded?readScope(c.root,'.work-bundle/rules/index.yaml','workspace',id):Promise.resolve({rules:[],available:false,diagnostics:[]}),
  summary||kind==='detail'?Promise.all(raw.source_repositories.map((repo:any)=>repository(String(repo.id),localRoot(repo)))):Promise.resolve([]),

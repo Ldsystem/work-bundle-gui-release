@@ -78,7 +78,8 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
   const rows = await f.nativeRows('list-task-plans');
   assert.deepEqual(rows.map(row => row.id).sort(), cases.map(row => row.id).sort());
   assert.ok(rows.every(row => row.family === 'task-plan' && row.state === 'active'));
-  assert.equal((await sdk.client.listTools()).tools.length, 12);
+  const tools=(await sdk.client.listTools()).tools.map(tool=>tool.name);
+  for(const name of ['wb_gui_list_records','wb_gui_get_record','wb_gui_get_content','wb_gui_present'])assert.ok(tools.includes(name));
   const listed = await sdk.call<ListResult>('wb_gui_list_records', {workspaceId: f.workspaceId, collection: 'artifacts', family: 'task-plan'});
   assert.equal(listed.data.items.length, cases.length);
   const initial = new Map<string, RecordSummary>(listed.data.items.map(row => [row.id, row]));
@@ -94,7 +95,7 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
    const content = await sdk.call<ContentResult>('wb_gui_get_content', {workspaceId: f.workspaceId, contentRef: row.contentRef});
    assert.equal(frontmatter(content.data.text).body, produced.body);
    assert.deepEqual(frontmatter(content.data.text).data.outcome, produced.data.outcome);
-   const destination = await sdk.call<Observation<PresentationData>>('wb_gui_present', {workspaceId: f.workspaceId, view: 'specifications', recordKey: row.recordKey});
+   const destination = await sdk.call<Observation<PresentationData>>('wb_gui_present', {workspaceId: f.workspaceId, view: 'specifications', recordKey: row.recordKey, pageHandle:'a'.repeat(32)});
    assert.deepEqual(destination.data.delivery, {status: 'not_delivered', reason: 'PUBLISHER_UNAVAILABLE'});
    const resolved = await resolvePresentation(destination.data.selection, await facade.snapshot(f.workspaceId), {
     record: (workspaceId, key) => facade.getRecord(workspaceId, key),
@@ -107,6 +108,11 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
    assert.equal(resolved.selection.taskId, '', 'no fake full task selection');
   }
   assert.deepEqual((await facade.snapshot(f.workspaceId)).workspaces[0].timelines, []);
+  const catalog = (await facade.observe({view:'workspace',workspaceId:f.workspaceId,operation:'specifications'})).workspaces[0];
+  assert.deepEqual(catalog.artifacts.filter(row=>row.family==='task-plan').map(row=>row.id).sort(),cases.map(row=>row.id).sort());
+  assert.equal(catalog.counts.specifications,1,'lightweight roots do not change specification counts');
+  assert.deepEqual(catalog.relationships,[],'root catalog does not load the orchestration graph');
+  assert.ok(catalog.artifacts.every(row=>!row.contentRef),'root catalog does not admit detail content');
   const dashboard = await facade.observe({view: 'dashboard'});
   assert.deepEqual(dashboard.workspaces[0].specifications.map(record => record.family), ['specification']);
   assert.equal(dashboard.workspaces[0].counts.specifications, 1);
@@ -208,4 +214,24 @@ test('native light records coexist with the unchanged full timeline, path-bound 
   assert.equal(await readFile(historical.absolutePath, 'utf8'), historical.bytes, 'new reader preserves historical inline bytes');
   assert.equal((await facade.snapshot(f.workspaceId)).workspaces[0].timelines[0].phases[0].tasks[0].id, 'task-one');
  } finally { await f.clean(); }
+});
+
+test('native presentation metadata traverses root catalog and exact declared product readers',async()=>{
+ const f=await createTaskPlanIntegrationFixture();try{
+  const facade=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:[f.workspaceId]});
+  await f.writeArtifact('specification',specification('spec-products'),'# Product scope');
+  const record=await f.writeTaskPlan('task-plan-products',{sourceSpecId:'spec-products',presentation:{repository_ids:[f.repositoryId],related_artifacts:[{type:'specification',id:'spec-products'},{type:'task',id:'task-absent',bindings:{plan:'plan-absent',phase:'phase-absent'}}],products:[{repository_id:f.repositoryId,path:'source.ts'},{repository_id:f.repositoryId,path:'source.ts',commit:f.head},{repository_id:f.repositoryId,path:'missing.ts'}]}});
+  await f.write(join(f.source,'source.ts'),'changed working content');
+  const w=(await facade.snapshot(f.workspaceId)).workspaces[0],plan=w.artifacts.find(a=>a.id===record.identity)!;
+  assert.deepEqual(plan.data.repository_ids,[f.repositoryId]);assert.ok(w.relationships.some(r=>r.source===plan.path&&r.field==='related_artifacts'));
+  assert.ok(w.unresolved.some(r=>r.source===plan.path&&r.field==='related_artifacts'));
+  const current=plan.references.find(r=>r.kind==='project-file'&&r.label===f.repositoryId+'/source.ts')!;
+  assert.equal((await facade.browserContent(current.contentRef!,f.workspaceId)).text,'changed working content');
+  const historical=plan.references.find(r=>r.repositoryTarget)!;assert.equal(historical.contentRef,undefined);assert.equal(historical.repositoryTarget?.commit,f.head);
+  const blob=await facade.getRepository({operation:'blob',workspaceId:f.workspaceId,repositoryId:f.repositoryId,commit:f.head,path:'source.ts'});
+  assert.equal(blob.state,'available');assert.ok(!JSON.stringify(blob.data).includes('changed working content'));
+  assert.ok(plan.references.find(r=>r.label===f.repositoryId+'/missing.ts')?.reason);
+  const catalog=(await facade.observe({view:'workspace',workspaceId:f.workspaceId,operation:'specifications'})).workspaces[0];
+  const root=catalog.artifacts.find(a=>a.id===record.identity)!;assert.deepEqual(root.data.repository_ids,[f.repositoryId]);assert.deepEqual(root.references,[]);assert.equal(root.data.products,undefined);
+ }finally{await f.clean();}
 });

@@ -1,4 +1,5 @@
 import {activityTimestamp} from '../shared/observation.ts';
+import {taskPlanPresentation} from './task-plan-presentation.ts';
 import { readdir } from 'node:fs/promises';
 import { dirname, relative, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -32,16 +33,26 @@ export function buildRelationships(artifacts:Artifact[],catalog:Catalog):{relati
  return {relationships,unresolved};
 }
 export interface SourceMember { id:string; root:string; prefix:string }
-export interface GraphReadOptions {catalogOnly?:boolean;expandFiles?:boolean}
+export interface GraphReadOptions {catalogOnly?:boolean;includeTaskPlans?:boolean;expandFiles?:boolean}
 export async function readOrchestration(root:string,toolkit:string,loaded:{catalog:Catalog;path:string},store:ContentStore,members:SourceMember[]=[],workspaceId?:string,options:GraphReadOptions={}):Promise<{artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];diagnostics:Diagnostic[]}> {
  const ajv=new (Ajv2020 as unknown as new(options:unknown)=>any)({strict:false,allErrors:false});(addFormats as unknown as (ajv:any)=>void)(ajv);
  const artifacts:Artifact[]=[],diagnostics:Diagnostic[]=[];const base=dirname(loaded.path);
- for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root'&&(!options.catalogOnly||['specification','outline-specification'].includes(f.name)))){let validate;try{validate=ajv.compile(JSON.parse(await safeRead(toolkit,base+'/'+f.schema.path)))}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
+ const schemas=new Set<string>();
+ const registerSchema=async(name:string):Promise<void>=>{
+  if(schemas.has(name))return;
+  if(!/^[a-z0-9-]+\.schema\.json$/.test(name))throw Error('SCHEMA_UNAVAILABLE');
+  const schema=JSON.parse(await safeRead(toolkit,base+'/'+name));schemas.add(name);
+  const dependencies=new Set<string>();
+  const visit=(value:unknown):void=>{if(!value||typeof value!=='object')return;for(const [key,child] of Object.entries(value)){if(key==='$ref'&&typeof child==='string'&&!child.startsWith('#'))dependencies.add(child.split('#')[0]);else visit(child);}};
+  visit(schema);for(const dependency of dependencies)await registerSchema(dependency);
+  ajv.addSchema(schema,name);
+ };
+ for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root'&&(!options.catalogOnly||['specification','outline-specification'].includes(f.name)||options.includeTaskPlans&&f.name==='task-plan'))){let validate;try{await registerSchema(f.schema.path);validate=ajv.getSchema(f.schema.path)}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
  const prefix=f.locator.template.split('{')[0].replace(/\/$/,'');const candidates=await filesWithin(root,prefix);const escaped=f.locator.template.split(/(\{[a-z_]+\})/).map(part=>part.startsWith('{')?'(?<'+part.slice(1,-1)+'>[^/]+)':part.replace(/[.*+?^$()|[\]\\]/g,'\\$&')).join('');const pattern=new RegExp('^'+escaped+'$');
  for(const path of candidates.slice(0,5000)){const match=pattern.exec(path);if(!match)continue;try{const raw=await safeRead(root,path);const data=f.representation==='yaml'?parse(raw):frontmatter(raw).data;if(!data||!validate(data)||!match.groups||data[f.identity.field]!==match.groups.id||!f.lifecycle.states.includes(match.groups.state))throw new Error();for(const b of f.relationships.bindings){if(match.groups[b.name]&&data[b.field]!==match.groups[b.name])throw new Error()}
  if(['agenda','sprint'].includes(f.name)){if(!workspaceId||data.workspace_id!==workspaceId||data.last_updated<data.date_created||f.name==='sprint'&&data.start_date&&data.end_date&&data.end_date<data.start_date)throw new Error()}
  const ref=options.catalogOnly?undefined:store.register(root,path,'artifact',String(data.title??data.name??data.id));const references:Reference[]=[];
- data.__digest=createHash('sha256').update(raw).digest('hex');const projected=options.catalogOnly?Object.fromEntries(['id','date_created','last_updated','purpose','component','version'].filter(k=>data[k]!==undefined).map(k=>[k,data[k]])):data;artifacts.push({id:data.id,family:f.name,artifactType:data.artifact_type,title:String(data.title??data.name??data.goal??data.id),schemaVersion:data.schema_version,status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:match.groups.state,path,contentRef:ref,data:projected,references});}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path})}}
+ data.__digest=createHash('sha256').update(raw).digest('hex');const projected=options.catalogOnly?Object.fromEntries(['id','date_created','last_updated','purpose','component','version','repository_ids'].filter(k=>data[k]!==undefined).map(k=>[k,data[k]])):data;artifacts.push({id:data.id,family:f.name,artifactType:data.artifact_type,title:String(data.title??data.name??data.goal??data.id),schemaVersion:data.schema_version,status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:match.groups.state,path,contentRef:ref,data:projected,references});}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path})}}
  }
  // Never choose one lifecycle location for duplicate family IDs within a binding namespace.
  const duplicates=new Set<string>();const key=(a:Artifact)=>[a.family,a.id,...(loaded.catalog.families.find(f=>f.name===a.family)?.locator.variables??[]).filter(v=>!['id','state'].includes(v)).map(v=>a.data[(loaded.catalog.families.find(f=>f.name===a.family)?.relationships.bindings??[]).find(b=>b.name===v)?.field??v])].join(':');const seen=new Set<string>();for(const a of artifacts){if(seen.has(key(a)))duplicates.add(key(a));seen.add(key(a))}const unique=artifacts.filter(a=>!duplicates.has(key(a)));for(const a of artifacts.filter(a=>duplicates.has(key(a))))diagnostics.push({code:'ARTIFACT_DUPLICATE',message:'Duplicate artifact identity',source:a.path});
@@ -65,7 +76,9 @@ export async function readOrchestration(root:string,toolkit:string,loaded:{catal
    artifact.references.push({label:p,kind:'project-file',sourceScope:selected?.scope??(explicit.length===1?explicit[0].id:'workspace'),contentRef:selected?.ref,...(!selected?{reason:'Declared file unavailable, ambiguous, or excluded'}:{})});
   }
  }
- return {artifacts:unique,...buildRelationships(unique,loaded.catalog),diagnostics};
+ const graph=buildRelationships(unique,loaded.catalog);
+ if(workspaceId){const presentation=taskPlanPresentation(unique,loaded.catalog,workspaceId,store,members,options.expandFiles!==false);graph.relationships.push(...presentation.relationships);graph.unresolved.push(...presentation.unresolved);}
+ return {artifacts:unique,...graph,diagnostics};
 }
 
 /** Index metadata is a derived ordering hint only. It never registers content,
@@ -123,7 +136,7 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
     }
     for(const category of categories){const seen=new Set<string>();category.items=category.items.filter(i=>{const key=i.type+'\0'+i.path;if(seen.has(key))return false;seen.add(key);return true});}
     const metadata=[recordedTimestamp(task.data.date_created,'date_created','Task creation date',task.path),recordedTimestamp(task.data.last_updated,'last_updated','Task metadata update date',task.path)].filter((t):t is RecordedTimestamp=>t!==null);
-    return {id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose:String(task.data.goal??(task.data.truth_basis as Record<string,unknown>|undefined)?.purpose??''),status:task.status,order:Number(task.data.order),timing:aggregateTaskTiming(task.id,plan.id,[],metadata),elapsedEstimate:taskElapsedEstimate(task,artifacts,relationships),categories};
+    return {...(Array.isArray(task.data.repository_ids)?{repositoryIds:task.data.repository_ids as string[]}:{}),id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose:String(task.data.goal??(task.data.truth_basis as Record<string,unknown>|undefined)?.purpose??''),status:task.status,order:Number(task.data.order),timing:aggregateTaskTiming(task.id,plan.id,[],metadata),elapsedEstimate:taskElapsedEstimate(task,artifacts,relationships),categories};
    })}));
   return [{id:plan.id,path:plan.path,specificationId:specification.id,title:plan.title,status:plan.status,ordering:'canonical' as const,phases}];
  });

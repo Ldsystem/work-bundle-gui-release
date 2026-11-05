@@ -14,12 +14,13 @@ export function planningRecordFragment(link:PlanningLink):string {if(!link.recor
 
 /** Only a declared null is unbound. Exact source links retain their optional
  * outline context; the retained plan outcome does not settle that outline. */
-export function taskPlanContext(w:Workspace,plan:Artifact):{root:Artifact|null;source:Artifact|null;breadcrumbs:string[]} {
+export function taskPlanContext(w:Workspace,plan:Artifact):{root:Artifact|null;source:Artifact|null;breadcrumbs:string[];sourceUnavailable?:boolean} {
  const links=w.relationships.filter(relation=>relation.source===plan.path&&relation.field==='source_spec_id');
  if(plan.data.source_spec_id===null){if(links.length)throw new Error('TARGET_UNAVAILABLE');return {root:null,source:null,breadcrumbs:[plan.path]};}
- if(typeof plan.data.source_spec_id!=='string'||links.length!==1)throw new Error('TARGET_UNAVAILABLE');
+ if(typeof plan.data.source_spec_id!=='string')throw new Error('TARGET_UNAVAILABLE');
+ if(links.length!==1)return {root:null,source:null,breadcrumbs:[plan.path],sourceUnavailable:true};
  const source=exactArtifact(w.specifications,links[0].target,'specification');
- if(!source||source.id!==plan.data.source_spec_id)throw new Error('TARGET_UNAVAILABLE');
+ if(!source||source.id!==plan.data.source_spec_id)return {root:null,source:null,breadcrumbs:[plan.path],sourceUnavailable:true};
  const groups=w.relationships.filter(relation=>relation.target===source.path&&relation.field==='stages.specification_id');
  const outline=groups.length===1?exactArtifact(w.specifications,groups[0].source,'outline-specification'):undefined;
  const root=outline??source;

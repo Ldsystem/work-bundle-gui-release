@@ -1,7 +1,7 @@
 export type Availability = 'available' | 'unavailable';
 export interface Diagnostic { code: string; message: string; source?: string }
 export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule'; path?: string; repositoryId?: string; historyAvailable?: boolean; links?: ContentLink[]; description?:string; metadata?:Record<string,unknown> }
-export interface Reference { label: string; kind: string; sourceScope?:string; contentRef?: string; reason?: string }
+export interface Reference { label: string; kind: string; sourceScope?:string; contentRef?: string; reason?: string;artifactTarget?:{path:string;family:string};repositoryTarget?:{repositoryId:string;path:string;commit:string} }
 export interface Artifact { recordKey?:string; id: string; family: string; artifactType: string; title: string; schemaVersion: number; status: string | null; lifecycle: string; path: string; contentRef?: string; data: Record<string,unknown>; references: Reference[] }
 export interface Relationship { source: string; target: string; field: string; stageId?: string }
 export interface Unresolved { source: string; field: string; targetId: string; reason: string }
@@ -22,7 +22,7 @@ export interface ExecutionInterval { taskId:string; planId:string; source:string
 export interface TaskTiming { state:'available'|'partial'|'unavailable'; totalMs:number|null; basis:string; intervals:ExecutionInterval[]; timestamps:RecordedTimestamp[]; sources:string[] }
 export interface TaskItem { id:string; label:string; type:string; sourceScope:string; path:string; availability:Availability; contentRef?:string; reason?:string }
 export interface TaskCategory { kind:'artifacts'|'knowledge'|'project-files'; items:TaskItem[] }
-export interface TimelineTask { id:string; path:string; planId:string; phaseId:string; title:string; purpose:string; status:string|null; order:number; timing:TaskTiming;elapsedEstimate?:ElapsedEstimate; categories:TaskCategory[] }
+export interface TimelineTask { repositoryIds?:string[]; id:string; path:string; planId:string; phaseId:string; title:string; purpose:string; status:string|null; order:number; timing:TaskTiming;elapsedEstimate?:ElapsedEstimate; categories:TaskCategory[] }
 export interface TimelinePhase { id:string; path:string; title:string; status:string|null; order:number; tasks:TimelineTask[] }
 export interface TimelinePlan { id:string; path:string; specificationId:string; title:string; status:string|null; ordering:'canonical'; phases:TimelinePhase[] }
 export interface GitCommit { id:string; date:string; subject:string }

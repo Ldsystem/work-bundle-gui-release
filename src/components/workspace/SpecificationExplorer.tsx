@@ -12,19 +12,22 @@ import {Clip} from '../viz/Clip.tsx';
 import {Copyable} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 import {StackedBar} from '../viz/StackedBar.tsx';
+import {ArtifactRepositories,declaredRepositoryIds} from '../ArtifactRepositories.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
 
 const declared=(value:string|null|undefined)=>value??'Not declared';
+const purposeText=(artifact:Artifact)=>typeof artifact.data.purpose==='string'&&artifact.data.purpose.trim()?artifact.data.purpose:undefined;
 const factKeys=['quality_gate','qualification','completion','acceptance_review','execution'];
 const lifecycleTone=(lifecycle:string|null):Tone=>lifecycle==='active'?'cyan':lifecycle==='archived'?'blue':lifecycle==='superseded'?'purple':'muted';
 
 /** Declared facts as badges; inside a button the clipped values reveal on hover or the row's keyboard focus. */
-function ArtifactFacts({artifact:a,inButton=false}:{artifact:Artifact;inButton?:boolean}){
+function ArtifactFacts({artifact:a,inButton=false,members=[]}:{artifact:Artifact;inButton?:boolean;members?:string[]}){
  return <div className="artifact-facts">
   <Badge tone={statusTone(a.status)} dot><span className="sr-only">Declared status: </span>{declared(a.status)}</Badge>
   <Chip><span className="sr-only">Lifecycle location: </span>{a.lifecycle}</Chip>
   <Chip mono><span className="sr-only">Type: </span>{a.artifactType}</Chip>
   <Chip mono>schema {a.schemaVersion}</Chip>
+  {['specification','outline-specification','root-plan','phase','task','task-plan'].includes(a.family)&&<ArtifactRepositories ids={a.data.repository_ids} members={members}/>}
   {factKeys.filter(key=>a.data[key]!==undefined).map(key=><Clip key={key} className="fact-chip" text={key+': '+observed(a.data[key])} focusable={!inButton}/>)}
  </div>;
 }
@@ -53,6 +56,7 @@ function TaskPlanOutcome({artifact}:{artifact:Artifact}){
 }
 
 export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{workspace:Workspace;selection:Selection;navigate:(p:Partial<Selection>)=>void;onRead:(t:ViewerTarget)=>void}){
+ const roots=[...w.specifications,...w.artifacts.filter(a=>a.family==='task-plan')];
  const specification=exactArtifact(w.specifications,selection.specificationPath,selection.specificationFamily,selection.specificationId);
  const artifact=selection.artifactPath?exactArtifact(w.artifacts,selection.artifactPath,selection.artifactFamily):undefined;
  let context:ReturnType<typeof taskPlanContext>|undefined;
@@ -60,30 +64,33 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
  const hasSpecification=!!(selection.specificationId||selection.specificationPath||selection.specificationFamily);
  const invalidContext=artifact?.family==='task-plan'&&(!context||hasSpecification&&![context.root,context.source].some(owner=>owner&&owner.path===specification?.path));
  const unbound=artifact?.family==='task-plan'&&context?.root===null&&!hasSpecification;
- const root=context?.root??specification??(unbound?artifact:undefined);
+ const root=context?.root??specification??(!hasSpecification?artifact:undefined);
  const explore=(a:Artifact,trail:string[]=selection.breadcrumbs)=>{
   if(a.family==='task-plan'){
    const context=taskPlanContext(w,a);
    navigate({...clearExploration,specificationId:context.root?.id??'',specificationPath:context.root?.path??'',specificationFamily:context.root?.family??'',artifactPath:a.path,artifactFamily:a.family,breadcrumbs:context.breadcrumbs});return;
   }
+  let owner:Artifact|undefined=a;const seen=new Set<string>();
+  while(owner&&!w.specifications.includes(owner)&&!seen.has(owner.path)){seen.add(owner.path);const edges=w.relationships.filter(r=>r.source===owner!.path&&['source_spec_id','plan_id','phase_id','task_id'].includes(r.field));const targets=[...new Set(edges.map(r=>r.target))];owner=targets.length===1?w.artifacts.find(item=>item.path===targets[0]):undefined;}
+  const specOwner=owner&&w.specifications.includes(owner)?owner:undefined;
   const plan=w.timelines.find(p=>p.phases.some(ph=>ph.tasks.some(t=>t.path===a.path)));const phase=plan?.phases.find(ph=>ph.tasks.some(t=>t.path===a.path));const task=phase?.tasks.find(t=>t.path===a.path);
-  navigate({recordKey:'',specificationKey:'',taskKey:'',artifactPath:a.path,artifactFamily:a.family,breadcrumbs:[...trail.filter(p=>p!==a.path),a.path],itemRef:'',stageId:'',...(task?{taskId:task.id,taskPath:task.path,planPath:plan!.path,phasePath:phase!.path}:{})});
+  navigate({...clearExploration,specificationId:specOwner?.id??'',specificationPath:specOwner?.path??'',specificationFamily:specOwner?.family??'',artifactPath:a.path,artifactFamily:a.family,breadcrumbs:[...trail.filter(p=>p!==a.path),a.path],itemRef:'',stageId:'',...(task?{taskId:task.id,taskPath:task.path,planPath:plan!.path,phasePath:phase!.path}:{})});
  };
- const openRoot=(a:Artifact)=>navigate({...clearExploration,specificationId:a.id,specificationPath:a.path,specificationFamily:a.family,breadcrumbs:[a.path]});
+ const openRoot=(a:Artifact)=>navigate({...clearExploration,...(a.family==='task-plan'?{artifactPath:a.path,artifactFamily:a.family}:{specificationId:a.id,specificationPath:a.path,specificationFamily:a.family}),breadcrumbs:[a.path]});
  if(!root||invalidContext)return <div className="workspace-view">
   <div className="page-heading view-heading"><h1>Specifications</h1></div>
   {(selection.specificationId||selection.specificationPath)&&!specification&&<p className="warning">Exact selected specification unavailable in this workspace.</p>}
   {selection.artifactFamily==='task-plan'&&<p className="warning">Exact selected task plan or its declared source unavailable in this workspace.</p>}
-  <HudPanel id="specifications" title="Admitted specifications" icon={FileText} aside={<Badge tone="blue">{w.specifications.length} specifications</Badge>}>
+  <HudPanel id="specifications" title="Orchestration roots" icon={FileText} aside={<Badge tone="blue">{roots.length} roots</Badge>}>
    {w.specifications.length>0&&<SpecificationSummary specifications={w.specifications}/>}
-   <div className="bounded-list specifications-list">{w.specifications.length?[...w.specifications].sort(compareArtifacts).map(a=><div className="specification-row" key={a.family+a.path}>
+   <div className="bounded-list specifications-list">{roots.length?[...roots].sort(compareArtifacts).map(a=><div className="specification-row" key={a.family+a.path}>
     <div className="grow spec-row-main">
      <span className="spec-row-title"><button className="specification-open" onClick={()=>openRoot(a)}><Clip text={a.title} className="catalog-title" focusable={false}/><ChevronRight size={18} aria-hidden="true"/></button><Copyable value={a.id} className="record-id"/></span>
      <span className="file-path">{a.family} · <Copyable value={a.path}/></span>
-     <ArtifactFacts artifact={a}/>
-     <Clip text={observed(a.data.purpose)} className="spec-purpose"/>
+     <ArtifactFacts artifact={a} members={declaredRepositoryIds(w.metadata)}/>
+     {purposeText(a)&&<Clip text={purposeText(a)!} className="spec-purpose"/>}
     </div>
-   </div>):<p className="empty">No admitted specifications available.</p>}</div>
+   </div>):<p className="empty">No admitted orchestration roots available.</p>}</div>
   </HudPanel>
   <Diagnostics workspace={w}/>
  </div>;
@@ -107,8 +114,9 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
    <h1>{selected.title}</h1>
    <p className="mono"><Copyable value={selected.id}/></p>
    <p className="file-path">{selected.family} · <Copyable value={selected.path}/></p>
-   <ArtifactFacts artifact={selected}/>
-   {selected.family!=='task-plan'&&<p className="spec-purpose-full" role="region" aria-label="Purpose" tabIndex={0}>{observed(selected.data.purpose)}</p>}
+   {context?.sourceUnavailable&&<p className="warning">Declared source specification unavailable.</p>}
+   <ArtifactFacts artifact={selected} members={declaredRepositoryIds(w.metadata)}/>
+   {selected.family!=='task-plan'&&purposeText(selected)&&<p className="spec-purpose-full" role="region" aria-label="Purpose" tabIndex={0}>{purposeText(selected)}</p>}
    {selected.contentRef&&<button onClick={()=>onRead({ref:selected.contentRef!,label:selected.title,type:selected.artifactType,scope:'workspace',workspaceId:w.id})}>Read {selected.family}</button>}
   </div>
   {selected.family==='task-plan'&&<TaskPlanOutcome artifact={selected}/>}
@@ -128,7 +136,7 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
     </div>
    </li>;})}</ol>:<p className="empty">No stages declared.</p>}
   </HudPanel>}
-  {(selected.artifactType!=='outline-specification'&&selected.family==='specification'||['root-plan','phase','task'].includes(selected.family))&&<TaskTimeline plans={selected.family==='root-plan'?plans.filter(p=>p.path===selected.path):selected.family==='phase'?plans.filter(p=>p.phases.some(ph=>ph.path===selected.path)):selected.family==='task'?plans.filter(p=>p.phases.some(ph=>ph.tasks.some(t=>t.path===selected.path))):plans} selection={selection} navigate={navigate}/>}
+  {(selected.artifactType!=='outline-specification'&&selected.family==='specification'||['root-plan','phase','task'].includes(selected.family))&&<TaskTimeline repositoryMembers={declaredRepositoryIds(w.metadata)} plans={selected.family==='root-plan'?plans.filter(p=>p.path===selected.path):selected.family==='phase'?plans.filter(p=>p.phases.some(ph=>ph.path===selected.path)):selected.family==='task'?plans.filter(p=>p.phases.some(ph=>ph.tasks.some(t=>t.path===selected.path))):plans} selection={selection} navigate={navigate}/>}
   {selected.path!==root.path&&selected.family!=='task-plan'&&<details className="disclosure"><summary>Declared {selected.family} detail</summary><div className="disclosure-body"><pre>{JSON.stringify(selected.data,null,2)}</pre></div></details>}
   <HudPanel id="relations" title="Declared relations" icon={Network} aside={<Badge tone="muted">{relations.length} relations</Badge>}>
    <ul className="bounded-list relation-list">{relations.length?keyed(relations,r=>r.source+'\u0000'+r.field+'\u0000'+r.target+'\u0000'+(r.stageId??'')).map(({key,item:r})=>{const outgoing=r.source===selected.path;const path=outgoing?r.target:r.source;const a=w.artifacts.find(a=>a.path===path);return <li className="relation-row" key={key}>
@@ -136,7 +144,7 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
     <div className="relation-main">
      <strong className="mono">{r.field}{r.stageId&&<> · Stage <Copyable value={r.stageId}/></>}</strong>
      <span className="file-path"><Copyable value={r.source}/> → <Copyable value={r.target}/></span>
-     {a?<><span className="relation-owner"><Clip text={a.title}/> · <Copyable value={a.id}/></span><ArtifactFacts artifact={a}/></>:<p className="warning">Related owner unavailable.</p>}
+     {a?<><span className="relation-owner"><Clip text={a.title}/> · <Copyable value={a.id}/></span><ArtifactFacts artifact={a} members={declaredRepositoryIds(w.metadata)}/></>:<p className="warning">Related owner unavailable.</p>}
     </div>
     {a&&<button onClick={()=>explore(a)}>Explore {a.family}</button>}
    </li>;}):<li className="empty">No exact declared relations.</li>}</ul>
@@ -145,6 +153,8 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
    <ul className="bounded-list relation-list">{keyed(selected.references,r=>r.kind+'\u0000'+r.label+'\u0000'+(r.contentRef??'')).map(({key,item:r})=><li className="relation-row" key={key}>
     <Chip mono>{r.kind}</Chip>
     <div className="relation-main">{['project-file','note'].includes(r.kind)||w.artifacts.some(a=>a.id===r.label||a.path===r.label)||/^[^\s]+\/[^\s]+$/.test(r.label)?<Copyable value={r.label} className="catalog-title"/>:<Clip text={r.label} className="catalog-title"/>}<span className="muted">{r.sourceScope??'scope unavailable'}</span>{r.reason&&<p className="warning">{r.reason}</p>}</div>
+    {r.artifactTarget&&<button onClick={()=>{const a=w.artifacts.find(a=>a.path===r.artifactTarget!.path&&a.family===r.artifactTarget!.family);if(a)explore(a);}}>Explore {r.artifactTarget.family}</button>}
+    {r.repositoryTarget&&<button onClick={()=>navigate({...clearExploration,operation:'repository',...r.repositoryTarget})}>Read revision</button>}
     {r.contentRef&&<button onClick={()=>onRead({ref:r.contentRef!,label:r.label,type:r.kind,scope:r.sourceScope??'workspace',workspaceId:w.id})}>Read</button>}
    </li>)}</ul>
   </HudPanel>}

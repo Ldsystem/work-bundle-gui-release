@@ -113,13 +113,13 @@ export async function createTaskPlanIntegrationFixture() {
    await write(join(workspace, path), bytes);
    return { path, absolutePath: join(workspace, path), bytes };
   };
-  const writeTaskPlan = async (id: string, options: { sourceSpecId?: string; status?: TaskPlanStatus; outcome?: TaskPlanOutcome | null; body?: string } = {}) => {
+  const writeTaskPlan = async (id: string, options: { sourceSpecId?: string; status?: TaskPlanStatus; outcome?: TaskPlanOutcome | null; presentation?:Record<string,unknown>; body?: string } = {}) => {
    const input = join(root, 'inputs', id + '.md');
-   await write(input, '---\n' + yamlText({ outcome: options.outcome ?? null }) + '---\n' + (options.body ?? taskPlanBody));
+   await write(input, '---\n' + yamlText({ outcome: options.outcome ?? null,...options.presentation }) + '---\n' + (options.body ?? taskPlanBody));
    await native('write-task-plan', '--id', id, '--title', 'Native ' + id, '--status', options.status ?? 'draft', '--content-file', input, ...(options.sourceSpecId ? ['--source-spec-id', options.sourceSpecId] : []));
    return native('read-task-plan', '--id', id);
   };
-  return { root, toolkit, workspaceId, repositoryId, workspace, source, config, metadata, registry, loaded, write, yaml, native, nativeRows, writeArtifact, writeTaskPlan, clean: () => rm(root, { recursive: true, force: true }) } as const;
+  return { root, toolkit, workspaceId, repositoryId, workspace, source, head, config, metadata, registry, loaded, write, yaml, native, nativeRows, writeArtifact, writeTaskPlan, clean: () => rm(root, { recursive: true, force: true }) } as const;
  } catch (error) { await rm(root, { recursive: true, force: true }); throw error; }
 }
 
