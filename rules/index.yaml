@@ -1,0 +1,10 @@
+rules:
+  - id: work-bundle-gui-presentation
+    path: work-bundle-gui-presentation.md
+    applies_when:
+      - user asks to show or navigate a WorkBundle workspace overview or artifact as a view, or to visualize that content
+      - user explicitly requests a visual presentation through WorkBundle GUI
+      - agent prepares a user-facing visual presentation of WorkBundle workspace state or artifacts
+    enforcement: must
+    load: conditional
+    requires: []

@@ -1,0 +1,60 @@
+{
+  "name": "work-bundle-gui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "tsx server/index.ts",
+    "dev:web": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test:server": "tsx --test tests/server-*.test.ts",
+    "test:security": "tsx --test tests/server-auth.test.ts tests/server-safe-read.test.ts tests/server-git.test.ts",
+    "account": "node lib/server/account.js",
+    "test:frontend": "tsx --test tests/frontend-*.test.ts tests/dashboard.test.ts tests/dashboard-coverage.test.ts tests/theme.test.ts tests/shell-controls.test.ts tests/time-range.test.ts tests/repository-model.test.ts tests/repository-interactions.test.ts",
+    "mcp": "node lib/server/mcp.js",
+    "build:mcp": "tsx scripts/compile-mcp.ts",
+    "test:mcp": "tsx --test tests/mcp-tools.test.ts tests/mcp-grant.test.ts tests/mcp-workspaces.test.ts",
+    "start": "node lib/server/index.js",
+    "ensure:runtime": "node lib/server/runtime-cli.js",
+    "account:source": "tsx server/account.ts",
+    "build:package": "tsx scripts/build-package.ts",
+    "install:skill": "node lib/scripts/install-skill.js",
+    "test:package": "tsx --test tests/package.test.ts tests/skill-installer.test.ts",
+    "test:interaction": "tsx --test tests/interaction.test.ts tests/presentation.test.ts tests/mcp-tools.test.ts tests/mcp-grant.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.3.1",
+    "@modelcontextprotocol/core": "2.3.1",
+    "@modelcontextprotocol/server": "2.3.1",
+    "@monaco-editor/react": "^4.7.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "fs-native-extensions": "1.5.1",
+    "lucide-react": "^0.468.0",
+    "monaco-editor": "^0.57.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "three": "^0.186.1",
+    "yaml": "^2.6.1",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.186.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "0.28.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^7.0.0"
+  }
+}

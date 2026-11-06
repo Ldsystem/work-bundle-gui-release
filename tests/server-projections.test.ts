@@ -1,0 +1,280 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,rm,readFile,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';import {artifact,familyCatalog,specification} from './fixtures.ts';import {buildRelationships,loadCatalog,readOrchestration} from '../server/orchestration.ts';import {ContentStore} from '../server/safe-read.ts';import {readNotes,readRules,markDuplicateRules,readDefects} from '../server/indexes.ts';
+test('exact parent bindings, lightweight/standalone paths and explicit result digests',()=>{const rows=[artifact('specification','spec-one',{project:'p'}),artifact('specification','spec-two',{project:'p'}),artifact('root-plan','plan-one',{source_spec_id:'spec-one'}),artifact('root-plan','plan-unrelated',{source_spec_id:'spec-two'}),artifact('outline-specification','outline-mixed',{project:'p',schema_version:2,stages:[{id:'stage-light',specification_id:'spec-one',execution_path:'lightweight',closure:{summary:'done'}}]}),artifact('accepted-task-result','accepted-one',{plan_id:'plan-one',task_id:'task-one',executor_result:{id:'result-one',sha256:'expected'},implementation_review:null}),artifact('executor-result','result-one',{plan_id:'plan-one',task_id:'task-one',__digest:'actual'})];const result=buildRelationships(rows,familyCatalog);assert.ok(result.relationships.some(r=>r.source==='root-plan/plan-one'&&r.target==='specification/spec-one'));assert.ok(!result.relationships.some(r=>r.source==='outline-specification/outline-mixed'&&r.target.startsWith('root-plan')));assert.ok(result.unresolved.some(r=>r.targetId==='result-one'));assert.ok(!result.relationships.some(r=>r.source==='root-plan/plan-one'&&r.target==='specification/spec-two'))});
+test('current schema accepts canonical ordinary spec and both outline branches; changes are reread',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-proj-'));try{const dir=join(root,'.work-bundle/orchestration/spec/active');await mkdir(dir,{recursive:true});const path=join(dir,'spec-one.spec.md');await writeFile(path,'---\n'+stringify(specification('spec-one'))+'---\n# One');const toolkit=(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));const catalog=await loadCatalog(toolkit);const store=new ContentStore();let graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts.length,1);assert.equal(graph.artifacts[0].status,'verified');await writeFile(path,'---\n'+stringify({...specification('spec-one'),title:'Changed'})+'---\n# One');graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts[0].title,'Changed');assert.equal(catalog.catalog.families.find(f=>f.name==='outline-specification')!.schema.id,'outline-specification-v2');const schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v2.schema.json'),'utf8'));assert.deepEqual(schema.properties.schema_version.enum,[1,2]);}finally{await rm(root,{recursive:true,force:true})}});
+test('note reachability, declared tags/relations, rule provenance and absent defect index',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-index-'));try{await mkdir(join(root,'.work-bundle/knowledge/notes'),{recursive:true});await writeFile(join(root,'.work-bundle/knowledge/notes/a.md'),'---\nid: note-a\ntitle: 中文标题\nsensitivity: normal\ntags: [tag]\nrelated_notes: [note-b]\n---\nText');await writeFile(join(root,'.work-bundle/knowledge/notes/b.md'),'---\nid: note-b\ntitle: B\nsensitivity: normal\ntags: []\n---\nText');await mkdir(join(root,'rules'));await writeFile(join(root,'rules/index.yaml'),'rules:\n  - id: sample\n    path: body.md\n    applies_when: [editing]\n');await writeFile(join(root,'rules/body.md'),'Body');const store=new ContentStore();const notes=await readNotes(root,store);assert.equal(notes.notes.length,2);assert.equal(notes.notes[0].title,'中文标题');assert.deepEqual(notes.notes[1].tags,[]);assert.deepEqual(notes.notes[0].relations,[{target:'note-b',type:'related_notes'}]);const {rules}=await readRules(root,'rules/index.yaml','toolkit',store);assert.equal(rules[0].status,null);assert.equal(markDuplicateRules([...rules,{...rules[0],scope:'global'}])[0].diagnostics.length,1);assert.equal((await readDefects(root)).diagnostics[0].code,'DEFECT_INDEX_UNAVAILABLE')}finally{await rm(root,{recursive:true,force:true})}});
+
+import { DatabaseSync } from 'node:sqlite';
+import {evidenceLinks} from '../server/references.ts';
+import type {Note} from '../shared/contracts.ts';
+test('typed evidence requires catalog locator namespace and exact optional bindings; duplicate identities never choose a target',async()=>{
+ const {catalog}=await loadCatalog((process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')));
+ const target={...artifact('task','task-shared',{plan_id:'plan-one',phase_id:'phase-one'}),path:'one',contentRef:'1'.repeat(32)};
+ const other={...target,data:{plan_id:'plan-two',phase_id:'phase-two'},path:'two',contentRef:'2'.repeat(32)};
+ const root={...artifact('root-plan','plan-one',{source_spec_id:'spec-one'}),contentRef:'3'.repeat(32)};
+ const admitted=[target,other,root].map(a=>({path:a.path,contentRef:a.contentRef}));
+ const entries=[{type:'task',id:'task-shared',bindings:{plan:'plan-two',phase:'phase-two'},relation:'validates'},{type:'task',id:'task-shared',bindings:{plan:'plan-one'},relation:'validates'},{type:'root-plan',id:'plan-one',relation:'confirms'},{type:'root-plan',id:'plan-one',bindings:{source_spec:'spec-other'},relation:'confirms'},{type:'task',id:'task-shared',bindings:{plan:'plan-one',phase:'phase-one',state:'active'},relation:'validates'}];
+ const linkFor=(rows=entries,artifacts=[target,other,root])=>evidenceLinks({schema_version:2,evidence:rows},'wb-one',catalog,artifacts,[],admitted,[]);
+ const links=linkFor();assert.equal(links[0].contentRef,other.contentRef);assert.equal(links[1].contentRef,undefined);assert.equal(links[2].contentRef,root.contentRef,'semantic parent is optional when not in locator');assert.equal(links[3].contentRef,undefined);assert.equal(links[4].contentRef,undefined);
+ assert.equal(linkFor([entries[0]],[target,other,{...other,path:'duplicate'}])[0].contentRef,undefined);
+ const malformed=[{...entries[0],path:'one'},{...entries[0],extra:true},{...entries[0],bindings:{plan:'plan-two',phase:'phase-two',unknown:'value'}},{...entries[0],relation:'accepts'},{...entries[0],id:'../task-shared'},{...entries[0],type:'plan'}];
+ for(const entry of malformed)assert.equal(linkFor([entry] as typeof entries)[0].contentRef,undefined);
+ assert.equal(evidenceLinks({schema_version:2,evidence:[entries[0]]},'wb-one',undefined,[target,other],[],admitted,[])[0].contentRef,undefined);
+});
+test('canonical note IDs, historical paths, unsupported versions and file metadata stay bounded to independent admission',async()=>{
+ const {catalog}=await loadCatalog((process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')));
+ const note:Note={id:'note-one',title:'One',path:'notes/one.md',metadata:{id:'note-one'},status:null,tags:['kept'],relations:[],contentRef:'n'};
+ const file={path:'member/source.ts',contentRef:'file'},admitted=[{path:note.path,contentRef:note.contentRef},file];
+ const linkFor=(entry:unknown,notes=[note],version:unknown=2)=>evidenceLinks({schema_version:version,evidence:[entry]},'wb-one',catalog,[],notes,admitted,[file]);
+ const ref={type:'source_note',id:'note-one',relation:'derives_from'};
+ assert.equal(linkFor(ref)[0].contentRef,'n');assert.equal(linkFor(ref,[note,{...note,path:'notes/dupe.md'}])[0].contentRef,undefined);
+ assert.equal(linkFor(ref,[{...note,metadata:{}}])[0].contentRef,undefined,'historical display ID is not canonical metadata');assert.equal(linkFor(ref,[])[0].contentRef,undefined,'excluded notes cannot act');
+ assert.equal(linkFor({type:'source_code',path:file.path,relation:'implements'})[0].contentRef,'file');
+ for(const type of ['deployment_record','delivery_record','runtime_observation'])assert.equal(linkFor({type,path:file.path,relation:'observes'})[0].contentRef,'file');
+ for(const path of ['member/undeclared.ts','credentials/credentials.yaml',note.path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'])assert.equal(linkFor({type:'source_code',path,relation:'implements'})[0].contentRef,undefined,path);
+ const legacy={type:'specification',path:'.work-bundle/orchestration/spec/active/spec-one.spec.md',relation:'confirms'};
+ for(const version of [undefined,1,2]){const link=linkFor(legacy,[note],version)[0];assert.match(link.label,/spec-one/);assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
+ assert.equal(linkFor(ref,[note],1)[0].contentRef,undefined);
+ for(const version of [3,null,'2',0]){const link=linkFor({type:'source_code',path:file.path,relation:'implements'},[note],version)[0];assert.equal(link.contentRef,undefined);assert.match(link.reason!,/Unsupported/);}
+ assert.equal(evidenceLinks({evidence:[ref]},'wb-one',catalog,[],[note],admitted,[file])[0].contentRef,undefined,'only absent version defaults to historical v1');
+ assert.deepEqual(evidenceLinks({evidence:[]},'wb-one',catalog,[],[note],admitted,[file]),[],'removed references do not persist');
+ assert.ok(evidenceLinks({schema_version:2,evidence:{}},'wb-one',catalog,[],[],[],[])[0].reason);
+});
+import { readInvocations } from '../server/invocations.ts';
+test('invocations exclude non-numeric durations and malformed safe diagnostics without changing database bytes',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-usage-'));try{await mkdir(join(root,'usage'));const path=join(root,'usage/invocations.sqlite3');const db=new DatabaseSync(path);db.exec('PRAGMA user_version=2; CREATE TABLE invocation(started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');
+ const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?)');
+ insert.run('2026-10-01T00:00:00Z','cli','read',10,'completed',null);insert.run('2026-10-02T00:00:00Z','cli','read',30,'failed',JSON.stringify({version:1,code:'KNOWN_ERROR',message:'原样\nmessage'}));insert.run('2026-10-03T00:00:00Z','mcp','read','wrong','failed',JSON.stringify({version:1,code:42,message:'x'.repeat(2049)}));insert.run('2026-10-04T00:00:00Z','mcp','read',null,'failed',JSON.stringify({version:'1',code:'WRONG',message:'untrusted'}));db.close();
+ const before=await readFile(path);const out=await readInvocations(root);assert.equal(out.state,'available');assert.deepEqual(out.latency,[{command:'read',samples:2,medianMs:20}]);assert.deepEqual(out.failures.map(r=>[r.code,r.message]),[[null,null],[null,null],['KNOWN_ERROR','原样\nmessage']]);assert.deepEqual(await readFile(path),before);
+ await writeFile(path+'-wal','synthetic-active-WAL');assert.equal((await readInvocations(root)).state,'unavailable');assert.deepEqual(await readFile(path),before);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+import { outline,outlineStage,plan,phase,task } from './fixtures.ts';
+test('repository-relative declarations resolve only one safe bound file and preserve explicit member ownership',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-relative-files-'));
+ try{
+  const write=async(path:string,text:string)=>{await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text);};
+  await write('one/apps/source.ts','export const owner="one";');await write('two/apps/source.ts','export const owner="two";');await write('one/apps/unique.ts','export const unique=1;');await write('one/shared.ts','member');await write('shared.ts','workspace');
+  const p='.work-bundle/orchestration/plan/active/plan-files/phase-files/task-files.task.yaml';
+  await write(p,stringify({...task('task-files','plan-files','phase-files',1,['apps/unique.ts','apps/source.ts','one/apps/source.ts','two/apps/missing.ts','shared.ts','credentials/credentials.yaml']),target_files:['apps/unique.ts']}));
+  const store=new ContentStore();const toolkit=(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));const graph=await readOrchestration(root,toolkit,await loadCatalog(toolkit),store,[{id:'one',root:join(root,'one'),prefix:'one'},{id:'two',root:join(root,'two'),prefix:'two'}]);
+  const refs=graph.artifacts.find(a=>a.id==='task-files')!.references;const unique=refs.find(r=>r.label==='apps/unique.ts')!;assert.ok(unique.contentRef);assert.equal(unique.sourceScope,'one');assert.equal((await store.get(unique.contentRef!)).repositoryId,'one');
+  assert.ok(refs.find(r=>r.label==='one/apps/source.ts')!.contentRef);
+  for(const path of ['apps/source.ts','two/apps/missing.ts','shared.ts','credentials/credentials.yaml'])assert.equal(refs.find(r=>r.label===path)!.contentRef,undefined,path);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+import { aggregateTaskTiming,recordedTimestamp,buildTimelines } from '../server/orchestration.ts';
+import { SnapshotReader } from '../server/registry.ts';
+test('catalog resolution stays bound to each internal snapshot and bootstrap failure has no catalog fallback',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-catalog-context-')),config=join(root,'config');
+ const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
+ try{
+  await write(join(root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-one',slug:'One',mode:'single-repository'},source_repositories:[]});
+  await write(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+  await write(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-one':{workspace_root:root}}});
+  const reader=new SnapshotReader({configRoot:config,allowedWorkspaceIds:['wb-one'],deviceBoundOnly:true}),first=await reader.snapshot();
+  const catalog=reader.catalogFor(first);assert.ok(catalog?.families.some(f=>f.name==='task'&&f.locator.variables.includes('phase')));
+  assert.deepEqual(Object.keys(first.contracts.families.find(f=>f.family==='task')!).sort(),['family','schema'],'internal catalog does not expand public snapshot transport');
+  await write(join(config,'bootstrap.yaml'),{work_bundle_root:join(root,'absent')});const failed=await reader.snapshot();
+  assert.equal(reader.catalogFor(failed),undefined);assert.equal(failed.contracts.catalog,'unavailable');assert.equal(reader.catalogFor(first),catalog,'earlier snapshot retains its own catalog context');assert.notEqual(reader.storeFor(first),reader.storeFor(failed));
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { ExecutionInterval, RecordedTimestamp } from '../shared/contracts.ts';
+test('normalized task-bound interval union preserves field/timezone meaning and missing/date-only/partial evidence',()=>{
+ const stamp=(value:string,field:string)=>recordedTimestamp(value,field,field==='start'?'Execution start':'Execution end','explicit synthetic task-bound observation')!;
+ const interval=(start:string,end:string|null,extra:Partial<ExecutionInterval>={}):ExecutionInterval=>({taskId:'task-one',planId:'plan-one',source:'fixture observation',start:stamp(start,'start'),end:end?stamp(end,'end'):null,completeness:end?'complete':'partial',...extra});
+ const metadata=recordedTimestamp('2026-10-01','date_created','Task creation date','task/one')!;
+ const missing=aggregateTaskTiming('task-one','plan-one',[],[metadata]);assert.equal(missing.totalMs,null);assert.equal(missing.state,'unavailable');assert.equal(missing.timestamps[0].field,'date_created');assert.equal(missing.timestamps[0].precision,'date');assert.equal(missing.timestamps[0].timezone,null);assert.equal(missing.timestamps[0].meaning,'Task creation date');
+ const intervals=[interval('2026-10-01T09:00:00+08:00','2026-10-01T09:00:10+08:00'),interval('2026-10-01T01:00:05Z','2026-10-01T01:00:20Z'),interval('2026-10-01T01:00:00Z','2026-10-01T02:00:00Z',{taskId:'task-other'})];const complete=aggregateTaskTiming('task-one','plan-one',intervals,[metadata]);assert.equal(complete.totalMs,20000);assert.equal(complete.state,'available');assert.equal(complete.intervals.length,2);assert.equal(complete.timestamps[1].timezone,'+08:00');assert.equal(complete.timestamps[1].field,'start');
+ const partial=aggregateTaskTiming('task-one','plan-one',[...intervals,interval('2026-10-01T01:00:30Z',null)]);assert.equal(partial.totalMs,20000);assert.equal(partial.state,'partial');
+ const nozone=aggregateTaskTiming('task-one','plan-one',[interval('2026-10-01T01:00:00','2026-10-01T01:00:10')]);assert.equal(nozone.totalMs,null);assert.equal(nozone.state,'partial');assert.equal(nozone.timestamps[0].timezone,null);
+ const date=aggregateTaskTiming('task-one','plan-one',[interval('2026-10-01','2026-10-02')]);assert.equal(date.totalMs,null);assert.equal(date.timestamps[0].precision,'date');
+});
+test('schema-backed canonical ordinary/v1/v2 full/lightweight families, task categories, counts and changed snapshot use explicit sources',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-workspace-'));const config=await mkdtemp(join(tmpdir(),'wb-config-'));const toolkit=(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));const write=async(path:string,text:string)=>{await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text)};const yaml=async(path:string,data:unknown)=>write(path,stringify(data));const md=async(path:string,data:unknown)=>write(path,'---\n'+stringify(data)+'---\n# Example');
+ try{
+  await mkdir(join(root,'member'));await write('member/source.ts','export const initial=1;');const exec=promisify(execFile);const git=async(...args:string[])=>(await exec('git',['--no-optional-locks','-C',join(root,'member'),...args],{env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_AUTHOR_DATE:'2026-10-05T00:00:00Z',GIT_COMMITTER_DATE:'2026-10-05T00:00:00Z'}})).stdout.trim();await git('init','-q');await git('config','user.name','Fixture');await git('config','user.email','fixture@example.invalid');await git('add','source.ts');await git('commit','-qm','Known fixture commit');const head=await git('rev-parse','HEAD');
+  await yaml('.work-bundle/project.yaml',{metadata_version:4,workspace:{id:'fixture-workspace',slug:'Fixture',mode:'multi-repository'},source_repositories:[{id:'member',workspace_binding:{type:'member',name:'member'}}]});
+  await write('.work-bundle/rules/index.yaml','rules:\n  - id: duplicate\n    path: body.md\n    applies_when: [example]\n');await write('.work-bundle/rules/body.md','Rule');
+  await write('.work-bundle/knowledge/notes/note.md','---\nid: note-one\ntitle: Fixture note\nsensitivity: normal\ntags: []\n---\nText');
+  const specPath='.work-bundle/orchestration/spec/active/spec-one.spec.md';await md(specPath,specification('spec-one'));await md('.work-bundle/orchestration/spec/archived/spec-old.spec.md',specification('spec-old'));await md('.work-bundle/orchestration/spec/active/spec-light.spec.md',specification('spec-light'));await md('.work-bundle/orchestration/spec/active/spec-full.spec.md',{...specification('spec-full'),status:'superseded'});await md('.work-bundle/orchestration/spec/active/spec-standalone.spec.md',specification('spec-standalone'));
+  await md('.work-bundle/orchestration/outline/active/outline-v1.outline.md',outline('outline-v1',1,[outlineStage('stage-one','spec-one')]));await md('.work-bundle/orchestration/outline/active/outline-v2.outline.md',outline('outline-v2',2,[outlineStage('stage-full','spec-full',{execution_path:'full'}),outlineStage('stage-light','spec-light',{execution_path:'lightweight'}),outlineStage('stage-missing','spec-missing',{execution_path:'full'})]));
+  const planPath='.work-bundle/orchestration/plan/active/plan-one.plan.yaml';const phasePath='.work-bundle/orchestration/plan/active/plan-one/phase-one.phase.yaml';const taskPath='.work-bundle/orchestration/plan/active/plan-one/phase-one/task-one.task.yaml';await yaml(planPath,plan('plan-one','spec-one'));await yaml(phasePath,phase('phase-one','plan-one',1,['task-one']));await yaml(taskPath,task('task-one','plan-one','phase-one',1,['.work-bundle/knowledge/notes/note.md','member/source.ts','member/missing.ts',specPath]));
+  await mkdir(join(config,'registry'));await mkdir(join(config,'rules'));await writeFile(join(config,'bootstrap.yaml'),stringify({work_bundle_root:toolkit,project_registry:'$work_bundle_config_root/registry/projects.yaml'}));await writeFile(join(config,'registry/projects.yaml'),stringify({projects:[{slug:'unavailable',workspace_root:join(root,'absent')}],device_bindings:{'fixture-workspace':{workspace_root:root,repositories:{member:{project_root:join(root,'member')}}}}}));await writeFile(join(config,'rules/index.yaml'),'rules:\n  - id: duplicate\n    path: body.md\n');await writeFile(join(config,'rules/body.md'),'Rule');
+  const reader=new SnapshotReader({configRoot:config,ttlMs:0});const first=await reader.snapshot();const workspace=first.workspaces.find(w=>w.available)!;assert.ok(workspace);assert.equal(first.workspaces.find(w=>!w.available)?.reason,'Workspace metadata unavailable, unsupported, or inconsistent with device binding');assert.deepEqual(workspace.specificationCounts,{active:5,archived:1,superseded:1,total:7});assert.equal(workspace.counts.notes,1);assert.equal(workspace.counts.credentials,null);assert.equal(workspace.credentials.state,'unavailable');assert.equal(workspace.latestCommit?.repositoryId,'member');assert.equal(workspace.latestCommit?.id,head);assert.deepEqual(workspace.activity,[{date:'2026-10-01',count:7}]);assert.ok(workspace.rules.find(r=>r.id==='duplicate')?.diagnostics.includes('Duplicate rule identity across visible scopes'));assert.equal(first.invocations.state,'unavailable');
+  assert.ok(workspace.unresolved.some(r=>r.targetId==='spec-missing'));assert.equal(workspace.timelines.length,1);const timelineTask=workspace.timelines[0].phases[0].tasks[0];assert.equal(timelineTask.timing.totalMs,null);assert.deepEqual(timelineTask.categories.map(c=>c.kind),['artifacts','knowledge','project-files']);assert.ok(timelineTask.categories[0].items.some(i=>i.type==='specification'));assert.equal(timelineTask.categories[1].items[0].type,'note');assert.ok(timelineTask.categories[2].items.some(i=>i.path==='member/missing.ts'&&i.availability==='unavailable'));const source=timelineTask.categories[2].items.find(i=>i.path==='member/source.ts')!;assert.equal(source.sourceScope,'member');assert.equal((await reader.store.get(source.contentRef!)).repositoryId,'member');
+  assert.ok(!workspace.timelines.some(p=>p.specificationId==='spec-light'));assert.equal(workspace.specifications.find(a=>a.id==='spec-standalone')?.status,'verified');
+  await writeFile(join(config,'rules/index.yaml'),'missing_rules: []');const changed=await reader.snapshot();assert.notEqual(changed.revision,first.revision);assert.equal(changed.workspaces.find(w=>w.available)?.counts.rules,null);assert.ok(changed.diagnostics.some(d=>d.code==='RULE_INDEX_UNAVAILABLE'));const missingRules=await readRules(root,'absent/index.yaml','workspace',new ContentStore());assert.equal(missingRules.available,false);assert.equal(missingRules.diagnostics[0].code,'RULE_INDEX_UNAVAILABLE');
+ }finally{await rm(root,{recursive:true,force:true});await rm(config,{recursive:true,force:true})}
+});
+
+test('current catalog relations expose positive explicit evidence families only on their exact owning task',async()=>{
+ const loaded=await loadCatalog((process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')));
+ const root=artifact('specification','spec-one');const p=artifact('root-plan','plan-one',{source_spec_id:'spec-one',phase_index:[{id:'phase-one',order:1}]});const ph=artifact('phase','phase-one',{plan_id:'plan-one',order:1,task_index:[{id:'task-one',order:1},{id:'task-two',order:2},{id:'task-missing',order:3}]});
+ const one=artifact('task','task-one',{plan_id:'plan-one',phase_id:'phase-one',order:1,date_created:'2026-10-01',last_updated:'2026-10-02'});const two=artifact('task','task-two',{plan_id:'plan-one',phase_id:'phase-one',order:2});one.contentRef='one';one.references=[{label:'.work-bundle/knowledge/notes/one.md',kind:'note',sourceScope:'workspace',contentRef:'note'},{label:'member/source.ts',kind:'project-file',sourceScope:'member',contentRef:'source'},{label:'member/missing.ts',kind:'project-file',sourceScope:'member',reason:'Unavailable'}];
+ const result=artifact('executor-result','result-one',{plan_id:'plan-one',task_id:'task-one',__digest:'result-sha'});result.contentRef='result';const review=artifact('implementation-review','review-one',{plan_id:'plan-one',task_id:'task-one',specification_id:'spec-one',__digest:'review-sha'});review.contentRef='review';const accepted=artifact('accepted-task-result','accepted-one',{plan_id:'plan-one',task_id:'task-one',executor_result:{id:'result-one',sha256:'result-sha'},implementation_review:{id:'review-one',sha256:'review-sha'}});accepted.contentRef='accepted';const other=artifact('executor-result','result-two',{plan_id:'plan-one',task_id:'task-two'});other.contentRef='other';
+ const rows=[root,p,ph,one,two,result,review,accepted,other];const graph=buildRelationships(rows,loaded.catalog);assert.ok(graph.relationships.some(r=>r.source===accepted.path&&r.target===result.path&&r.field==='executor_result'));assert.ok(graph.relationships.some(r=>r.source===accepted.path&&r.target===review.path&&r.field==='implementation_review'));assert.ok(graph.unresolved.some(r=>r.targetId==='task-missing'));
+ const timeline=buildTimelines(rows,graph.relationships);assert.deepEqual(timeline[0].phases[0].tasks.map(t=>t.id),['task-one','task-two']);const categories=timeline[0].phases[0].tasks[0].categories;assert.deepEqual(categories[0].items.map(i=>i.type),['executor-result','implementation-review','accepted-task-result']);assert.ok(!categories[0].items.some(i=>i.id==='result-two'));assert.equal(categories[1].items[0].sourceScope,'workspace');assert.equal(categories[2].items[1].availability,'unavailable');assert.equal(timeline[0].phases[0].tasks[0].timing.timestamps[1].field,'last_updated');
+});
+
+test('toolkit-rendered empty rule index is known empty; absent index remains unavailable',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-empty-rules-'));try{await writeFile(join(root,'index.yaml'),'rules:\n');const read=await readRules(root,'index.yaml','workspace',new ContentStore());assert.equal(read.available,true);assert.deepEqual(read.rules,[]);assert.deepEqual(read.diagnostics,[]);assert.equal((await readRules(root,'missing.yaml','workspace',new ContentStore())).available,false);}finally{await rm(root,{recursive:true,force:true})}
+});
+
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+test('declared related-note body links and paths normalize/deduplicate without reading excluded targets or confidential bodies',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-note-relations-'));const write=async(path:string,text:string)=>{await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text)};
+ const base='.work-bundle/knowledge/notes';const secretPath=join(root,base,'secret.md');const protectedPath=join(root,'credentials/credentials.yaml');const header='---\nid: note-secret\ntitle: Confidential\nsensitivity: confidential\n---\n';
+ try{
+  await write(base+'/team/a.md','---\nid: note-a\ntitle: A\nsensitivity: normal\ntags: [shared]\nrelated_notes: [notes/team/b.md, note-b, note-dupe]\n---\n## Other section\n- [E](../e.md)\n```md\n## Related Notes\n- [E](../e.md)\n```\n<!--\n## Related Notes\n- [E](../e.md)\n-->\n## Context\n### Related Notes\n- [B](b.md)\n- `note-b`\n- note-b\n#### Details\n- [C](../other/c.md)\n- `note-c`\n- [note-e](missing.md)\n- [Secret](../secret.md)\n- [Protected](../../../../credentials/credentials.yaml)\n- [External](https://example.invalid/note-e)\nA prose mention of note-e is not a declared relation.\n- prose mentioning note-e is not an ID declaration\n```md\n- [E](../e.md)\n```\n<!-- - [E](../e.md) -->\n### Next section\n- [E](../e.md)\n');
+  for(const [p,id] of [['team/b.md','note-b'],['other/c.md','note-c'],['e.md','note-e'],['dup/one.md','note-dupe'],['dup/two.md','note-dupe']])await write(base+'/'+p,'---\nid: '+id+'\ntitle: '+id+'\nsensitivity: normal\ntags: [shared]\n---\nBody');
+  await write(base+'/secret.md',header+'SYNTHETIC_CONFIDENTIAL_BODY_CANARY\n## Related Notes\n- note-e');await write('credentials/credentials.yaml','SYNTHETIC_PROTECTED_TARGET_CANARY');
+  const secretPhysical=fs.realpathSync(secretPath),protectedPhysical=fs.realpathSync(protectedPath);const originalOpen=fs.openSync,originalRead=fs.readSync;const paths=new Map<number,string>();let confidentialBytes=0,protectedOpens=0;fs.openSync=((...args:any[])=>{if(String(args[0])===protectedPhysical)protectedOpens++;const fd=(originalOpen as any)(...args);paths.set(fd,String(args[0]));return fd}) as typeof fs.openSync;fs.readSync=((...args:any[])=>{const n=(originalRead as any)(...args);if(paths.get(args[0])===secretPhysical)confidentialBytes+=n;return n}) as typeof fs.readSync;syncBuiltinESMExports();
+  let result:Awaited<ReturnType<typeof readNotes>>;try{result=await readNotes(root,new ContentStore())}finally{fs.openSync=originalOpen;fs.readSync=originalRead;syncBuiltinESMExports()}
+  const source=result.notes.find(n=>n.id==='note-a')!;assert.deepEqual(source.relations,[{target:'note-b',type:'related_notes'},{target:'note-c',type:'related_notes'}]);assert.deepEqual(source.metadata.related_notes,['notes/team/b.md','note-b','note-dupe'],'canonical source metadata is unchanged');assert.ok(result.diagnostics.some(d=>d.code==='NOTE_REFERENCE_UNAVAILABLE'&&d.source===source.path));assert.ok(!result.notes.some(n=>n.id==='note-secret'));assert.equal(confidentialBytes,Buffer.byteLength(header),'confidential source body never read');assert.equal(protectedOpens,0,'linked protected target never opened');assert.ok(!JSON.stringify(result).includes('SYNTHETIC_CONFIDENTIAL_BODY_CANARY'));assert.ok(!JSON.stringify(result).includes('SYNTHETIC_PROTECTED_TARGET_CANARY'));
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('invocation medians take middle values and ranges filter instants inclusively across stored formats while activity stays unfiltered',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-invocation-range-'));try{await mkdir(join(root,'usage'));const path=join(root,'usage/invocations.sqlite3');const db=new DatabaseSync(path);db.exec('PRAGMA user_version=2; CREATE TABLE invocation(started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?)');
+ insert.run('2026-10-01T00:00:00.000000+00:00','cli','a',10,'completed',null);insert.run('2026-10-01T12:00:00Z','cli','a',20,'completed',null);insert.run('2026-10-02T00:00:00+00:00','cli','a',900,'failed',null);insert.run('2026-10-02T00:00:00.500+00:00','mcp','b',10,'completed',null);insert.run('2026-10-03T00:00:00Z','mcp','b',30,'completed',null);insert.run('2026-10-03T00:00:00Z','mcp','c','wrong','completed',null);db.close();const before=await readFile(path);
+ const full=await readInvocations(root);assert.deepEqual(full.latency,[{command:'a',samples:3,medianMs:20},{command:'b',samples:2,medianMs:20},{command:'c',samples:0,medianMs:null}],'odd [10,20,900] and even [10,30] medians');assert.deepEqual(full.overall,{samples:5,medianMs:20});assert.equal(full.range,null);
+ const activity=[{date:'2026-10-01',count:2},{date:'2026-10-02',count:2},{date:'2026-10-03',count:2}];assert.deepEqual(full.activity,activity);assert.match(full.aggregation,/Median of finite non-negative numeric duration_ms/);
+ const ranged=await readInvocations(root,undefined,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.deepEqual(ranged.latency,[{command:'a',samples:2,medianMs:460}],'inclusive bounds match +00:00 and Z forms of one instant');assert.deepEqual(ranged.frequency,[{surface:'cli',command:'a',count:2}]);assert.deepEqual(ranged.overall,{samples:2,medianMs:460});assert.equal(ranged.failures.length,1);
+ assert.deepEqual(ranged.window,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.deepEqual(ranged.activity,activity,'activity ignores the range');assert.deepEqual(ranged.range,{from:'2026-10-01T12:00:00Z',to:'2026-10-02T00:00:00Z'});assert.match(ranged.aggregation,/from 2026-10-01T12:00:00Z to 2026-10-02T00:00:00Z inclusive/);
+ assert.deepEqual((await readInvocations(root,undefined,{from:'2026-10-02T00:00:00.500Z',to:'2026-10-02T00:00:00.500Z'})).latency,[{command:'b',samples:1,medianMs:10}],'millisecond bounds');
+ assert.deepEqual((await readInvocations(root,undefined,{from:'2026-11-01T00:00:00Z',to:'2026-11-02T00:00:00Z'})).overall,{samples:0,medianMs:null});
+ for(const [from,to] of [['2026-10-02T00:00:00Z','2026-10-01T00:00:00Z'],['2026-02-30T00:00:00Z','2026-03-01T00:00:00Z'],['2026-10-01 00:00:00','2026-10-02T00:00:00Z'],['2026-10-01T00:00:00+00:00','2026-10-02T00:00:00Z'],["2026-10-01T00:00:00Z' OR 1=1 --",'2026-10-02T00:00:00Z']])await assert.rejects(()=>readInvocations(root,undefined,{from,to}),/INVALID_RANGE/);
+ assert.deepEqual(await readFile(path),before);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+test('invocation window extrema use chronological order across same-second timestamp spellings',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-invocation-extrema-'));
+ try{
+  await mkdir(join(root,'usage'));const db=new DatabaseSync(join(root,'usage/invocations.sqlite3'));
+  db.exec('PRAGMA user_version=2; CREATE TABLE invocation(started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');
+  const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?)');
+  for(const instant of ['2026-10-02T00:00:00Z','2026-10-02T00:00:00.500Z','2026-10-02T00:00:00.250000+00:00'])insert.run(instant,'cli','read',10,'completed',null);
+  db.close();
+  assert.deepEqual((await readInvocations(root)).window,{from:'2026-10-02T00:00:00Z',to:'2026-10-02T00:00:00.500Z'});
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('selected invocation rows are filtered before aggregates and preserve quoted exact roots; browser default is global',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-invocation-scope-'));try{await mkdir(join(root,'usage'));const db=new DatabaseSync(join(root,'usage/invocations.sqlite3'));db.exec('PRAGMA user_version=2; CREATE TABLE invocation(workspace_root TEXT,started_at_utc TEXT,surface TEXT,command TEXT,duration_ms,state TEXT,failure_diagnostic_json TEXT)');const insert=db.prepare('INSERT INTO invocation VALUES(?,?,?,?,?,?,?)');const a="/synthetic/A'quoted",b='/synthetic/B';
+ insert.run(a,'2026-10-01T00:00:00Z','cli','read',10,'completed',null);insert.run(a,'2026-10-02T00:00:00Z','cli','read',30,'failed',JSON.stringify({version:1,code:'A',message:'literal\nA'}));insert.run(b,'2026-10-09T00:00:00Z','mcp','read',900,'failed',JSON.stringify({version:1,code:'B',message:'B only'}));db.close();
+ const selected=await readInvocations(root,a);assert.deepEqual(selected.window,{from:'2026-10-01T00:00:00Z',to:'2026-10-02T00:00:00Z'});assert.deepEqual(selected.frequency,[{surface:'cli',command:'read',count:2}]);assert.deepEqual(selected.latency,[{command:'read',samples:2,medianMs:20}]);assert.equal(selected.failures[0].code,'A');assert.equal(selected.failures.length,1);assert.equal((await readInvocations(root,b)).latency[0].medianMs,900);assert.deepEqual((await readInvocations(root,'unknown')).frequency,[]);const global=await readInvocations(root);assert.equal(global.latency[0].samples,3);assert.equal(global.failures.length,2);assert.match(global.aggregation,/global/i);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('reader grant excludes ungranted source reads and cache registration before projection',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-reader-scope-')),config=join(root,'config'),a=join(root,'A'),b=join(root,'B');const write=async(p:string,v:unknown)=>{await mkdir(join(p,'..'),{recursive:true});await writeFile(p,stringify(v))};try{for(const [id,p] of [['wb-a',a],['wb-b',b]])await write(join(p,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});await write(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await write(join(config,'registry/projects.yaml'),{device_bindings:{'wb-a':{workspace_root:a},'wb-b':{workspace_root:b}},projects:[]});
+ const original=fs.openSync;let forbidden=0;fs.openSync=((...args:any[])=>{if(String(args[0]).startsWith(b+'/'))forbidden++;return (original as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();let snapshot;try{snapshot=await new SnapshotReader({configRoot:config,allowedWorkspaceIds:['wb-a']}).snapshot()}finally{fs.openSync=original;syncBuiltinESMExports()}assert.deepEqual(snapshot.workspaces.map(w=>w.id),['wb-a']);assert.equal(forbidden,0);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('schema-backed accepted v3 endpoint consumer keeps legacy unavailable and exact task association',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-accepted-consumer-'));const write=async(path:string,data:unknown)=>{await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),stringify(data))};try{const toolkit=(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),catalog=await loadCatalog(toolkit);await mkdir(join(root,'.work-bundle/orchestration/spec/active'),{recursive:true});await writeFile(join(root,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringify(specification('spec-one'))+'---\nSpec');await write('.work-bundle/orchestration/plan/active/plan-one.plan.yaml',plan('plan-one','spec-one'));await write('.work-bundle/orchestration/plan/active/plan-one/phase-one.phase.yaml',phase('phase-one','plan-one',1,['task-one']));await write('.work-bundle/orchestration/plan/active/plan-one/phase-one/task-one.task.yaml',task('task-one','plan-one','phase-one',1));const path='.work-bundle/orchestration/result/accepted/active/plan-one/task-one/accepted-one.accepted-task-result.yaml';const sha='a'.repeat(64);const result={artifact_type:'accepted-task-result',schema_version:3,id:'accepted-one',plan_id:'plan-one',task_id:'task-one',authority_identity:{id:'plan-one',sha256:sha},product_identity:{kind:'worktree',sha256:sha},product_sha256:sha,executor_result:{id:'result-one',sha256:sha},implementation_review:null,validation_outcomes:[],unresolved_material_defects:[],knowledge_disposition:{action:'none',reason:'Synthetic'},knowledge_action:'none',date_created:'2026-10-01',last_updated:'2026-10-01',started_at:'2026-10-01T00:00:00+00:00',accepted_at:'2026-10-01T00:00:04Z'};await write(path,result);let graph=await readOrchestration(root,toolkit,catalog,new ContentStore());assert.ok(graph.artifacts.some(a=>a.family==='accepted-task-result'));assert.equal(buildTimelines(graph.artifacts,graph.relationships)[0].phases[0].tasks[0].elapsedEstimate?.totalMs,4000);const {started_at,accepted_at,...legacy}=result;await write(path,{...legacy,schema_version:2});graph=await readOrchestration(root,toolkit,catalog,new ContentStore());assert.equal(buildTimelines(graph.artifacts,graph.relationships)[0].phases[0].tasks[0].elapsedEstimate?.state,'unavailable');await write(path,{...result,started_at:'2026-10-01'});graph=await readOrchestration(root,toolkit,catalog,new ContentStore());assert.ok(!graph.artifacts.some(a=>a.family==='accepted-task-result'));}finally{await rm(root,{recursive:true,force:true})}});
+
+test('rootless portable names, aliases and canonical slugs reconcile uniquely with bound workspaces; unbound and ambiguous rows remain visible',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-registry-reconcile-'));const config=join(root,'config'),a=join(root,'a'),b=join(root,'b'),dummy=join(root,'dummy');const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};try{await write(join(a,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-a',slug:'canonical-a',mode:'single-repository'},source_repositories:[]});await write(join(b,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-b',slug:'canonical-b',mode:'single-repository'},source_repositories:[]});await write(join(dummy,'.work-bundle/project.yaml'),{metadata_version:3});await write(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await write(join(config,'registry/projects.yaml'),{device_bindings:{'wb-a':{workspace_root:a,slug:'Brewery KPI Workspace',aliases:['binding-alias','Shared display']},'wb-b':{workspace_root:b,name:'Other Workspace',aliases:['Shared display']}},projects:[{slug:'brewery-kpi-workspace',name:'Brewery KPI Workspace'},{slug:'alias-portable',aliases:['binding-alias']},{slug:'canonical-a'},{slug:'exact-id',workspace_id:'wb-a'},{slug:'unbound',name:'Unbound'},{slug:'dummy',workspace_root:dummy},{slug:'ambiguous',name:'Shared display'}]});const snapshot=await new SnapshotReader({configRoot:config,ttlMs:0}).snapshot();assert.deepEqual(snapshot.workspaces.map(w=>w.id),['wb-a','wb-b','unbound','dummy','ambiguous']);assert.equal(snapshot.workspaces.find(w=>w.id==='ambiguous')?.reason,'Workspace registry identity ambiguous');assert.equal(snapshot.workspaces.find(w=>w.id==='dummy')?.available,false);
+ const originalOpen=fs.openSync;let denied=0;fs.openSync=((...args:any[])=>{if(String(args[0]).startsWith(b+'/'))denied++;return (originalOpen as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();try{const scoped=await new SnapshotReader({configRoot:config,ttlMs:0,allowedWorkspaceIds:['wb-a']}).snapshot();assert.deepEqual(scoped.workspaces.map(w=>w.id),['wb-a']);assert.equal(denied,0)}finally{fs.openSync=originalOpen;syncBuiltinESMExports()}
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+import { ObservationFacade } from '../server/facade.ts';
+import type { Artifact } from '../shared/contracts.ts';
+
+async function taskPlanReaderFixture(){
+ const root=await mkdtemp(join(tmpdir(),'wb-task-plan-reader-')),config=join(root,'config'),workspace=join(root,'workspace'),replacement=join(root,'replacement');
+ const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};
+ const yaml=async(path:string,value:unknown)=>write(path,stringify(value));
+ const metadata=(id:string)=>({metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});
+ const bind=async(path:string)=>yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-task-plan':{workspace_root:path}}});
+ const planPath=(id:string,state='active')=>`.work-bundle/orchestration/plan/${state}/${id}.task-plan.md`;
+ const taskPlan=(id:string,source_spec_id:string|null)=>({artifact_type:'task-plan',schema_version:1,id,project:'test',title:id,source_spec_id,status:'active',date_created:'2026-10-01',last_updated:'2026-10-02',outcome:null});
+ const markdown=async(path:string,data:unknown,body='# Scope\n\nKeep a bounded real plan.\n\n## Steps\n\n1. Read the current record.\n2. Retain the result.\n')=>write(path,'---\n'+stringify(data)+'---\n'+body);
+ await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+ await yaml(join(workspace,'.work-bundle/project.yaml'),metadata('wb-task-plan'));
+ await yaml(join(replacement,'.work-bundle/project.yaml'),metadata('wb-task-plan'));
+ await bind(workspace);
+ await markdown(join(workspace,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),specification('spec-one'),'# Specification\n');
+ for(const [id,source] of [['task-plan-linked','spec-one'],['task-plan-unbound',null]] as const)await markdown(join(workspace,planPath(id)),taskPlan(id,source));
+ const facade=new ObservationFacade({configRoot:config,allowedWorkspaceIds:['wb-task-plan'],ttlMs:60000});
+ return {root,config,workspace,replacement,write,yaml,metadata,bind,planPath,taskPlan,markdown,facade};
+}
+
+test('task-plan opaque keys survive archive while admitted content and old-family keys keep path semantics',async()=>{
+ const f=await taskPlanReaderFixture();
+ try{
+  const listed=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items;
+  assert.deepEqual(listed.map(r=>r.id).sort(),['task-plan-linked','task-plan-unbound']);
+  const linked=listed.find(r=>r.id==='task-plan-linked')!,unbound=listed.find(r=>r.id==='task-plan-unbound')!;
+  const before=(await f.facade.getRecord('wb-task-plan',linked.recordKey)).data;
+  assert.equal((before.detail as Artifact).data.outcome,null);
+  assert.ok(before.relationships.items.some(r=>r.field==='source_spec_id'&&r.sourceKey===linked.recordKey));
+  const unboundDetail=(await f.facade.getRecord('wb-task-plan',unbound.recordKey)).data;
+  assert.deepEqual(unboundDetail.relationships.items,[]);assert.deepEqual(unboundDetail.unresolved.items,[]);
+  const unboundLink=(await f.facade.deepLink('wb-task-plan',{recordKey:unbound.recordKey})).data;
+  assert.equal(unboundLink.selection.specificationKey,undefined);
+  const outcome={summary:'Retained the result',validation_outcomes:['Current record is readable'],controller_assessment:'Bounded result accepted by the controller',knowledge_disposition:'No durable knowledge change',advice:['Keep future work scoped']};
+  const active=f.planPath(linked.id),archived=f.planPath(linked.id,'archived');
+  await f.markdown(join(f.workspace,active),{...f.taskPlan(linked.id,'spec-one'),status:'completed',outcome});
+  await mkdir(join(f.workspace,archived,'..'),{recursive:true});await rename(join(f.workspace,active),join(f.workspace,archived));
+  const retained=(await f.facade.getRecord('wb-task-plan',linked.recordKey)).data;
+  assert.equal(retained.record.recordKey,linked.recordKey);assert.equal(retained.record.path,archived);
+  assert.equal((retained.detail as Artifact).lifecycle,'archived');assert.deepEqual((retained.detail as Artifact).data.outcome,outcome);
+  assert.ok(retained.relationships.items.some(r=>r.field==='source_spec_id'&&r.sourceKey===linked.recordKey));
+  assert.notEqual(retained.record.contentRef,linked.contentRef,'content handles still identify the admitted current path');
+  await assert.rejects(()=>f.facade.getContent('wb-task-plan',linked.contentRef!),/CONTENT_UNAVAILABLE/);
+  assert.match((await f.facade.getContent('wb-task-plan',retained.record.contentRef!)).data.text,/## Steps/);
+  assert.equal((await f.facade.deepLink('wb-task-plan',{recordKey:linked.recordKey})).data.selection.recordKey,linked.recordKey);
+  assert.equal((await f.facade.presentDestination('wb-task-plan','specifications',{recordKey:linked.recordKey})).data.selection.recordKey,linked.recordKey);
+  const restarted=new ObservationFacade({configRoot:f.config,allowedWorkspaceIds:['wb-task-plan']});
+  assert.equal((await restarted.getRecord('wb-task-plan',linked.recordKey)).data.record.path,archived,'opaque task-plan key needs no process-local history');
+  await f.markdown(join(f.workspace,f.planPath(unbound.id)),f.taskPlan(unbound.id,'spec-one'));
+  assert.equal((await f.facade.getRecord('wb-task-plan',unbound.recordKey)).data.record.recordKey,unbound.recordKey,'optional source_spec association is not an identity namespace');
+  const spec=(await f.facade.listRecords('wb-task-plan','specifications')).data.items[0];
+  const archivedSpec='.work-bundle/orchestration/spec/archived/spec-one.spec.md';
+  await mkdir(join(f.workspace,archivedSpec,'..'),{recursive:true});await rename(join(f.workspace,spec.path!),join(f.workspace,archivedSpec));
+  const movedSpec=(await f.facade.listRecords('wb-task-plan','specifications')).data.items[0];
+  assert.notEqual(movedSpec.recordKey,spec.recordKey,'existing specification keys remain path based');
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',spec.recordKey),/RECORD_UNAVAILABLE/);
+  assert.equal((await f.facade.getRecord('wb-task-plan',linked.recordKey)).data.relationships.items[0].targetKey,movedSpec.recordKey);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('task-plan key resolution freshly refuses missing, duplicate and changed canonical identity',async()=>{
+ const f=await taskPlanReaderFixture();
+ try{
+  const row=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.find(r=>r.id==='task-plan-linked')!;
+  const active=f.planPath(row.id),archived=f.planPath(row.id,'archived');
+  await f.markdown(join(f.workspace,archived),f.taskPlan(row.id,'spec-one'));
+  assert.ok(!(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.some(r=>r.id===row.id));
+  for(const resolve of [()=>f.facade.getRecord('wb-task-plan',row.recordKey),()=>f.facade.deepLink('wb-task-plan',{recordKey:row.recordKey}),()=>f.facade.presentDestination('wb-task-plan','specifications',{recordKey:row.recordKey})])await assert.rejects(resolve,/RECORD_UNAVAILABLE/);
+  await rm(join(f.workspace,archived));assert.equal((await f.facade.getRecord('wb-task-plan',row.recordKey)).data.record.id,row.id);
+  await rm(join(f.workspace,active));await assert.rejects(()=>f.facade.getRecord('wb-task-plan',row.recordKey),/RECORD_UNAVAILABLE/);
+  await f.markdown(join(f.workspace,active),f.taskPlan('task-plan-replaced','spec-one'));
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',row.recordKey),/RECORD_UNAVAILABLE/,'a different ID at the old path is not canonical admission');
+  await rename(join(f.workspace,active),join(f.workspace,f.planPath('task-plan-replaced')));
+  const replacement=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.find(r=>r.id==='task-plan-replaced')!;
+  assert.ok(replacement);assert.notEqual(replacement.recordKey,row.recordKey);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('task-plan keys cannot follow a rebound workspace root or inconsistent workspace identity',async()=>{
+ const f=await taskPlanReaderFixture();
+ try{
+  const row=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items.find(r=>r.id==='task-plan-unbound')!;
+  await f.markdown(join(f.replacement,f.planPath(row.id)),f.taskPlan(row.id,null));await f.bind(f.replacement);
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',row.recordKey),/RECORD_UNAVAILABLE/);
+  await assert.rejects(()=>f.facade.deepLink('wb-task-plan',{recordKey:row.recordKey}),/RECORD_UNAVAILABLE/);
+  const rebound=(await f.facade.listRecords('wb-task-plan','artifacts',{family:'task-plan'})).data.items[0];
+  assert.notEqual(rebound.recordKey,row.recordKey);
+  await f.yaml(join(f.replacement,'.work-bundle/project.yaml'),f.metadata('wb-another'));
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',rebound.recordKey),/WORKSPACE_UNAVAILABLE/);
+  await f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{}});
+  await assert.rejects(()=>f.facade.getRecord('wb-task-plan',rebound.recordKey),/WORKSPACE_UNAVAILABLE/);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});

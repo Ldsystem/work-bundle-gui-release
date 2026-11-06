@@ -1,0 +1,107 @@
+import { homedir } from 'node:os';
+import { isAbsolute, resolve, join, relative } from 'node:path';
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { parse } from 'yaml';
+import { safeRead, safeDirectory, ContentStore } from './safe-read.ts';
+import { loadCatalog, readOrchestration, buildTimelines, indexedActivity, type SourceMember, type Catalog } from './orchestration.ts';
+import {activityTimestamp,projectionFor,type BrowserObservation} from '../shared/observation.ts';
+import { readRules, readNotes, readDefects, markDuplicateRules } from './indexes.ts';
+import { readCredentials } from './credentials.ts';
+import { emptyInvocations, readInvocations } from './invocations.ts';
+import { remoteAuthorityHost, runRepositoryGit } from './repository-git.ts';
+import type { RepositoryContext, RepositoryMember, RepositoryServiceOptions } from './repository.ts';
+import type { Snapshot, Workspace, Repository, Diagnostic, Rule } from '../shared/contracts.ts';
+export const unloadedInvocations=()=>emptyInvocations('Invocation observations are not loaded for this view','Retained observations only');
+export interface ReaderOptions {
+ configRoot?:string;store?:ContentStore;ttlMs?:number;allowedWorkspaceIds?:readonly string[];
+ /** MCP admission uses current device bindings; browser locator observations keep their TTL. */
+ deviceBoundOnly?:boolean;
+ repository?:RepositoryServiceOptions;
+}
+function registryIdentities(raw:any,id?:string):Set<string>{return new Set([id,raw?.id,raw?.workspace_id,raw?.slug,raw?.name,...(Array.isArray(raw?.aliases)?raw.aliases:[])].filter((value):value is string=>typeof value==='string'&&value.length>0))}
+function screenedMetadata(value:unknown,remote=false):unknown {
+ if(typeof value==='string')return remote||/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)||/^[^/\s]+@[^/\s]+:/.test(value)?remoteAuthorityHost(value):value;
+ if(Array.isArray(value))return value.map(item=>screenedMetadata(item,remote)).filter(item=>item!==undefined);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).flatMap(([key,item])=>{const screened=screenedMetadata(item,remote||/remote|origin|url|locator/i.test(key));return screened===undefined?[]:[[key,screened]]}));
+ return value;
+}
+function metadataProjection(raw:Record<string,any>):Record<string,unknown>{const result:Record<string,unknown>={};for(const key of ['metadata_version','authority','workspace','industry','prefer_subagent','control_plane','source_repositories','orchestration_control'])if(raw[key]!==undefined)result[key]=screenedMetadata(raw[key]);if(raw.workspace_resources){result.workspace_resources=Object.fromEntries(Object.entries(raw.workspace_resources).map(([key,v])=>[key,key==='credential_store'?{status:(v as any).status??null}:screenedMetadata(v)]))}if(raw.status!==undefined)result.status=raw.status;return result}
+function directMemberPath(repo:any):string|undefined {
+ const member=repo.workspace_binding;
+ if(member?.type!=='member'||typeof member.name!=='string')return undefined;
+ const direct=(value:unknown):value is string=>typeof value==='string'&&!!value&&value!=='.'&&value!=='..'&&!/[\/\\\x00-\x1f\x7f]/.test(value)&&!isAbsolute(value);
+ if(!direct(member.name)||member.path!==undefined&&!direct(member.path))return undefined;
+ return member.path??member.name;
+}
+/** New repository observations require the current v4 direct member and exact
+ * device binding. The generic snapshot's historical locator support is separate. */
+function repositoryMember(repo:any,binding:any,workspaceRoot:string,declarations:any[]):RepositoryMember {
+ const value:RepositoryMember={id:String(repo.id),defaultBranch:typeof repo.default_branch==='string'?repo.default_branch:undefined,remoteHost:remoteAuthorityHost(typeof repo.remote==='string'?repo.remote:repo.remote?.canonical??repo.remote?.url??repo.remote_url??repo.origin)};
+ const child=directMemberPath(repo),local=binding?.repositories?.[repo.id];
+ if(!child||declarations.filter(other=>other.id===repo.id||directMemberPath(other)===child).length!==1){value.admissionReason='REPOSITORY_IDENTITY_MISMATCH';return value}
+ if(!local||typeof local.project_root!=='string'||!isAbsolute(local.project_root)){value.admissionReason='REPOSITORY_UNAVAILABLE';return value}
+ // Compare the supplied binding path without following it. Only the declared
+ // direct member is opened, after it agrees with that trusted binding.
+ const declared=resolve(workspaceRoot,child);
+ let canonical:string;
+ try{const base=safeDirectory(workspaceRoot,'');const canonicalDeclared=resolve(base,child);if(resolve(local.project_root)!==declared&&resolve(local.project_root)!==canonicalDeclared){value.admissionReason='REPOSITORY_IDENTITY_MISMATCH';return value}canonical=safeDirectory(workspaceRoot,child)}catch{value.admissionReason='REPOSITORY_UNAVAILABLE';return value}
+ if(typeof local.git_common_dir!=='string'||!isAbsolute(local.git_common_dir)||/[\\\x00-\x1f\x7f]/.test(local.git_common_dir)){value.admissionReason='REPOSITORY_UNAVAILABLE';return value}
+ value.root=canonical;value.expectedCommonDir=local.git_common_dir;return value;
+}
+const credentials={state:'unavailable' as const,reason:'No supported public credential index is declared. Protected credentials are never inspected.',entries:[]};
+function unavailable(id:string,slug:string,reason:string):Workspace{return {id,slug,available:false,reason,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:null,notes:null,rules:null,credentials:null},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials,diagnostics:[]}}
+async function repository(id:string,path:unknown):Promise<Repository>{if(typeof path!=='string'||!isAbsolute(path))return {id,available:false,reason:'No device-local source binding'};try{safeDirectory(path,'');const run=async(args:string[])=>(await runRepositoryGit(path,args,{maxBytes:65536})).toString('utf8').trim();if(realpathSync(await run(['rev-parse','--show-toplevel']))!==realpathSync(path))throw new Error('SOURCE_ROOT_MISMATCH');const [branch,head,status,log]=await Promise.all([run(['branch','--show-current']),run(['rev-parse','HEAD']).catch(()=>''),run(['status','--porcelain','--untracked-files=normal']),run(['show','-s','--no-show-signature','--format=%H%x00%cI%x00%s','HEAD']).catch(()=>'')]);const [idCommit,date,subject]=log.split('\0');return {id,available:true,branch,head,dirty:status.length>0,latestCommit:idCommit&&date?{id:idCommit,date,subject,repositoryId:id}:undefined};}catch{return {id,available:false,reason:'Source repository unavailable'}}}
+export class SnapshotReader {
+ readonly store:ContentStore;readonly configRoot:string;private allowed?:Set<string>;private roots=new Map<string,string>();// scope roots are internal only
+ private deviceBoundOnly:boolean;private contexts=new WeakMap<Snapshot,{store:ContentStore;roots:Map<string,string>;catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>}>();
+ private ttlMs:number;private cache?:{at:number;value:Snapshot};private pending?:Promise<Snapshot>;
+ /** Global invocation rows are readable only by an unrestricted browser reader. */
+ get globalInvocations():boolean{return !(this.allowed||this.deviceBoundOnly)}
+ constructor(options:ReaderOptions={}){this.deviceBoundOnly=options.deviceBoundOnly??false;this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.store=options.store??new ContentStore();this.configRoot=options.configRoot??join(homedir(),'.work-bundle');this.ttlMs=options.ttlMs??3000}
+ async snapshot(workspaceId?:string,request?:BrowserObservation|'registry'):Promise<Snapshot>{
+  if(this.deviceBoundOnly||workspaceId!==undefined||request!==undefined){
+   // Scoped admission stays fresh without rebuilding unrelated workspace data.
+   // Each read keeps its own roots and content refs during concurrent requests.
+   const context:{store:ContentStore;roots:Map<string,string>;catalog?:Catalog}={store:new ContentStore(),roots:new Map<string,string>()};
+   const value=await this.read(context.store,context.roots,context,workspaceId,request);this.contexts.set(value,context);return value;
+  }
+  if(this.cache&&Date.now()-this.cache.at<this.ttlMs)return this.cache.value;if(this.pending)return this.pending;const context:{store:ContentStore;roots:Map<string,string>;catalog?:Catalog}={store:this.store,roots:this.roots};this.pending=this.read(this.store,this.roots,context).then(value=>{this.contexts.set(value,context);this.cache={at:Date.now(),value};return value}).finally(()=>{this.pending=undefined});return this.pending;
+ }
+ private async read(store:ContentStore,roots:Map<string,string>,context:{catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>},workspaceId?:string,request?:BrowserObservation|'registry'):Promise<Snapshot>{store.clear();roots.clear();context.repositoryMembers=new Map();const diagnostics:Diagnostic[]=[];let bindingRoots:[string,string|null][]=[];let bootstrap:any,registry:any,toolkit:string,loaded:Awaited<ReturnType<typeof loadCatalog>>;try{bootstrap=parse(await safeRead(this.configRoot,'bootstrap.yaml'));toolkit=bootstrap.work_bundle_root;const raw=String(bootstrap.project_registry??'').replaceAll('$work_bundle_config_root',this.configRoot).replaceAll('${work_bundle_config_root}',this.configRoot);const registryPath=raw.startsWith('~/')?join(homedir(),raw.slice(2)):raw;if(!isAbsolute(registryPath))throw new Error();const parent=resolve(registryPath,'..');registry=parse(await safeRead(parent,registryPath.slice(parent.length+1)));if(!registry||typeof registry!=='object'||Array.isArray(registry)||registry.device_bindings!==undefined&&(!registry.device_bindings||typeof registry.device_bindings!=='object'||Array.isArray(registry.device_bindings)))throw new Error();bindingRoots=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const root=(binding as any)?.workspace_root;return [id,typeof root==='string'?root:null]});loaded=await loadCatalog(toolkit);context.catalog=loaded.catalog;context.toolkit=toolkit;}catch{return this.finish({workspaces:[],rules:[],defects:[],invocations:emptyInvocations('Bootstrap or current catalog unavailable','Retained observations only'),contracts:{catalog:'unavailable',families:[]},diagnostics:[{code:'BOOTSTRAP_UNAVAILABLE',message:'Bootstrap, registry, or installed current catalog unavailable'}]},roots,bindingRoots)}
+ const readScope=async(root:string,path:string,scope:Rule['scope'],workspaceId?:string)=>{const result=await readRules(root,path,scope,store,workspaceId,scope!=='toolkit',request!==undefined);diagnostics.push(...result.diagnostics);return result};
+ const dashboard=request===undefined||request!=='registry'&&request.view==='dashboard';
+ const [toolkitRules,globalRules,defects,invocations]=await Promise.all([readScope(toolkit,'rules/index.yaml','toolkit'),readScope(this.configRoot,'rules/index.yaml','global'),dashboard?readDefects(this.configRoot,store):Promise.resolve({defects:[],diagnostics:[]}),dashboard&&this.globalInvocations?readInvocations(this.configRoot):Promise.resolve(unloadedInvocations())]);diagnostics.push(...defects.diagnostics);
+ const boundOnly=this.deviceBoundOnly||workspaceId!==undefined&&request==='registry';
+ const boundCandidates=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const b=binding as any;let localIdentityRoot:string|undefined;if(boundOnly&&(!this.allowed||this.allowed.has(id))&&typeof b?.workspace_root==='string'&&isAbsolute(b.workspace_root)){try{localIdentityRoot=safeDirectory(b.workspace_root,'')}catch{}}return {id,localIdentityRoot,slug:String(b?.slug??b?.name??id),root:b?.workspace_root,binding:b,portable:undefined as any}});const candidates=[...boundCandidates,...(boundOnly?[]:registry.projects??[]).map((p:any)=>({id:String(p.slug??p.name??'unavailable'),slug:String(p.name??p.slug??'Unavailable workspace'),root:p.workspace_root,binding:null,portable:p}))];
+ const workspaces:Workspace[]=[];for(const c of candidates.filter(c=>!this.allowed||this.allowed.has(c.id)&&!!c.binding).slice(0,boundOnly||workspaceId!==undefined?undefined:100)){if(workspaceId!==undefined&&c.binding&&c.id!==workspaceId)continue;if(boundOnly&&(!/^[^\u0000-\u001f\u007f/\\]{1,128}$/.test(c.id)||!c.binding||typeof c.binding!=='object'||Array.isArray(c.binding))){workspaces.push(unavailable(c.id,c.slug,'Workspace device binding invalid'));continue}if(boundOnly&&'localIdentityRoot' in c&&c.localIdentityRoot&&boundCandidates.some(other=>other.id!==c.id&&other.localIdentityRoot===c.localIdentityRoot)){workspaces.push(unavailable(c.id,c.slug,'Workspace device binding ambiguous'));continue}if(c.portable){const names=registryIdentities(c.portable);const matches=boundCandidates.filter(bound=>{if(typeof c.root==='string'&&c.root)return bound.root===c.root;const canonical=workspaces.find(w=>w.id===bound.id&&w.available)?.metadata.workspace;const identities=new Set([...registryIdentities(bound.binding,bound.id),...registryIdentities(canonical)]);return [...names].some(name=>identities.has(name))});if(matches.length===1)continue;if(matches.length>1){workspaces.push(unavailable(c.id,c.slug,'Workspace registry identity ambiguous'));continue}}if(typeof c.root!=='string'||!isAbsolute(c.root)){workspaces.push(unavailable(c.id,c.slug,'Workspace locator unavailable'));continue}try{const raw=parse(await safeRead(c.root,'.work-bundle/project.yaml'));if(raw.metadata_version!==4||!raw.workspace?.id||!['single-repository','multi-repository','composite'].includes(raw.workspace.mode)||!Array.isArray(raw.source_repositories))throw new Error();if(c.binding&&raw.workspace.id!==c.id)throw new Error();const id=raw.workspace.id;if(workspaceId!==undefined&&id!==workspaceId)continue;if(workspaces.some(w=>w.id===id&&w.available))continue;
+ const kind=projectionFor(request,id);
+ const binding=c.binding??registry.device_bindings?.[id];const localRoot=(repo:any):string|undefined=>{const local=binding?.repositories?.[repo.id]?.project_root;if(typeof local!=='string'||!isAbsolute(local))return undefined;const rel=relative(c.root as string,local);if(rel.startsWith('..')||isAbsolute(rel))return undefined;try{safeDirectory(c.root as string,rel);return local}catch{return undefined}};const summary=kind==='summary'||kind==='overview',catalogOnly=summary||kind==='specifications';
+ context.repositoryMembers!.set(id,raw.source_repositories.map((repo:any)=>repositoryMember(repo,binding,c.root as string,raw.source_repositories)));
+ if(kind==='registry'){roots.set(id,c.root);workspaces.push({...unavailable(id,String(raw.workspace.slug??c.slug),''),available:true,reason:undefined,projection:kind,metadata:metadataProjection(raw)});continue;}
+ const members:SourceMember[]=raw.source_repositories.flatMap((repo:any)=>{const local=localRoot(repo);return typeof local==='string'?[{id:String(repo.id),root:local,prefix:repo.workspace_binding?.type==='member'?String(repo.workspace_binding.name):''}]:[]});
+ const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=kind==='detail'||kind==='overview'||kind==='credentials';
+ const [graph,notes,localRules,repositories,credentials,ordering]=await Promise.all([
+ graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,includeTaskPlans:kind==='specifications',expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[]}),
+ notesLoaded?readNotes(c.root,store,kind!=='knowledge'&&kind!=='detail'):Promise.resolve({notes:[],diagnostics:[],available:false}),
+ rulesLoaded?readScope(c.root,'.work-bundle/rules/index.yaml','workspace',id):Promise.resolve({rules:[],available:false,diagnostics:[]}),
+ summary||kind==='detail'?Promise.all(raw.source_repositories.map((repo:any)=>repository(String(repo.id),localRoot(repo)))):Promise.resolve([]),
+ credentialsLoaded?readCredentials(c.root,id):Promise.resolve({state:'unavailable' as const,reason:'Credential index not loaded for this view',entries:[]}),
+ summary?indexedActivity(c.root,loaded.catalog):Promise.resolve({date:undefined,incomplete:false})]);
+ let indexedActivityAt=ordering.date;
+ if(summary)for(const note of notes.notes)for(const key of ['created_at','updated_at']){const date=note.metadata[key];if(typeof date==='string'&&Number.isFinite(activityTimestamp(date))&&(!indexedActivityAt||activityTimestamp(date)>activityTimestamp(indexedActivityAt)))indexedActivityAt=date;}
+ const visible=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...localRules.rules]);const specifications=graph.artifacts.filter(a=>['specification','outline-specification'].includes(a.family));const specCount={active:specifications.filter(a=>a.lifecycle==='active'&&a.status!=='superseded').length,archived:specifications.filter(a=>a.lifecycle==='archived').length,superseded:specifications.filter(a=>a.lifecycle!=='archived'&&a.status==='superseded').length,total:specifications.length};const dated=specifications.filter(a=>typeof a.data.last_updated==='string').sort((a,b)=>String(b.data.last_updated).localeCompare(String(a.data.last_updated))||a.id.localeCompare(b.id));const commits=repositories.flatMap(r=>r.latestCommit?[r.latestCommit]:[]).filter(r=>Number.isFinite(Date.parse(r.date))).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const activity=new Map<string,number>();for(const s of specifications)if(typeof s.data.date_created==='string')activity.set(s.data.date_created,(activity.get(s.data.date_created)??0)+1);
+ roots.set(id,c.root);workspaces.push({id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,artifacts:kind==='summary'||kind==='overview'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships):[],notes:summary?[]:notes.notes,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]});}catch{workspaces.push(unavailable(c.id,c.slug,'Workspace metadata unavailable, unsupported, or inconsistent with device binding'))}}
+ const rules=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...workspaces.flatMap(w=>w.rules.filter(r=>r.scope==='workspace'))]);return this.finish({workspaces:workspaceId===undefined?workspaces:workspaces.filter(w=>w.id===workspaceId),rules,defects:defects.defects,invocations,contracts:{catalog:loaded.catalog.catalog_id,families:loaded.catalog.families.filter(f=>f.anchor==='workspace_root').map(f=>({family:f.name,schema:f.schema.id}))},diagnostics},roots,bindingRoots);
+ }
+ toolkitFor(snapshot:Snapshot):string|undefined{return this.contexts.get(snapshot)?.toolkit}
+ repositoryContext(id:string,snapshot:Snapshot):RepositoryContext|undefined {const context=this.contexts.get(snapshot),workspaceRoot=context?.roots.get(id);return workspaceRoot&&context?.toolkit&&context.catalog?{workspaceId:id,workspaceRoot,toolkit:context.toolkit,configRoot:this.configRoot,catalog:context.catalog,members:context.repositoryMembers?.get(id)??[]}:undefined}
+ catalogFor(snapshot:Snapshot):Catalog|undefined{return this.contexts.get(snapshot)?.catalog}
+ storeFor(snapshot:Snapshot):ContentStore{return this.contexts.get(snapshot)?.store??this.store}
+ workspaceRoot(id:string,snapshot?:Snapshot):string|undefined{return (snapshot?this.contexts.get(snapshot)?.roots:this.roots)?.get(id)}
+ private finish(data:Omit<Snapshot,'revision'|'capturedAt'>,roots:ReadonlyMap<string,string>,bindingRoots:readonly [string,string|null][]):Snapshot{
+  // Include unavailable binding identities too, without admitting or exposing their locators.
+  const revision=createHash('sha256').update(JSON.stringify([data,[...roots],bindingRoots])).digest('hex').slice(0,24);
+  return {...data,revision,capturedAt:new Date().toISOString()};
+ }
+}

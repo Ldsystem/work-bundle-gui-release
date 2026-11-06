@@ -1,0 +1,164 @@
+import type { Artifact, Content, Snapshot, PlanningLink, Workspace } from '../shared/contracts.ts';
+import { encodeSelection, selectionSchema, type Selection as OpaqueSelection } from '../shared/navigation.ts';
+import type { RecordObservation } from './api.ts';
+import type { ViewerTarget } from './components/ReadOnlyViewer.tsx';
+import { exactArtifact, initialSelection, type Selection } from './state.ts';
+import { BrowserToolDispatcher, LIVE_PAGE_EXPIRY_META } from '../libraries/browser-tool-dispatcher.ts';
+import { SocketMcpTransport } from '../libraries/socket-transport.ts';
+import { io } from 'socket.io-client';
+import { presentationDeliverySchema, presentationSelectionSchema, type PresentationClient, type PresentationDelivery, type PresentationSelection } from '../shared/presentation.ts';
+import {interactionId,type InteractionState} from '../shared/interaction.ts';
+
+/** The admitted record chooses its view; authored reference labels do not. */
+export function planningRecordFragment(link:PlanningLink):string {if(!link.recordKey)throw new Error('TARGET_UNAVAILABLE');return encodeSelection({workspaceId:link.workspaceId,recordKey:link.recordKey})}
+
+/** Only a declared null is unbound. Exact source links retain their optional
+ * outline context; the retained plan outcome does not settle that outline. */
+export function taskPlanContext(w:Workspace,plan:Artifact):{root:Artifact|null;source:Artifact|null;breadcrumbs:string[];sourceUnavailable?:boolean} {
+ const links=w.relationships.filter(relation=>relation.source===plan.path&&relation.field==='source_spec_id');
+ if(plan.data.source_spec_id===null){if(links.length)throw new Error('TARGET_UNAVAILABLE');return {root:null,source:null,breadcrumbs:[plan.path]};}
+ if(typeof plan.data.source_spec_id!=='string')throw new Error('TARGET_UNAVAILABLE');
+ if(links.length!==1)return {root:null,source:null,breadcrumbs:[plan.path],sourceUnavailable:true};
+ const source=exactArtifact(w.specifications,links[0].target,'specification');
+ if(!source||source.id!==plan.data.source_spec_id)return {root:null,source:null,breadcrumbs:[plan.path],sourceUnavailable:true};
+ const groups=w.relationships.filter(relation=>relation.target===source.path&&relation.field==='stages.specification_id');
+ const outline=groups.length===1?exactArtifact(w.specifications,groups[0].source,'outline-specification'):undefined;
+ const root=outline??source;
+ return {root,source,breadcrumbs:[...(outline?[outline.path]:[]),source.path,plan.path]};
+}
+
+export interface ResolvedPresentation { selection:Selection; viewer:ViewerTarget|null }
+export interface PresentationReaders {
+ record:(workspaceId:string,key:string,signal:AbortSignal)=>Promise<RecordObservation>;
+ content:(ref:string,signal:AbortSignal,workspaceId?:string)=>Promise<Content>;
+}
+/** One exact target resolver for both old links and live presentation. Admission
+ * completes before its caller changes navigation or opens the existing viewer. */
+export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapshot,readers:PresentationReaders,signal:AbortSignal):Promise<ResolvedPresentation> {
+ const opaque=selectionSchema.parse(input);
+ const w=snapshot.workspaces.find(workspace=>workspace.id===opaque.workspaceId);
+ if(!w?.available)throw new Error('WORKSPACE_UNAVAILABLE');
+ if(opaque.workspaceView==='repository')return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'repository',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''},viewer:null};
+ const keys=[...new Set([opaque.recordKey,opaque.specificationKey,opaque.taskKey].filter((key):key is string=>!!key))];
+ const records=await Promise.all(keys.map(async key=>{
+  const result=await readers.record(w.id,key,signal);
+  if(result.state!=='available'||result.data.record.workspaceId!==w.id||result.data.record.recordKey!==key)throw new Error('TARGET_UNAVAILABLE');
+  return result.data.record;
+ }));
+ signal.throwIfAborted();
+ const lookup=(key:string|undefined)=>key?records.find(record=>record.recordKey===key):undefined;
+ const record=lookup(opaque.recordKey),spec=lookup(opaque.specificationKey),task=lookup(opaque.taskKey);
+ const planningRecord=record&&['agenda','sprint'].includes(record.family??'');
+ const recordView=planningRecord?'agenda':record?({artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'} as const)[record.collection]:undefined;
+ if(opaque.workspaceView&&((recordView&&recordView!==opaque.workspaceView)||((spec||task)&&opaque.workspaceView!=='specifications')))throw new Error('VIEW_INCOMPATIBLE');
+ if(spec&&!['artifacts','specifications'].includes(spec.collection)||task&&task.family!=='task')throw new Error('TARGET_UNAVAILABLE');
+ let next:Selection={...initialSelection,view:'workspace',workspaceId:w.id,operation:opaque.workspaceView??'overview',recordKey:opaque.recordKey??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',itemRef:opaque.contentRef??''};
+ if(planningRecord){
+  if(!record?.path||!exactArtifact(w.artifacts,record.path,record.family??''))throw new Error('TARGET_UNAVAILABLE');
+  next={...next,operation:'agenda',agendaTab:record.family==='sprint'?'sprints':'entries',artifactPath:record.path,artifactFamily:record.family??''};
+ }else if(record?.collection==='artifacts'&&record.family==='task-plan'){
+  const plan=exactArtifact(w.artifacts,record.path??'',record.family);
+  if(!plan||plan.id!==record.id||task)throw new Error('TARGET_UNAVAILABLE');
+  const context=taskPlanContext(w,plan);
+  if(spec&&![context.root,context.source].some(owner=>owner&&owner.path===spec.path&&owner.family===spec.family))throw new Error('TARGET_UNAVAILABLE');
+  next={...next,operation:'specifications',specificationId:context.root?.id??'',specificationPath:context.root?.path??'',specificationFamily:context.root?.family??'',artifactPath:plan.path,artifactFamily:plan.family,breadcrumbs:context.breadcrumbs};
+ }else if(record?.collection==='artifacts'||record?.collection==='specifications'||spec||task){
+  let path=spec?.path??record?.path??task?.path;
+  let root=spec?exactArtifact(w.specifications,spec.path??'',spec.family??''):undefined;
+  const seen=new Set<string>();
+  while(path&&!root&&!seen.has(path)){
+   seen.add(path);root=exactArtifact(w.specifications,path,'');
+   path=w.relationships.find(relation=>relation.source===path&&['source_spec_id','plan_id','phase_id','task_id'].includes(relation.field))?.target;
+  }
+  if(!root)throw new Error('TARGET_UNAVAILABLE');
+  if(record?.path&&!exactArtifact(w.artifacts,record.path,record.family??''))throw new Error('TARGET_UNAVAILABLE');
+  next={...next,operation:'specifications',specificationId:root.id,specificationPath:root.path,specificationFamily:root.family,artifactPath:record?.path===root.path?'':record?.path??'',artifactFamily:record?.family??'',breadcrumbs:[root.path,...(record?.path&&record.path!==root.path?[record.path]:[])]};
+  const taskPath=task?.path??(record?.family==='task'?record.path:undefined);
+  const matches=taskPath?w.timelines.flatMap(plan=>plan.phases.flatMap(phase=>phase.tasks.filter(selected=>selected.path===taskPath).map(selected=>({plan,phase,selected})))):[];
+  if(taskPath&&matches.length!==1)throw new Error('TARGET_UNAVAILABLE');
+  if(matches.length){const {plan,phase,selected}=matches[0];next={...next,taskId:selected.id,taskPath:selected.path,phasePath:phase.path,planPath:plan.path};}
+ }else if(record?.collection==='notes'){
+  // The scene owns note display and currently selects by ID. Refuse an ambiguous
+  // ID rather than letting its first matching label/path open a sibling note.
+  const notes=w.notes.filter(note=>note.id===record.id);
+  if(notes.length!==1||notes[0].path!==record.path||notes[0].contentRef!==record.contentRef)throw new Error('TARGET_UNAVAILABLE');
+  next={...next,operation:'knowledge',noteId:record.id};
+ }
+ else if(record?.collection==='rules')next={...next,operation:'rules'};
+ else if(record?.collection==='credentials')next={...next,operation:'credentials'};
+ const ref=opaque.contentRef??(record&&['notes','rules','defects'].includes(record.collection)?record.contentRef:undefined);
+ let viewer:ViewerTarget|null=null;
+ if(ref){
+  const content=await readers.content(ref,signal,w.id);signal.throwIfAborted();
+  // Still admit the content before applying the selection. Exact note records
+  // use the existing scene viewer; explicit different content retains its viewer.
+  if(record?.collection!=='notes'||ref!==record.contentRef)viewer={ref,label:record?.title??content.title,type:record?.collection??content.kind,scope:record?.sourceScope??'workspace',workspaceId:w.id};
+ }
+ return {selection:next,viewer};
+}
+
+export interface NavigationRequest {signal:AbortSignal; check:()=>void}
+/** Latest navigation owns admission and commit. A transport that completes after
+ * cancellation cannot reach commit; cancellation also releases a stalled caller. */
+export class LatestNavigation {
+ private generation=0;
+ private active:AbortController|null=null;
+ cancel(reason='NAVIGATION_SUPERSEDED'):void {this.generation++;this.active?.abort(new Error(reason));this.active=null;}
+ async run<T>(load:(request:NavigationRequest)=>Promise<T>,commit:(value:T,request:NavigationRequest)=>void|Promise<void>,options:{signal?:AbortSignal;expiresAt?:number}={}):Promise<T> {
+  this.cancel();const generation=this.generation;const controller=new AbortController();this.active=controller;
+  const check=()=>{controller.signal.throwIfAborted();if(generation!==this.generation)throw new Error('NAVIGATION_SUPERSEDED');if(options.expiresAt!==undefined&&Date.now()>=options.expiresAt)throw new Error('COMMAND_EXPIRED');};
+  const abort=()=>controller.abort(new Error('COMMAND_CANCELLED'));
+  if(options.signal?.aborted)abort();else options.signal?.addEventListener('abort',abort,{once:true});
+  const timer=options.expiresAt===undefined?undefined:setTimeout(()=>controller.abort(new Error('COMMAND_EXPIRED')),Math.max(0,options.expiresAt-Date.now()));
+  let onAbort!:()=>void;
+  const canceled=new Promise<never>((_,reject)=>{onAbort=()=>reject(controller.signal.reason);controller.signal.addEventListener('abort',onAbort,{once:true});});
+  const request={signal:controller.signal,check};
+  try{
+   check();const value=await Promise.race([load(request),canceled]);check();
+   await Promise.race([Promise.resolve(commit(value,request)),canceled]);check();return value;
+  }finally{
+   if(timer!==undefined)clearTimeout(timer);options.signal?.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',onAbort);
+   if(this.active===controller)this.active=null;
+  }
+ }
+}
+
+export type PageSummary=Omit<PresentationClient,'clientId'>|null;
+export interface PresentationPageOptions {
+ summary:()=>PageSummary;
+ apply:(selection:PresentationSelection,request:{signal:AbortSignal;expiresAt:number})=>Promise<PresentationDelivery>;
+ cancel:()=>void;
+ state?:(state:InteractionState)=>void;
+}
+/** GUI-specific composition; the reusable dispatcher and transport remain free of
+ * workspace policy. A lost connection sends no buffered commands or navigation. */
+export async function connectPresentationPage(options:PresentationPageOptions,socket=io({autoConnect:false,transports:['websocket'],reconnection:false})):Promise<{update:()=>void;approve:(requestRef:string,approved:boolean)=>Promise<void>;detach:()=>Promise<void>;dispose:()=>Promise<void>}> {
+ let context='',pending:{requestRef:string;challenge:string}|undefined,controlled=false,disposed=false,preparation=0;
+ const state=(value:InteractionState)=>{if(controlled&&value.status!=='controlled')options.cancel();controlled=value.status==='controlled';if(value.status!=='awaiting-approval'){pending=undefined;preparation++;}options.state?.(value);};
+ const prepareInteraction=async(requestRef:string)=>{
+  if(disposed||!context||!socket.connected||!interactionId.safeParse(requestRef).success)return {status:'unavailable'};
+  const generation=++preparation;
+  try{const result=await socket.timeout(5000).emitWithAck('interaction:prepare',{context,requestRef});
+   if(result.status!=='awaiting-approval'||typeof result.challenge!=='string'||disposed||generation!==preparation)return {status:'unavailable'};
+   pending={requestRef,challenge:result.challenge};return {status:'awaiting-approval'};
+  }catch{return {status:'unavailable'};}
+ };
+ // The server routes only a public reference over this exact authenticated
+ // socket. Private proof stays in this closure; approval remains a human action.
+ socket.on('interaction:request',value=>{if(value&&Object.keys(value).join(',')==='requestRef')void prepareInteraction(value.requestRef);});
+ socket.on('interaction:document',value=>{if(typeof value?.context==='string'){context=value.context;const {context:_private,...publicState}=value;state(publicState);}});
+ socket.on('interaction:state',state);
+ const dispatcher=new BrowserToolDispatcher({name:'work-bundle-gui-page',version:'0.1.0'});
+ dispatcher.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async(selection,context)=>{
+  const expiry=context.mcpReq._meta?.[LIVE_PAGE_EXPIRY_META];
+  const delivery=typeof expiry==='number'&&Number.isFinite(expiry)?await options.apply(selection,{signal:context.mcpReq.signal,expiresAt:Math.min(expiry,Date.now()+5000)}):{status:'rejected' as const,reason:'PRESENTATION_EXPIRED'};
+  return {content:[{type:'text',text:JSON.stringify(delivery)}],structuredContent:delivery};
+ });
+ const update=()=>{if(socket.connected)socket.emit('presentation:state',options.summary());};
+ socket.on('connect',update);socket.on('disconnect',()=>{context='';pending=undefined;options.cancel();state({status:'disconnected'});});
+ try{await dispatcher.connect(new SocketMcpTransport(socket));socket.connect();}
+ catch{socket.disconnect();await dispatcher.dispose();throw new Error('PAGE_UNAVAILABLE');}
+ return {update,approve:async(requestRef,approved)=>{if(!pending||pending.requestRef!==requestRef||!context)throw Error('ATTACHMENT_UNAVAILABLE');const proof=pending;const result=await socket.timeout(5000).emitWithAck('interaction:approve',{context,requestRef,challenge:proof.challenge,approved});if(result.status!=='confirmed')throw Error('ATTACHMENT_UNAVAILABLE');if(pending===proof)pending=undefined;},
+  detach:async()=>{options.cancel();const result=await socket.timeout(5000).emitWithAck('interaction:detach',{context});if(result.status!=='detached')throw Error('PAGE_UNAVAILABLE');},
+  dispose:async()=>{disposed=true;preparation++;context='';pending=undefined;options.cancel();await dispatcher.dispose();socket.disconnect();}};
+}
