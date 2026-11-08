@@ -8,7 +8,7 @@ export function installationFromModule(moduleUrl:string):{sourceRoot:string;inst
  const sourceRoot=resolve(dirname(fileURLToPath(moduleUrl)),'..');
  return {sourceRoot,installationRoot:basename(sourceRoot)==='lib'?dirname(sourceRoot):sourceRoot};
 }
-export function windowsDataRoot():string {return join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'work-bundle-gui');}
+export function windowsDataRoot():string {return join(homedir(),'.work-bundle-gui');}
 /** Existing POSIX state stays package-local. Windows private state lives in a
  * stable user namespace instead of inheriting a developer workspace's ACLs. */
 export function stateRootFromModule(moduleUrl:string):string {
