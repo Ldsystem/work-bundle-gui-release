@@ -1,14 +1,18 @@
+import {pythonVersion} from '../server/toolchain.ts';
 import { constants } from 'node:fs';
 import { lstat,open,mkdir,writeFile,symlink,realpath,readdir,readFile,mkdtemp,rm,rename }  from 'node:fs/promises';
 import { homedir,tmpdir } from 'node:os';
-import { dirname,join,resolve,isAbsolute,parse as parsePath } from 'node:path';
+import { dirname,join,resolve,isAbsolute,relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 const source=join(resolve(dirname(fileURLToPath(import.meta.url)),'..'),'skills/work-bundle-gui');
-async function rejectLinks(path:string){const absolute=resolve(path),root=parsePath(absolute).root;let current=root;for(const part of absolute.slice(root.length).split('/').filter(Boolean)){current=join(current,part);try{if((await lstat(current)).isSymbolicLink())throw new Error('SKILL_PATH_UNAVAILABLE')}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')break;throw e}}}
+async function rejectLinks(path:string){
+ const ancestors:string[]=[];for(let current=resolve(path);;current=dirname(current)){ancestors.push(current);if(dirname(current)===current)break;}
+ for(const current of ancestors.reverse()){try{if((await lstat(current)).isSymbolicLink())throw new Error('SKILL_PATH_UNAVAILABLE')}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')break;throw e}}
+}
 export async function installSkill(registry:string,mode:'copy'|'link'='copy',skillSource=source):Promise<string>{
  if(!isAbsolute(registry)||!['copy','link'].includes(mode))throw new Error('INVALID_SKILL_INSTALL');
  await rejectLinks(skillSource);await rejectLinks(registry);
@@ -33,18 +37,23 @@ async function safePath(path:string,kind:'file'|'directory',writable=false){
  await rejectLinks(path);
  for(let parent=dirname(resolve(path));;parent=dirname(parent)){
   const ancestor=await lstat(parent);
-  if(!ancestor.isDirectory()||![0,process.getuid?.()].includes(ancestor.uid)||((ancestor.mode&0o022)!==0&&(ancestor.mode&0o1000)===0))refusal('RULE_PATH_UNSAFE');
+  if(!ancestor.isDirectory())refusal('RULE_PATH_UNSAFE');
+  if(process.platform!=='win32'&&(![0,process.getuid?.()].includes(ancestor.uid)||((ancestor.mode&0o022)!==0&&(ancestor.mode&0o1000)===0)))refusal('RULE_PATH_UNSAFE');
   if(dirname(parent)===parent)break;
  }
  const stat=await lstat(path);
- if((kind==='file'?!stat.isFile():!stat.isDirectory())||stat.uid!==process.getuid?.()||(stat.mode&0o022)!==0||(kind==='file'&&stat.nlink!==1))refusal('RULE_PATH_UNSAFE');
+ if((kind==='file'?!stat.isFile():!stat.isDirectory())||(kind==='file'&&stat.nlink!==1))refusal('RULE_PATH_UNSAFE');
+ // uid/group-mode ownership is a POSIX condition, not a Windows ACL model.
+ // Windows operations retain native permission enforcement and the same path,
+ // link, type and hardlink admission. No ACL is changed by this installer.
+ if(process.platform!=='win32'&&(stat.uid!==process.getuid?.()||(stat.mode&0o022)!==0))refusal('RULE_PATH_UNSAFE');
  if(writable&&(stat.mode&0o200)===0)refusal('RULE_PATH_NOT_WRITABLE');
- if(await realpath(path)!==resolve(path))refusal('RULE_PATH_UNSAFE');
+ if(relative(resolve(path),await realpath(path))!=='')refusal('RULE_PATH_UNSAFE');
 }
 async function safeRead(path:string){
  await safePath(path,'file');
- const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
- try{const stat=await fd.stat();if(!stat.isFile()||stat.nlink!==1||stat.uid!==process.getuid?.()||(stat.mode&0o022)!==0||stat.size>1048576)refusal('RULE_PATH_UNSAFE');return await fd.readFile('utf8')}finally{await fd.close()}
+ const expected=await lstat(path),fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+ try{const stat=await fd.stat();if(!expected.isFile()||!stat.isFile()||stat.nlink!==1||stat.dev!==expected.dev||stat.ino!==expected.ino||stat.size>1048576)refusal('RULE_PATH_UNSAFE');if(process.platform!=='win32'&&(stat.uid!==process.getuid?.()||(stat.mode&0o022)!==0))refusal('RULE_PATH_UNSAFE');return await fd.readFile('utf8')}finally{await fd.close()}
 }
 async function exists(path:string){try{await lstat(path);return true}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error}}
 async function snapshot(root:string):Promise<Map<string,string>>{
@@ -67,7 +76,7 @@ async function snapshot(root:string):Promise<Map<string,string>>{
 }
 function indexEntries(text:string){const document=parse(text);if(!document||(document.rules!==null&&!Array.isArray(document.rules)))refusal('RULE_INDEX_INVALID');return (document.rules??[]) as Record<string,unknown>[]}
 async function nativeRules(toolkit:string,command:'create-rules'|'validate-rules',root:string,global=false){
- try{const result=await new Promise<{stdout:string}>((resolveResult,reject)=>childProcess.execFile('uv',['run','--project',toolkit,'python',join(toolkit,'scripts/wb.py'),command,...(global?['--scope','global']:[root])],{cwd:toolkit,maxBuffer:1048576,timeout:30000,env:{...process.env,WB_WORK_BUNDLE_ROOT:toolkit}},(error,stdout)=>error?reject(error):resolveResult({stdout})));if(parse(result.stdout)?.status!=='passed')refusal('RULE_NATIVE_FAILED')}catch{refusal('RULE_NATIVE_FAILED')}
+ try{const result=await new Promise<{stdout:string}>((resolveResult,reject)=>childProcess.execFile('uv',['run','--python',pythonVersion(),'--script',join(toolkit,'scripts/wb.py'),command,...(global?['--scope','global']:[root])],{cwd:toolkit,maxBuffer:1048576,timeout:30000,env:{...process.env,WB_WORK_BUNDLE_ROOT:toolkit}},(error,stdout)=>error?reject(error):resolveResult({stdout})));if(parse(result.stdout)?.status!=='passed')refusal('RULE_NATIVE_FAILED')}catch{refusal('RULE_NATIVE_FAILED')}
 }
 function sameFiles(left:Map<string,string>,right:Map<string,string>){return left.size===right.size&&[...left].every(([path,body])=>right.get(path)===body)}
 
@@ -94,7 +103,7 @@ export async function installRule(configRoot=join(homedir(),'.work-bundle'),opti
   const present=await exists(rulesRoot);
   const original=present?await snapshot(rulesRoot):new Map<string,string>();
   if(present)await safePath(rulesRoot,'directory');
-  const global=resolve(configRoot)===resolve(join(homedir(),'.work-bundle'));
+  const global=relative(resolve(configRoot),resolve(join(homedir(),'.work-bundle')))==='';
   if(original.size){
    if(!original.has('index.yaml'))refusal('RULE_EXISTING_STORE_INVALID');
    await safePath(join(rulesRoot,'index.yaml'),'file');

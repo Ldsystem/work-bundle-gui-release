@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { realpathSync, lstatSync } from 'node:fs';
+import { realpathSync, lstatSync,readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve, win32 } from 'node:path';
 import { isIP } from 'node:net';
@@ -13,11 +14,13 @@ export class RepositoryReadError extends Error {
 export function repositoryEnvironment(): NodeJS.ProcessEnv {
  // Deliberately build an environment, rather than filtering a credential-bearing
  // parent environment. Global/system Git configuration and lazy fetch are off.
+ const windows=process.platform==='win32',nullDevice=windows?'NUL':'/dev/null';
  return {
-  PATH: ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/opt/homebrew/bin', join(homedir(), '.local/bin')].join(':'),
+  PATH: windows?(process.env.Path??process.env.PATH??'').split(';').filter(path=>win32.isAbsolute(path)&&!path.includes('\0')).join(';'):['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/opt/homebrew/bin', join(homedir(), '.local/bin')].join(':'),
   HOME: homedir(), TMPDIR: tmpdir(), LANG: 'C.UTF-8', LC_ALL: 'C',
-  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
-  GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_GRAFT_FILE: '/dev/null', GIT_ALLOW_PROTOCOL: '',
+  ...(windows?{SystemRoot:process.env.SystemRoot,USERPROFILE:homedir(),LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,TEMP:tmpdir(),TMP:tmpdir()}:{}),
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: nullDevice, GIT_OPTIONAL_LOCKS: '0',
+  GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_GRAFT_FILE: nullDevice, GIT_ALLOW_PROTOCOL: '',
  };
 }
 export interface SpawnOptions { cwd: string; env: NodeJS.ProcessEnv; stdio: ['ignore', 'pipe'|'ignore', 'pipe'|'ignore']; detached: boolean; shell: false; windowsHide: true }
@@ -47,6 +50,9 @@ async function acquire(signal?: AbortSignal): Promise<() => void> {
 function release() { const next = waiting.shift(); if (next) next(); else active--; }
 export interface BoundedCommandOptions {
  cwd: string; signal?: AbortSignal; maxBytes?: number; timeoutMs?: number; spawn?: RepositorySpawner; env?: NodeJS.ProcessEnv; budget?: { remaining: number };
+ /** Fixed metadata-only storage invocation. Windows creates its native job
+  * before spawning uv; closing the wrapper kills every descendant. */
+ windowsStorageJob?: boolean;
  /** Internal metadata-only read. Stop the child after a validated bounded
   * prefix; no bytes after that boundary are retained or returned. */
  prefix?: { maxBytes: number; end(buffer: Buffer): number | undefined };
@@ -67,6 +73,7 @@ export async function boundedCommand(command: string, args: readonly string[], o
    const terminate=():Promise<void>=>{
     if(termination)return termination;
     const pid=child?.pid;
+     if(windows&&options.windowsStorageJob){child?.kill('SIGKILL');termination=Promise.resolve();return termination}
     if(!windows){
      // Every POSIX reader starts its own group. uv retains a Python parent/child
      // tree and does not forward SIGKILL, so stopping only uv leaves work alive.
@@ -90,7 +97,16 @@ export async function boundedCommand(command: string, args: readonly string[], o
    const stop = (error: RepositoryReadError) => { if (!stopped) stopped = error; void terminate(); };
    const cancel = () => stop(new RepositoryReadError('REPOSITORY_READ_CANCELLED'));
    try {
-    child = (options.spawn ?? spawn)(command, args, { cwd: options.cwd, env: {...(options.env ?? repositoryEnvironment()),...(windows?{SystemRoot:systemRoot!}:{})}, stdio: ['ignore', 'pipe', 'pipe'],detached:!windows,shell:false,windowsHide:true });
+    const env={...(options.env??repositoryEnvironment()),...(windows?{SystemRoot:systemRoot!}:{})};
+    let executable=command,argv=args;
+    if(windows&&options.windowsStorageJob){
+     if(command!=='uv'||args.length>128||args.some(arg=>arg.includes('\0')))throw new RepositoryReadError();
+     const script=readFileSync(fileURLToPath(new URL('./windows-child-job.ps1',import.meta.url)),'utf8');
+     executable=win32.join(systemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe');
+     argv=['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
+     Object.assign(env,{WB_GUI_JOB_PROGRAM:command,WB_GUI_JOB_ARG_COUNT:String(args.length)},Object.fromEntries(args.map((arg,index)=>['WB_GUI_JOB_ARG_'+index,arg])));
+    }
+    child = (options.spawn ?? spawn)(executable, argv, { cwd: options.cwd, env, stdio: ['ignore', 'pipe', 'pipe'],detached:!windows,shell:false,windowsHide:true });
    } catch { finish(new RepositoryReadError()); return; }
    const bytes = (chunk: Buffer, stdout: boolean) => {
     if(stdout&&prefixComplete)return;
@@ -124,7 +140,7 @@ export async function boundedCommand(command: string, args: readonly string[], o
   });
  } finally { done(); }
 }
-const gitFlags = ['--no-optional-locks', '--no-replace-objects', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.helper=', '-c', 'core.askPass=', '-c', 'protocol.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'log.showSignature=false', '-c', 'diff.external='];
+const gitFlags = ['--no-optional-locks', '--no-replace-objects', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath='+(process.platform==='win32'?'NUL':'/dev/null'), '-c', 'credential.helper=', '-c', 'core.askPass=', '-c', 'protocol.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'log.showSignature=false', '-c', 'diff.external='];
 /** Internal fixed-operation boundary; no transport accepts argv. History readers
  * use this same limiter/environment and validate selectors before calling it. */
 export async function runRepositoryGit(root: string, args: readonly string[], options: Omit<BoundedCommandOptions, 'cwd' | 'env'> = {}): Promise<Buffer> {

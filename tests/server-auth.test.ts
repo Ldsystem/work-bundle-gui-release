@@ -1,9 +1,10 @@
-import { test } from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import { Auth } from '../server/auth.ts';
-test('account hashes, session expiry, wrong password and per-account preferences',()=>{const root=mkdtempSync(join(tmpdir(),'wb-auth-'));let now=100;const auth=new Auth(join(root,'gui.sqlite'),()=>now);try{auth.create('alice','synthetic-long-password');assert.equal(auth.login('alice','wrong'),null);const token=auth.login('alice','synthetic-long-password')!;assert.equal(auth.username(token),'alice');assert.ok(!readFileSync(join(root,'gui.sqlite')).includes('synthetic-long-password'));assert.ok(!readFileSync(join(root,'gui.sqlite')).includes(token));auth.savePreferences('alice',{operation:'rules'});assert.deepEqual(auth.preferences('alice'),{operation:'rules'});now+=8*60*60*1000;assert.equal(auth.username(token),null)}finally{auth.close();rmSync(root,{recursive:true,force:true})}});
+import {privateFixtureDirectory} from './windows-private-fixtures.ts';
+import { test } from 'node:test';import assert from 'node:assert/strict';import {rmSync,readFileSync} from 'node:fs';import {join} from 'node:path';import { Auth } from '../server/auth.ts';
+test('account hashes, session expiry, wrong password and per-account preferences',()=>{const root=privateFixtureDirectory('wb-auth-');let now=100;const auth=new Auth(join(root,'gui.sqlite'),()=>now);try{auth.create('alice','synthetic-long-password');assert.equal(auth.login('alice','wrong'),null);const token=auth.login('alice','synthetic-long-password')!;assert.equal(auth.username(token),'alice');assert.ok(!readFileSync(join(root,'gui.sqlite')).includes('synthetic-long-password'));assert.ok(!readFileSync(join(root,'gui.sqlite')).includes(token));auth.savePreferences('alice',{operation:'rules'});assert.deepEqual(auth.preferences('alice'),{operation:'rules'});now+=8*60*60*1000;assert.equal(auth.username(token),null)}finally{auth.close();rmSync(root,{recursive:true,force:true})}});
 
 import { createApp } from '../server/index.ts';
 test('every HTTP data route denies absent and expired sessions before adapter access',async()=>{
- const root=mkdtempSync(join(tmpdir(),'wb-http-'));let now=100;const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),clock:()=>now});
+ const root=privateFixtureDirectory('wb-http-');let now=100;const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),clock:()=>now});
  try{await new Promise<void>(resolve=>app.server.listen(0,'127.0.0.1',resolve));const address=app.server.address() as {port:number};const base='http://127.0.0.1:'+address.port;let reads=0;
   app.reader.snapshot=async()=>{reads++;throw new Error('should not read')};
   app.reader.store.get=async()=>{reads++;throw new Error('should not read')};
@@ -17,11 +18,11 @@ test('every HTTP data route denies absent and expired sessions before adapter ac
  }finally{await app.close();rmSync(root,{recursive:true,force:true})}
 });
 
-test('authenticated record route resolves opaque identity through facade and content selector passes current workspace',async()=>{const root=mkdtempSync(join(tmpdir(),'wb-http-record-'));const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});try{await new Promise<void>(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('alice','synthetic-long-password');const token=app.auth.login('alice','synthetic-long-password')!;let records=0,contents=0;const key='a'.repeat(64),ref='b'.repeat(32);app.facade.getRecord=async(workspaceId,recordKey)=>{records++;assert.equal(workspaceId,'wb-selected');assert.equal(recordKey,key);return {state:'available',provenance:{workspaceId},data:{record:{recordKey,workspaceId}}} as any};app.facade.browserContent=async(contentRef,workspaceId)=>{contents++;assert.equal(contentRef,ref);assert.equal(workspaceId,'wb-selected');return {title:'Synthetic',kind:'rule',text:'Selected'};};const headers={Cookie:'wb_session='+token};const response=await fetch(base+'/api/record/wb-selected/'+key,{headers});assert.equal(response.status,200);assert.equal((await response.json()).data.record.recordKey,key);const content=await fetch(base+'/api/content/'+ref+'?workspaceId=wb-selected',{headers});assert.equal(content.status,200);assert.equal(records,1);assert.equal(contents,1);}finally{await app.close();rmSync(root,{recursive:true,force:true})}});
+test('authenticated record route resolves opaque identity through facade and content selector passes current workspace',async()=>{const root=privateFixtureDirectory('wb-http-record-');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});try{await new Promise<void>(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('alice','synthetic-long-password');const token=app.auth.login('alice','synthetic-long-password')!;let records=0,contents=0;const key='a'.repeat(64),ref='b'.repeat(32);app.facade.getRecord=async(workspaceId,recordKey)=>{records++;assert.equal(workspaceId,'wb-selected');assert.equal(recordKey,key);return {state:'available',provenance:{workspaceId},data:{record:{recordKey,workspaceId}}} as any};app.facade.browserContent=async(contentRef,workspaceId)=>{contents++;assert.equal(contentRef,ref);assert.equal(workspaceId,'wb-selected');return {title:'Synthetic',kind:'rule',text:'Selected'};};const headers={Cookie:'wb_session='+token};const response=await fetch(base+'/api/record/wb-selected/'+key,{headers});assert.equal(response.status,200);assert.equal((await response.json()).data.record.recordKey,key);const content=await fetch(base+'/api/content/'+ref+'?workspaceId=wb-selected',{headers});assert.equal(content.status,200);assert.equal(records,1);assert.equal(contents,1);}finally{await app.close();rmSync(root,{recursive:true,force:true})}});
 
 import { io } from 'socket.io-client';
 test('socket upgrade independently requires loopback host, exact Origin and current session',async()=>{
- const root=mkdtempSync(join(tmpdir(),'wb-socket-auth-'));let now=100;const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:join(root,'private'),clock:()=>now});
+ const root=privateFixtureDirectory('wb-socket-auth-');let now=100;const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:join(root,'private'),clock:()=>now});
  try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;
  const denied=async(extraHeaders:Record<string,string>)=>{const socket=io(origin,{transports:['websocket'],reconnection:false,timeout:1000,extraHeaders});try{await new Promise<void>((resolve,reject)=>{socket.once('connect',()=>reject(new Error('unexpected authenticated connection')));socket.once('connect_error',()=>resolve())});assert.equal(socket.connected,false)}finally{socket.disconnect()}};
  await denied({});await denied({Origin:origin});await denied({Origin:'http://other.invalid',Cookie:'wb_session='+token});await denied({Origin:origin,Host:'other.invalid',Cookie:'wb_session='+token});await denied({Cookie:'wb_session='+token});now+=8*60*60*1000;await denied({Origin:origin,Cookie:'wb_session='+token});
@@ -29,7 +30,7 @@ test('socket upgrade independently requires loopback host, exact Origin and curr
 });
 
 test('authenticated invocation range route accepts exactly one valid from/to pair before any read',async()=>{
- const root=mkdtempSync(join(tmpdir(),'wb-invocations-http-'));const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
+ const root=privateFixtureDirectory('wb-invocations-http-');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
  try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const headers={Cookie:'wb_session='+app.auth.login('test','synthetic-long-password')};let reads=0;
   app.facade.browserInvocations=async range=>{reads++;assert.deepEqual(range,{from:'2026-10-01T00:00:00Z',to:'2026-10-02T00:00:00.999Z'});return {state:'available',range} as any};
   const valid='from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00.999Z';
@@ -40,7 +41,7 @@ test('authenticated invocation range route accepts exactly one valid from/to pai
 });
 
 test('disconnecting an invocation range request aborts its facade read',async()=>{
- const root=mkdtempSync(join(tmpdir(),'wb-invocation-disconnect-'));
+ const root=privateFixtureDirectory('wb-invocation-disconnect-');
  const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
  try{
   await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));
@@ -58,7 +59,7 @@ test('disconnecting an invocation range request aborts its facade read',async()=
 });
 
 test('authenticated observation selectors are closed and invalid queries never traverse',async()=>{
- const root=mkdtempSync(join(tmpdir(),'wb-observe-http-'));const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
+ const root=privateFixtureDirectory('wb-observe-http-');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config')});
  try{await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const headers={Cookie:'wb_session='+app.auth.login('test','synthetic-long-password')};let reads=0;
   app.facade.observe=async query=>{reads++;assert.deepEqual(query,{view:'dashboard'});return {revision:'test'} as any};app.facade.snapshot=async()=>{reads++;return {revision:'legacy'} as any};
   for(const query of ['view=dashboard&view=dashboard','view=dashboard&path=anything','view=workspace&workspaceId=wb-a&operation=rules&detail=1'])assert.equal((await fetch(base+'/api/snapshot?'+query,{headers})).status,400);
@@ -67,7 +68,7 @@ test('authenticated observation selectors are closed and invalid queries never t
 });
 
 test('repository HTTP shares closed bounds, origin and cancellation with the facade', async () => {
- const root = mkdtempSync(join(tmpdir(), 'wb-repository-http-'));
+ const root = privateFixtureDirectory('wb-repository-http-');
  const app = createApp({ statePath: join(root, 'gui.sqlite'), configRoot: join(root, 'absent-config') });
  try {
   await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));

@@ -1,15 +1,15 @@
+import {privateFixtureDirectory} from './windows-private-fixtures.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,symlink,link} from 'node:fs/promises';
+import {mkdir,writeFile,rm,symlink,link} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
 import {stringify} from 'yaml';
 import {createApp} from '../server/index.ts';
 import {measureStorage} from '../server/storage.ts';
 import {execFileSync} from 'node:child_process';
 
 test('selected storage is an authenticated explicit read, with disjoint byte categories',async()=>{
- const root=await mkdtemp(join(tmpdir(),'wb-storage-')),workspace=join(root,'workspace'),config=join(root,'config');
+ const root=privateFixtureDirectory('wb-storage-'),workspace=join(root,'workspace'),config=join(root,'config');
  const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};
  const yaml=async(path:string,data:unknown)=>write(path,stringify(data));
  const metadata=stringify({metadata_version:4,workspace:{id:'wb-storage',slug:'Storage',mode:'multi-repository'},source_repositories:[]});
@@ -37,7 +37,7 @@ test('selected storage is an authenticated explicit read, with disjoint byte cat
 });
 
 test('measurement never follows links, counts multiply-linked aliases or opens secret contents',async()=>{
- const root=await mkdtemp(join(tmpdir(),'wb-storage-links-')),workspace=join(root,'workspace'),control=join(workspace,'.work-bundle'),outside=join(root,'outside');
+ const root=privateFixtureDirectory('wb-storage-links-'),workspace=join(root,'workspace'),control=join(workspace,'.work-bundle'),outside=join(root,'outside');
  try{
   await mkdir(control,{recursive:true});await mkdir(outside);await writeFile(join(outside,'protected'),'synthetic-canary'.repeat(500));
   await writeFile(join(control,'own.txt'),'12345');await symlink(outside,join(control,'escape'));await symlink(join(outside,'protected'),join(control,'file-link'));
@@ -56,13 +56,13 @@ test('measurement never follows links, counts multiply-linked aliases or opens s
 });
 
 test('measurement reports empty as known zero and absent root as unavailable',async()=>{
- const root=await mkdtemp(join(tmpdir(),'wb-storage-empty-'));
+ const root=privateFixtureDirectory('wb-storage-empty-');
  try{const absent=await measureStorage(root,'wb-empty');assert.equal(absent.state,'unavailable');assert.equal(absent.totalBytes,null);await mkdir(join(root,'.work-bundle'));const empty=await measureStorage(root,'wb-empty');assert.equal(empty.state,'available');assert.equal(empty.totalBytes,0);assert.ok(empty.categories.every(c=>c.bytes===0));}
  finally{await rm(root,{recursive:true,force:true})}
 });
 
-test('pinned descriptors resist transient ancestor replacement between metadata operations',async()=>{
- const root=await mkdtemp(join(tmpdir(),'wb-storage-race-'));
+test('pinned descriptors resist transient ancestor replacement between metadata operations',{skip:process.platform==='win32'},async()=>{
+ const root=privateFixtureDirectory('wb-storage-race-');
  try{
   await mkdir(join(root,'control/dir'),{recursive:true});await mkdir(join(root,'outside'));await writeFile(join(root,'control/dir/owned'),'12345');await writeFile(join(root,'outside/owned'),'x'.repeat(5000));
   const code=`import importlib.util,json,os,sys
@@ -95,7 +95,7 @@ print(json.dumps({'ancestorReplacementContained':True,'directoryOpenRefusedLink'
 });
 
 test('storage has no startup/snapshot collector and disconnect cancels the owning read',async()=>{
- const root=await mkdtemp(join(tmpdir(),'wb-storage-cancel-')),app=createApp({statePath:join(root,'account.sqlite'),configRoot:join(root,'absent')});
+ const root=privateFixtureDirectory('wb-storage-cancel-'),app=createApp({statePath:join(root,'account.sqlite'),configRoot:join(root,'absent')});
  try{
   let reads=0,observed!:()=>void,signal:AbortSignal|undefined;
   const started=new Promise<void>(r=>observed=r);
@@ -108,4 +108,52 @@ test('storage has no startup/snapshot collector and disconnect cancels the ownin
   for(let i=0;i<100&&!signal?.aborted;i++)await new Promise(r=>setTimeout(r,10));
   assert.equal(signal?.aborted,true);assert.equal(reads,1);
  }finally{await app.close();await rm(root,{recursive:true,force:true})}
+});
+
+// Windows cannot rename a directory while our no-delete metadata handle owns it.
+test('native Windows traversal pins ancestors against replacement',{skip:process.platform!=='win32'},async()=>{
+ const root=privateFixtureDirectory('wb-storage-native-');
+ try{
+  await mkdir(join(root,'control/dir'),{recursive:true});await writeFile(join(root,'control/dir/owned'),'12345');
+  const code=`import importlib.util,json,os,sys
+sys.path.insert(0,os.path.dirname(sys.argv[1]))
+spec=importlib.util.spec_from_file_location('storage',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+import windows_storage_helper as w
+from contextlib import contextmanager
+base=os.path.abspath(sys.argv[2]);parent=os.path.join(base,'control','dir');real=w.pinned;touched=False
+@contextmanager
+def attempt(path):
+ global touched
+ with real(path) as info:
+  if path.endswith('owned'):
+   touched=True
+   try:os.rename(parent,os.path.join(base,'replaced'))
+   except PermissionError:pass
+   else:raise AssertionError('ancestor was renameable')
+  yield info
+w.pinned=attempt
+value=m.measure(os.path.join(base,'control'));assert touched;assert value['state']=='available' and value['totalBytes']==5,value
+print(json.dumps({'ancestorReplacementRefused':True}))`;
+  const output=execFileSync('uv',['run','--offline','--no-project','--python','3.13','python','-I','-B','-c',code,resolve('server/storage-helper.py'),root],{encoding:'utf8',timeout:10000,maxBuffer:8192,stdio:['ignore','pipe','ignore']});
+  assert.deepEqual(JSON.parse(output),{ancestorReplacementRefused:true});
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('native Windows storage job timeout terminates uv and its Python descendants',{skip:process.platform!=='win32'},async()=>{
+ const {boundedCommand,windowsTreeKillCommand}=await import('../server/repository-git.ts');
+ const {readFile}=await import('node:fs/promises');
+ const root=privateFixtureDirectory('wb-storage-job-'),record=join(root,'owned-pids.json');let owned:number[]=[];
+ try{
+  const code="import subprocess,sys,time,os,json; child=subprocess.Popen([sys.executable,'-I','-B','-c','import time; time.sleep(60)']); open(sys.argv[1],'w').write(json.dumps([os.getppid(),os.getpid(),child.pid])); time.sleep(60)";
+  const started=Date.now();
+  await assert.rejects(()=>boundedCommand('uv',['run','--offline','--no-project','--python','3.13','python','-I','-B','-c',code,record],{cwd:root,env:process.env,windowsStorageJob:true,timeoutMs:3000,maxBytes:8192}));
+  owned=JSON.parse(await readFile(record,'utf8'));
+  assert.equal(owned.length,3);assert.ok(Date.now()-started<5000,'job termination has no additional taskkill grace');
+  for(const pid of owned){assert.ok(Number.isSafeInteger(pid)&&pid>0);assert.throws(()=>process.kill(pid,0),'owned descendant remains alive: '+pid)}
+ }finally{
+  // On a failed native assertion, stop only PIDs recorded by this fixture.
+  if(!owned.length)try{owned=JSON.parse(await readFile(record,'utf8'))}catch{}
+  for(const pid of owned)if(Number.isSafeInteger(pid)&&pid>0)try{process.kill(pid,0);const stop=windowsTreeKillCommand(pid,process.env.SystemRoot);execFileSync(stop.command,stop.args,{stdio:'ignore',timeout:1000})}catch{}
+  await rm(root,{recursive:true,force:true});
+ }
 });

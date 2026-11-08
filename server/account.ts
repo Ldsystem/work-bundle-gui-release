@@ -1,10 +1,12 @@
 import { createInterface } from 'node:readline/promises';
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stdin, stdout, stderr } from 'node:process';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Auth } from './auth.ts';
-const defaultState=join(resolve(dirname(fileURLToPath(import.meta.url)),'..'),'.local/gui.sqlite3');
+import { stateRootFromModule } from './state-paths.ts';
+import { windowsPrivateState } from './windows-private-state.ts';
+const defaultState=join(stateRootFromModule(import.meta.url),'gui.sqlite3');
 
 async function passwordFromTerminal():Promise<string> {
  emitKeypressEvents(stdin);const wasRaw=stdin.isRaw;stdin.setRawMode(true);stdout.write('Local password: ');stdin.resume();
@@ -32,7 +34,7 @@ async function chosenAccount():Promise<{username:string;password:string}> {
 // `pnpm account` always uses the same GUI-owned ignored state as the local API.
 export async function runAccount(statePath=defaultState):Promise<number> {
  let auth:Auth|undefined;
- try{const {username,password}=await chosenAccount();if(!/^[a-zA-Z0-9._-]{1,64}$/.test(username)||password.length<12||password.length>1024)throw new Error('ACCOUNT_INPUT_INVALID');auth=new Auth(statePath);auth.create(username,password);stdout.write('Local account created.\n');return 0}
+ try{const {username,password}=await chosenAccount();if(!/^[a-zA-Z0-9._-]{1,64}$/.test(username)||password.length<12||password.length>1024)throw new Error('ACCOUNT_INPUT_INVALID');if(process.platform==='win32')windowsPrivateState(dirname(statePath),true,['','-journal','-wal','-shm'].map(suffix=>basename(statePath)+suffix));auth=new Auth(statePath);auth.create(username,password);stdout.write('Local account created.\n');return 0}
  catch(error){stderr.write(error instanceof Error&&['ACCOUNT_INPUT_INVALID','ACCOUNT_INPUT_CANCELLED'].includes(error.message)?error.message+'\n':'ACCOUNT_CREATION_FAILED\n');return 1}
  finally{auth?.close()}
 }

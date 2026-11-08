@@ -1,4 +1,4 @@
-import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats, type BigIntStats } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { createRequire } from 'node:module';
@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { installationFromModule,installationStateRoot,stateRootFromModule,windowsDataRoot } from './state-paths.ts';
+import { windowsPrivateState,WindowsPrivateStateError } from './windows-private-state.ts';
 import { runtimeHandleSchema, runtimeIdentitySchema, RUNTIME_IDENTITY_PATH, type RuntimeHandle, type RuntimeResult, type EnsureResult } from '../shared/runtime.ts';
 export { RUNTIME_IDENTITY_PATH } from '../shared/runtime.ts';
 export type { RuntimeHandle, RuntimeResult, EnsureResult } from '../shared/runtime.ts';
@@ -21,23 +23,23 @@ function tryLock(fd:number){native??=require('fs-native-extensions');return nati
 class RuntimeFailure extends Error {constructor(readonly reason:string){super(reason)}}
 const failure=(reason:string)=>({ok:false as const,reason});
 const code=(error:unknown)=>(error as NodeJS.ErrnoException)?.code;
-function supported(){if(!['darwin','linux'].includes(process.platform))throw new RuntimeFailure('PLATFORM_UNSUPPORTED')}
-function canonical(path:string):string {let cursor=resolve(path);const parts:string[]=[];while(!existsSync(cursor)){parts.unshift(basename(cursor));cursor=dirname(cursor)}return resolve(realpathSync(cursor),...parts)}
-export function defaultRuntimeRoot():string {return process.platform==='darwin'?join(homedir(),'Library/Application Support/work-bundle-gui/runtime'):join(homedir(),'.local/state/work-bundle-gui/runtime')}
+function supported(){if(!['darwin','linux','win32'].includes(process.platform))throw new RuntimeFailure('PLATFORM_UNSUPPORTED')}
+function canonical(path:string):string {let cursor=resolve(path);const parts:string[]=[];while(!existsSync(cursor)){parts.unshift(basename(cursor));const parent=dirname(cursor);if(parent===cursor)throw new RuntimeFailure('RUNTIME_UNAVAILABLE');cursor=parent}return resolve(realpathSync(cursor),...parts)}
+export function defaultRuntimeRoot():string {return process.platform==='win32'?join(windowsDataRoot(),'runtime'):process.platform==='darwin'?join(homedir(),'Library/Application Support/work-bundle-gui/runtime'):join(homedir(),'.local/state/work-bundle-gui/runtime')}
 export function runtimeContextFromLaunch(moduleUrl:string):RuntimeContext {
- const moduleDir=dirname(fileURLToPath(moduleUrl));const sourceRoot=resolve(moduleDir,'..');const compiled=sourceRoot.endsWith('/lib');const installationRoot=compiled?dirname(sourceRoot):sourceRoot;
+ const moduleDir=dirname(fileURLToPath(moduleUrl));const {installationRoot}=installationFromModule(moduleUrl);
  const isolated=process.env.WB_GUI_ISOLATED_TEST==='1';
  if(isolated&&!process.env.WB_GUI_TEST_RUNTIME_ROOT)throw new RuntimeFailure('TEST_RUNTIME_ROOT_REQUIRED');
  const port=process.env.WB_GUI_PORT===undefined?0:Number(process.env.WB_GUI_PORT);
- return {installationRoot,configRoot:process.env.WB_GUI_CONFIG_ROOT??join(homedir(),'.work-bundle'),runtimeRoot:isolated?process.env.WB_GUI_TEST_RUNTIME_ROOT:defaultRuntimeRoot(),port,entryPath:join(moduleDir,'index'+extname(fileURLToPath(moduleUrl))),presentationStateRoot:join(sourceRoot,'.local')};
+ return {installationRoot,configRoot:process.env.WB_GUI_CONFIG_ROOT??join(homedir(),'.work-bundle'),runtimeRoot:isolated?process.env.WB_GUI_TEST_RUNTIME_ROOT:defaultRuntimeRoot(),port,entryPath:join(moduleDir,'index'+extname(fileURLToPath(moduleUrl))),presentationStateRoot:isolated?join(process.env.WB_GUI_TEST_RUNTIME_ROOT!,'private'):stateRootFromModule(moduleUrl)};
 }
 function bind(context:RuntimeContext):BoundContext {
  supported();const port=context.port??0;if(!Number.isInteger(port)||port<0||port>65535)throw new RuntimeFailure('INVALID_PORT');
  const installationRoot=canonical(context.installationRoot),configRoot=canonical(context.configRoot);
  const entryPath=resolve(context.entryPath??join(installationRoot,'lib/server/index.js'));
- return {installationRoot,configRoot,runtimeRoot:resolve(context.runtimeRoot??defaultRuntimeRoot()),port,entryPath,presentationStateRoot:resolve(context.presentationStateRoot??join(installationRoot,'lib/.local'))};
+ return {installationRoot,configRoot,runtimeRoot:resolve(context.runtimeRoot??defaultRuntimeRoot()),port,entryPath,presentationStateRoot:resolve(context.presentationStateRoot??installationStateRoot(installationRoot))};
 }
-function privateStat(stat:Stats,directory=false){if(stat.isSymbolicLink()||(directory?!stat.isDirectory():!stat.isFile()||stat.nlink!==1)||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}
+function privateStat(stat:Stats|BigIntStats,directory=false){if(stat.isSymbolicLink()||(directory?!stat.isDirectory():!stat.isFile()||Number(stat.nlink)!==1)||(process.platform!=='win32'&&(Number(stat.uid)!==process.getuid?.()||(Number(stat.mode)&0o077)!==0)))throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}
 function checkAncestors(root:string){
  for(let cursor=root;;cursor=dirname(cursor)){
   try{
@@ -52,9 +54,15 @@ function checkAncestors(root:string){
   if(cursor===dirname(cursor))break;
  }
 }
-function stateRoot(context:BoundContext,create:boolean){checkAncestors(context.runtimeRoot);if(create)mkdirSync(context.runtimeRoot,{recursive:true,mode:0o700});privateStat(lstatSync(context.runtimeRoot),true)}
-function safeOpen(path:string,flags:number):number {const before=lstatSync(path);privateStat(before);const fd=openSync(path,flags|constants.O_NOFOLLOW);try{const after=fstatSync(fd);privateStat(after);if(before.ino!==after.ino||before.dev!==after.dev)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');return fd}catch(error){closeSync(fd);throw error}}
-function readHandle(context:BoundContext):RuntimeHandle|undefined {
+function stateRoot(context:BoundContext,create:boolean){
+ if(process.platform==='win32'){
+  if(!create&&!existsSync(context.runtimeRoot))throw Object.assign(new Error(),{code:'ENOENT'});
+  windowsPrivateState(context.runtimeRoot,create,[RUNTIME_LOCK_FILENAME,RUNTIME_HANDLE_FILENAME]);
+ }else{checkAncestors(context.runtimeRoot);if(create)mkdirSync(context.runtimeRoot,{recursive:true,mode:0o700});privateStat(lstatSync(context.runtimeRoot),true)}
+}
+function safeOpen(path:string,flags:number):number {const before=lstatSync(path,{bigint:true});privateStat(before);const fd=openSync(path,flags|(constants.O_NOFOLLOW??0));try{const after=fstatSync(fd,{bigint:true});privateStat(after);if(before.ino!==after.ino||before.dev!==after.dev)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');return fd}catch(error){closeSync(fd);throw error}}
+function readHandle(context:BoundContext,admitted=false):RuntimeHandle|undefined {
+ if(process.platform==='win32'&&!admitted)windowsPrivateState(context.runtimeRoot,false,[RUNTIME_LOCK_FILENAME,RUNTIME_HANDLE_FILENAME]);
  const path=join(context.runtimeRoot,RUNTIME_HANDLE_FILENAME);let fd:number;try{fd=safeOpen(path,constants.O_RDONLY)}catch(error){if(code(error)==='ENOENT')return;throw error}
  try{if(fstatSync(fd).size>4096)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');let data:unknown;try{data=JSON.parse(readFileSync(fd,'utf8'))}catch{throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}const parsed=runtimeHandleSchema.safeParse(data);if(!parsed.success)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');if(parsed.data.installation_root!==context.installationRoot||parsed.data.config_root!==context.configRoot)throw new RuntimeFailure('CONTEXT_MISMATCH');return parsed.data}finally{closeSync(fd)}
 }
@@ -109,9 +117,9 @@ async function identity(handle:RuntimeHandle,until:number,signal?:AbortSignal):P
   }catch{finish('ambiguous')}
  });
 }
-function safeReason(error:unknown){if(error instanceof RuntimeFailure)return error.reason;if(code(error)==='ENOENT')return 'RUNTIME_UNAVAILABLE';if(['ENOSYS','ENOTSUP','EINVAL'].includes(code(error)??''))return 'LOCK_UNSUPPORTED';return 'RUNTIME_UNAVAILABLE'}
+function safeReason(error:unknown){if(error instanceof RuntimeFailure)return error.reason;if(error instanceof WindowsPrivateStateError)return error.reason==='UNSAFE_PRIVATE_STATE'?'UNSAFE_RUNTIME_STATE':error.reason;if(code(error)==='ENOENT')return 'RUNTIME_UNAVAILABLE';if(['ENOSYS','ENOTSUP','EINVAL'].includes(code(error)??''))return 'LOCK_UNSUPPORTED';return 'RUNTIME_UNAVAILABLE'}
 async function discoverBound(context:BoundContext,until:number,signal?:AbortSignal):Promise<RuntimeResult>{
- let fd:number|undefined;try{interrupted(until,signal);fd=openClaim(context,false);const handle=readHandle(context);const acquired=tryLock(fd);if(acquired)return failure(handle?'STALE_RUNTIME':'RUNTIME_UNAVAILABLE');if(!handle)return failure('LIVE_OWNER_UNAVAILABLE');const result=await identity(handle,until,signal);interrupted(until,signal);if(result!=='matching')return failure(result==='ambiguous'?'LIVE_OWNER_AMBIGUOUS':'LIVE_OWNER_UNAVAILABLE');const current=readHandle(context);if(tryLock(fd))return failure('STALE_RUNTIME');if(context.port!==0&&context.port!==Number(new URL(handle.origin).port))return failure('PORT_CONFLICT');return current&&exactHandle(current,handle)?{ok:true,handle}:failure('LIVE_OWNER_AMBIGUOUS')}catch(error){return failure(safeReason(error))}finally{if(fd!==undefined)closeSync(fd)}
+ let fd:number|undefined;try{interrupted(until,signal);fd=openClaim(context,false);const handle=readHandle(context,true);const acquired=tryLock(fd);if(acquired)return failure(handle?'STALE_RUNTIME':'RUNTIME_UNAVAILABLE');if(!handle)return failure('LIVE_OWNER_UNAVAILABLE');const result=await identity(handle,until,signal);interrupted(until,signal);if(result!=='matching')return failure(result==='ambiguous'?'LIVE_OWNER_AMBIGUOUS':'LIVE_OWNER_UNAVAILABLE');const current=readHandle(context);if(tryLock(fd))return failure('STALE_RUNTIME');if(context.port!==0&&context.port!==Number(new URL(handle.origin).port))return failure('PORT_CONFLICT');return current&&exactHandle(current,handle)?{ok:true,handle}:failure('LIVE_OWNER_AMBIGUOUS')}catch(error){return failure(safeReason(error))}finally{if(fd!==undefined)closeSync(fd)}
 }
 export function createRuntimeClient(context:RuntimeContext){
  return {
@@ -119,14 +127,15 @@ export function createRuntimeClient(context:RuntimeContext){
   async ensure(options:RuntimeOptions={}):Promise<EnsureResult>{
    let fd:number|undefined;let child:ReturnType<typeof spawn>|undefined;let startupFailure:string|undefined;let channel='';const until=deadline(options);
    try{const bound=bind(context);interrupted(until,options.signal);
-    for(;;){fd=openClaim(bound,true);const handle=readHandle(bound);if(!tryLock(fd)){closeSync(fd);fd=undefined;const observed=await discoverBound(bound,until,options.signal);if(observed.ok)return {...observed,status:'reused'};if(['UNSAFE_RUNTIME_STATE','CONTEXT_MISMATCH','LIVE_OWNER_AMBIGUOUS','PORT_CONFLICT','LOCK_UNSUPPORTED'].includes(observed.reason))return observed;interrupted(until,options.signal);await pause(until,options.signal);continue}
+    for(;;){fd=openClaim(bound,true);const handle=readHandle(bound,true);if(!tryLock(fd)){closeSync(fd);fd=undefined;const observed=await discoverBound(bound,until,options.signal);if(observed.ok)return {...observed,status:'reused'};if(['UNSAFE_RUNTIME_STATE','CONTEXT_MISMATCH','LIVE_OWNER_AMBIGUOUS','PORT_CONFLICT','WINDOWS_SECURITY_UNAVAILABLE','LOCK_UNSUPPORTED'].includes(observed.reason))return observed;interrupted(until,options.signal);await pause(until,options.signal);continue}
      if(handle){const state=await identity(handle,until,options.signal);interrupted(until,options.signal);if(state!=='absent')return failure('LIVE_OWNER_AMBIGUOUS');removeMatching(bound,handle)}
      interrupted(until,options.signal);const instanceId=randomUUID();
-     child=spawn(process.execPath,[...(bound.entryPath.endsWith('.ts')?['--import',require.resolve('tsx/esm')]:[]),bound.entryPath,'--grant-local-start'],{detached:true,stdio:['ignore','ignore','ignore',fd,'pipe'],env:{...process.env,WB_GUI_RUNTIME_INHERITED:'3',WB_GUI_RUNTIME_INSTANCE:instanceId,WB_GUI_RUNTIME_CONTEXT:JSON.stringify(bound),WB_GUI_RUNTIME_DEADLINE:String(until)}});
-     child.on('error',()=>{startupFailure='STARTUP_FAILED'});child.stdio[4]?.on('data',(chunk:Buffer)=>{channel+=chunk.toString();if(channel.length>1024){startupFailure='STARTUP_FAILED';return}try{const data=JSON.parse(channel);if(data&&data.ok===false&&['BIND_FAILED','STARTUP_TIMEOUT','STARTUP_FAILED','UNSAFE_RUNTIME_STATE','LOCK_UNSUPPORTED','RUNTIME_CANCELLED'].includes(data.reason))startupFailure=data.reason}catch{}});
-     // Closing (never unlocking) leaves the same open-file-description lock with fd 3.
+     child=spawn(process.execPath,[...(bound.entryPath.endsWith('.ts')?['--import',require.resolve('tsx/esm')]:[]),bound.entryPath,'--grant-local-start'],{detached:true,windowsHide:true,stdio:['ignore','ignore','ignore',process.platform==='win32'?'ignore':fd,'pipe'],env:{...process.env,WB_GUI_RUNTIME_INHERITED:process.platform==='win32'?'claim':'3',WB_GUI_RUNTIME_INSTANCE:instanceId,WB_GUI_RUNTIME_CONTEXT:JSON.stringify(bound),WB_GUI_RUNTIME_DEADLINE:String(until)}});
+     child.on('error',()=>{startupFailure='STARTUP_FAILED'});child.stdio[4]?.on('data',(chunk:Buffer)=>{channel+=chunk.toString();if(channel.length>1024){startupFailure='STARTUP_FAILED';return}try{const data=JSON.parse(channel);if(data&&data.ok===false&&['BIND_FAILED','STARTUP_TIMEOUT','STARTUP_FAILED','UNSAFE_RUNTIME_STATE','LOCK_UNSUPPORTED','WINDOWS_SECURITY_UNAVAILABLE','RUNTIME_CANCELLED'].includes(data.reason))startupFailure=data.reason}catch{}});
+     // POSIX retains the inherited open-file-description lock. Windows children
+     // acquire their own LockFileEx claim; an inherited handle cannot own it.
      closeSync(fd);fd=undefined;
-     for(;;){interrupted(until,options.signal);if(startupFailure)return failure(startupFailure);const observed=await discoverBound(bound,until,options.signal);if(observed.ok)return observed.handle.instance_id===instanceId?{...observed,status:'started'}:{...observed,status:'reused'};if(child.exitCode!==null||child.signalCode!==null)return failure(startupFailure??'STARTUP_FAILED');if(['UNSAFE_RUNTIME_STATE','CONTEXT_MISMATCH','LIVE_OWNER_AMBIGUOUS','PORT_CONFLICT'].includes(observed.reason))return observed;await pause(until,options.signal)}
+     for(;;){interrupted(until,options.signal);if(startupFailure)return failure(startupFailure);const observed=await discoverBound(bound,until,options.signal);if(observed.ok)return observed.handle.instance_id===instanceId?{...observed,status:'started'}:{...observed,status:'reused'};if((child.exitCode!==null&&child.exitCode!==0)||child.signalCode!==null)return failure(startupFailure??'STARTUP_FAILED');if(['UNSAFE_RUNTIME_STATE','CONTEXT_MISMATCH','LIVE_OWNER_AMBIGUOUS','PORT_CONFLICT','WINDOWS_SECURITY_UNAVAILABLE'].includes(observed.reason))return observed;await pause(until,options.signal)}
     }
    }catch(error){return failure(safeReason(error))}finally{if(fd!==undefined)closeSync(fd);child?.stdio[4]?.destroy();child?.unref()}
   }
@@ -140,9 +149,9 @@ export async function startRuntime(context:RuntimeContext,options:RuntimeOptions
  const until=deadline(options);
  try{
   const bound=bind(context);interrupted(until,options.signal);
-  if(inherited){fd=3;stateRoot(bound,false);const named=lstatSync(join(bound.runtimeRoot,RUNTIME_LOCK_FILENAME)),held=fstatSync(fd);privateStat(named);privateStat(held);if(named.ino!==held.ino||named.dev!==held.dev||!tryLock(fd))throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');const contender=safeOpen(join(bound.runtimeRoot,RUNTIME_LOCK_FILENAME),constants.O_RDWR);try{if(tryLock(contender))throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}finally{closeSync(contender)}}
-  else {for(;;){fd=openClaim(bound,true);const old=readHandle(bound);if(tryLock(fd)){if(old){const state=await identity(old,until,options.signal);interrupted(until,options.signal);if(state!=='absent')return failure('LIVE_OWNER_AMBIGUOUS');removeMatching(bound,old)}break}closeSync(fd);fd=undefined;const found=await discoverBound(bound,until,options.signal);if(found.ok)return {...found,status:'reused'};if(['UNSAFE_RUNTIME_STATE','CONTEXT_MISMATCH','LIVE_OWNER_AMBIGUOUS','PORT_CONFLICT'].includes(found.reason))return found;interrupted(until,options.signal);await pause(until,options.signal)}}
-  const instanceId=inherited?process.env.WB_GUI_RUNTIME_INSTANCE:randomUUID();if(!runtimeIdentitySchema.safeParse({schema_version:1,pid:process.pid,instance_id:instanceId}).success)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');
+  if(inherited){fd=3;stateRoot(bound,false);const named=lstatSync(join(bound.runtimeRoot,RUNTIME_LOCK_FILENAME),{bigint:true}),held=fstatSync(fd,{bigint:true});privateStat(named);privateStat(held);if(named.ino!==held.ino||named.dev!==held.dev||!tryLock(fd))throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');const contender=safeOpen(join(bound.runtimeRoot,RUNTIME_LOCK_FILENAME),constants.O_RDWR);try{if(tryLock(contender))throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}finally{closeSync(contender)}}
+  else {for(;;){fd=openClaim(bound,true);const old=readHandle(bound,true);if(tryLock(fd)){if(old){const state=await identity(old,until,options.signal);interrupted(until,options.signal);if(state!=='absent')return failure('LIVE_OWNER_AMBIGUOUS');removeMatching(bound,old)}break}closeSync(fd);fd=undefined;const found=await discoverBound(bound,until,options.signal);if(found.ok)return {...found,status:'reused'};if(['UNSAFE_RUNTIME_STATE','CONTEXT_MISMATCH','LIVE_OWNER_AMBIGUOUS','PORT_CONFLICT','WINDOWS_SECURITY_UNAVAILABLE'].includes(found.reason))return found;interrupted(until,options.signal);await pause(until,options.signal)}}
+  const instanceId=isDetachedLaunch()?process.env.WB_GUI_RUNTIME_INSTANCE:randomUUID();if(!runtimeIdentitySchema.safeParse({schema_version:1,pid:process.pid,instance_id:instanceId}).success)throw new RuntimeFailure('UNSAFE_RUNTIME_STATE');
   // Lock acquisition precedes Auth construction and private publisher initialization.
   const createApp=appFactory??(await import('./index.ts')).createApp;interrupted(until,options.signal);
   app=createApp({configRoot:bound.configRoot,presentationStateRoot:bound.presentationStateRoot,statePath:join(bound.presentationStateRoot,'gui.sqlite3'),runtimeInstanceId:instanceId});
@@ -152,10 +161,11 @@ export async function startRuntime(context:RuntimeContext,options:RuntimeOptions
   onExit=()=>{if(fd!==ownedFd)return;try{if(published&&handle)removeMatching(bound,handle)}catch{}finally{if(fd!==undefined){closeSync(fd);fd=undefined}}};
   process.once('SIGINT',onSignal);process.once('SIGTERM',onSignal);process.once('exit',onExit);
   const abort=()=>{void cleanup()};options.signal?.addEventListener('abort',abort,{once:true});
-  try{await new Promise<void>((done,reject)=>{const timer=setTimeout(()=>reject(new RuntimeFailure('STARTUP_TIMEOUT')),Math.max(1,until-Date.now()));const failed=()=>{clearTimeout(timer);reject(new RuntimeFailure('BIND_FAILED'))};app!.server.once('error',failed);app!.server.listen(bound.port,'127.0.0.1',()=>{clearTimeout(timer);app!.server.off('error',failed);done()})});interrupted(until,options.signal);const address=app.server.address();if(!address||typeof address==='string')throw new RuntimeFailure('STARTUP_FAILED');handle=runtimeHandleSchema.parse({schema_version:1,pid:process.pid,instance_id:instanceId,origin:'http://127.0.0.1:'+address.port,installation_root:bound.installationRoot,config_root:bound.configRoot});if(await identity(handle,until,options.signal)!=='matching')throw new RuntimeFailure('STARTUP_FAILED');interrupted(until,options.signal);publish(bound,handle);published=true;
+  try{await new Promise<void>((done,reject)=>{const timer=setTimeout(()=>reject(new RuntimeFailure('STARTUP_TIMEOUT')),Math.max(1,until-Date.now()));const failed=(error:Error)=>{clearTimeout(timer);reject(new RuntimeFailure(error.message==='PUBLISHER_UNAVAILABLE'?'UNSAFE_RUNTIME_STATE':'BIND_FAILED'))};app!.server.once('error',failed);app!.server.listen(bound.port,'127.0.0.1',()=>{clearTimeout(timer);app!.server.off('error',failed);done()})});interrupted(until,options.signal);const address=app.server.address();if(!address||typeof address==='string')throw new RuntimeFailure('STARTUP_FAILED');handle=runtimeHandleSchema.parse({schema_version:1,pid:process.pid,instance_id:instanceId,origin:'http://127.0.0.1:'+address.port,installation_root:bound.installationRoot,config_root:bound.configRoot});if(await identity(handle,until,options.signal)!=='matching')throw new RuntimeFailure('STARTUP_FAILED');interrupted(until,options.signal);publish(bound,handle);published=true;
    return {ok:true,status:'started',handle};
   }catch(error){await cleanup();throw error}finally{options.signal?.removeEventListener('abort',abort)}
  }catch(error){if(app&&!cleanupPromise)await app.close().catch(()=>{});return failure(safeReason(error))}finally{if(!published&&fd!==undefined){closeSync(fd);fd=undefined}}
 }
-export function inheritedLaunchContext(normal:RuntimeContext):{context:RuntimeContext;options:RuntimeOptions}{if(process.env.WB_GUI_RUNTIME_INHERITED!=='3')return {context:normal,options:{}};try{const context=JSON.parse(process.env.WB_GUI_RUNTIME_CONTEXT??'');if(!context||typeof context!=='object'||Object.keys(context).sort().join(',')!==['configRoot','entryPath','installationRoot','port','presentationStateRoot','runtimeRoot'].sort().join(',')||['installationRoot','configRoot','runtimeRoot','entryPath','presentationStateRoot'].some(key=>typeof context[key]!=='string'))throw new Error();const until=Number(process.env.WB_GUI_RUNTIME_DEADLINE);if(!Number.isFinite(until))throw new Error();return {context,options:{deadline:until}}}catch{throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}}
-export function reportInheritedFailure(result:EnsureResult){if(process.env.WB_GUI_RUNTIME_INHERITED==='3'&&!result.ok)try{writeFileSync(4,JSON.stringify(result))}catch{}}
+export function isDetachedLaunch(){return ['3','claim'].includes(process.env.WB_GUI_RUNTIME_INHERITED??'')}
+export function inheritedLaunchContext(normal:RuntimeContext):{context:RuntimeContext;options:RuntimeOptions}{if(!isDetachedLaunch())return {context:normal,options:{}};try{const context=JSON.parse(process.env.WB_GUI_RUNTIME_CONTEXT??'');if(!context||typeof context!=='object'||Object.keys(context).sort().join(',')!==['configRoot','entryPath','installationRoot','port','presentationStateRoot','runtimeRoot'].sort().join(',')||['installationRoot','configRoot','runtimeRoot','entryPath','presentationStateRoot'].some(key=>typeof context[key]!=='string'))throw new Error();const until=Number(process.env.WB_GUI_RUNTIME_DEADLINE);if(!Number.isFinite(until))throw new Error();return {context,options:{deadline:until}}}catch{throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}}
+export function reportInheritedFailure(result:EnsureResult){if(isDetachedLaunch()&&!result.ok)try{writeFileSync(4,JSON.stringify(result))}catch{}}

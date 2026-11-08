@@ -11,7 +11,7 @@ import sys
 import time
 
 CATEGORIES = ("notes", "orchestration", "generated", "git", "other")
-FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC if os.name != 'nt' else None
 EXCLUDED = re.compile(r"^(credentials?|secrets?|\.local|\.env(?:\..*)?)$", re.I)
 
 
@@ -28,6 +28,9 @@ def category(path):
 
 
 def measure(root, max_entries=20000, max_ms=1500):
+    if os.name == 'nt':
+        from windows_storage_helper import measure as windows_measure
+        return windows_measure(root, max_entries, max_ms, CATEGORIES, EXCLUDED, category)
     counts = dict.fromkeys(CATEGORIES, 0)
     result = dict(state="available", totalBytes=0, categories=[], files=0, skippedEntries=0, limits=[])
     started = time.monotonic()

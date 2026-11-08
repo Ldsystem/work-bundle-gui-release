@@ -1,7 +1,7 @@
+import {privateFixtureDirectory} from './windows-private-fixtures.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,rmSync,lstatSync,writeFileSync,readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync,lstatSync,writeFileSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { io } from 'socket.io-client';
 import { createApp } from '../server/index.ts';
@@ -12,7 +12,7 @@ import { presentationSelectionSchema,presentationDeliverySchema } from '../share
 import { encodeSelection } from '../shared/navigation.ts';
 import { connectPresentationPage } from '../src/presentation.ts';
 
-async function fixture(){const root=mkdtempSync(join(tmpdir(),'wb-present-'));let now=100;const stateRoot=join(root,'private');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:stateRoot,clock:()=>now});await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;let resolutions=0;
+async function fixture(){const root=privateFixtureDirectory('wb-present-');let now=100;const stateRoot=join(root,'private');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:stateRoot,clock:()=>now});await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;let resolutions=0;
  app.facade.presentDestination=async(workspaceId,view)=>{resolutions++;const selection={workspaceId,workspaceView:view};return {state:'available',provenance:{workspaceId,source:'authenticated-local-gui'},data:{url:origin+'/'+encodeSelection(selection),selection}}};
  const destination={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:origin+'/#selection',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}}};const owner=createInteractionClient(stateRoot,origin);let defaultHandle:string|undefined;const publish:ReturnType<typeof createPresentationPublisher>=(input,...rest)=>owner.publish({...input,...(!('clientId' in input)&&!input.pageHandle&&defaultHandle?{pageHandle:defaultHandle}:{})},...rest);const pages:Array<{dispatcher:BrowserToolDispatcher;socket:ReturnType<typeof io>}>=[];
  async function page(handler:(selection:any,context:any)=>Promise<any>|any=()=>({status:'applied'}),pair=true){const socket=io(origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:origin,Cookie:'wb_session='+token}});const dispatcher=new BrowserToolDispatcher({name:'test-page',version:'1'});dispatcher.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async (selection,context)=>{const delivery=await handler(selection,context);return {content:[{type:'text',text:delivery.status}],structuredContent:delivery}});await dispatcher.connect(new SocketMcpTransport(socket));const document=new Promise<any>(resolve=>socket.once('interaction:document',resolve));const ready=new Promise<string>((resolve,reject)=>{socket.once('presentation:ready',({clientId})=>resolve(clientId));socket.once('connect_error',reject)});socket.on('connect',()=>socket.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'overview'}));socket.connect();const clientId=await ready;pages.push({dispatcher,socket});await new Promise(r=>setTimeout(r,40));const doc=await document;let pageHandle:string|undefined;if(pair){const request=await owner.call({operation:'prepare',reference:doc.reference,workspaceId:'wb-a'});const proof=await socket.timeout(1000).emitWithAck('interaction:prepare',{context:doc.context,requestRef:request.requestRef});await socket.timeout(1000).emitWithAck('interaction:approve',{context:doc.context,requestRef:request.requestRef,challenge:proof.challenge,approved:true});const status=await owner.call({operation:'status',requestRef:request.requestRef});pageHandle=status.page.pageHandle;defaultHandle??=pageHandle;}return {clientId,socket,pageHandle,doc}}
@@ -86,7 +86,7 @@ import {realpathSync,mkdirSync} from 'node:fs';
 import {ObservationFacade as RepositoryFacade} from '../server/facade.ts';
 import {repositoryItemKey,type RepositoryContext} from '../server/repository.ts';
 test('repository presentation admits bare item without graph/status/producer/history and reads only explicitly selected content',async()=>{
- const root=mkdtempSync(join(tmpdir(),'wb-repository-present-'));
+ const root=privateFixtureDirectory('wb-repository-present-');
  const git=(args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0'}}).trim();
  try{
   git(['init','-b','main']);writeFileSync(join(root,'file.ts'),'export const fixture = true;\n');git(['add','file.ts']);git(['-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid','commit','-m','synthetic']);

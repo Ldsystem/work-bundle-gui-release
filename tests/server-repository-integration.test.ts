@@ -56,11 +56,20 @@ async function fixture() {
 
   const loaded = await loadCatalog(toolkit);
   const schemaCache = new Map<string, any>();
+  const validator=ajv(),registered=new Set<string>();
+  const register=async(name:string):Promise<void>=>{
+   if(registered.has(name))return;
+   assert.match(name,/^[a-z0-9-]+\.schema\.json$/);assert.ok(registered.size<50);registered.add(name);
+   const schema=JSON.parse(await readFile(join(toolkit,dirname(loaded.path),name),'utf8'));
+   const dependencies=new Set<string>();
+   const visit=(value:unknown):void=>{if(value&&typeof value==='object')for(const [key,child] of Object.entries(value)){if(key==='$ref'&&typeof child==='string'&&!child.startsWith('#'))dependencies.add(child.split('#')[0]);else visit(child)}};
+   visit(schema);for(const dependency of dependencies)await register(dependency);validator.addSchema(schema,name);
+  };
   const artifact = async (familyName: string, data: Record<string, unknown>, body = '') => {
    const family = loaded.catalog.families.find(family => family.name === familyName)!;
    assert.ok(family, 'actual maintained catalog declares ' + familyName);
    let validate = schemaCache.get(familyName);
-   if (!validate) { validate = ajv().compile(JSON.parse(await readFile(join(toolkit, dirname(loaded.path), family.schema.path), 'utf8'))); schemaCache.set(familyName, validate); }
+   if (!validate) { await register(family.schema.path);validate=validator.getSchema(family.schema.path);schemaCache.set(familyName,validate); }
    assert.ok(validate(data), 'synthetic ' + familyName + ' satisfies the maintained artifact schema: ' + JSON.stringify(validate.errors));
    const bindings: Record<string, string> = { id: String(data.id), state: 'active', plan: planId, phase: phaseId, task: taskId };
    const path = family.locator.template.replace(/\{([a-z_]+)\}/g, (_, key: string) => bindings[key]);
@@ -215,4 +224,17 @@ test('actual public producer converges with the production adapter on native ide
   assert.deepEqual(historicalData.counts.accepted, { state: 'known', value: 1 });
   assert.deepEqual(await fileSnapshot(observedRoots), historicalBefore, 'absent runtime material must remain absent without reader-created directories, records or locks');
  } finally { await f.clean(); }
+});
+
+test('Windows reader environment admits native tool paths and excludes credential-bearing parent values',()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(process,'platform')!;
+ const before={Path:process.env.Path,PATH:process.env.PATH,token:process.env.WB_GUI_SYNTHETIC_SECRET};
+ try{
+  Object.defineProperty(process,'platform',{value:'win32'});
+  process.env.Path='C:\\Program Files\\Git\\cmd;relative;D:\\Tools\\uv;;';process.env.WB_GUI_SYNTHETIC_SECRET='synthetic-never-forward';
+  const env=repositoryEnvironment();
+  assert.equal(env.PATH,'C:\\Program Files\\Git\\cmd;D:\\Tools\\uv');
+  assert.equal(env.GIT_CONFIG_GLOBAL,'NUL');assert.equal(env.GIT_GRAFT_FILE,'NUL');
+  assert.equal(env.WB_GUI_SYNTHETIC_SECRET,undefined);assert.equal(env.GIT_TERMINAL_PROMPT,'0');
+ }finally{Object.defineProperty(process,'platform',descriptor);for(const [key,value] of Object.entries({Path:before.Path,PATH:before.PATH,WB_GUI_SYNTHETIC_SECRET:before.token})){if(value===undefined)delete process.env[key];else process.env[key]=value}}
 });
