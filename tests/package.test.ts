@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
+import {gunzipSync} from 'node:zlib';
 
 const archive = resolve('artifacts/work-bundle-gui.tar.gz');
 const libraryNames = ['browser-tool-dispatcher', 'live-page-bridge', 'socket-transport'];
@@ -18,8 +19,18 @@ const allowedFiles = [
 ];
 
 test('archive contains compiled runtime, independent libraries, GUI rule, docs and locked dependency inputs', async () => {
-  const names = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' })
-    .trim().split('\n').map(path => path.replace(/^\.\//, ''));
+  // BSD tar's listing hides AppleDouble files on macOS; inspect raw records
+  // so the allowlist also observes the files Windows will actually extract.
+  const tar=gunzipSync(await readFile(archive)),names:string[]=[];
+  for(let offset=0;offset+512<=tar.length;){
+   const header=tar.subarray(offset,offset+512);if(header.every(byte=>byte===0))break;
+   const field=(start:number,length:number)=>header.subarray(start,start+length).toString('utf8').split('\0')[0];
+   const name=(field(345,155)?field(345,155)+'/':'')+field(0,100),size=parseInt(field(124,12).trim()||'0',8),type=field(156,1);
+   assert.ok(Number.isSafeInteger(size)&&size>=0&&offset+512+size<=tar.length,'valid package tar record');
+   if(['','0','5','7'].includes(type))names.push(name.replace(/^\.\//,''));
+   if(type==='x'||type==='g')assert.doesNotMatch(tar.subarray(offset+512,offset+512+size).toString('utf8'),/(?:LIBARCHIVE|SCHILY)\.xattr\./,'platform file metadata must not enter the package');
+   offset+=512+Math.ceil(size/512)*512;
+  }
   assert.ok(names.every(path => !/(^|\/)(\.local|credentials|node_modules|\.git|runtime)(\/|$)/.test(path)));
   const files = names.filter(path => path && !path.endsWith('/'));
   for (const path of files) assert.ok(allowedFiles.includes(path) || path.startsWith('lib/dist/'), path);
