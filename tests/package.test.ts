@@ -12,7 +12,7 @@ const libraryNames = ['browser-tool-dispatcher', 'live-page-bridge', 'socket-tra
 const libraryFiles = libraryNames.map(name => `lib/libraries/${name}.js`);
 const allowedFiles = [
   'package.json', 'pnpm-lock.yaml', 'README.md', 'docs/live-page-libraries.md',
-  'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js', 'lib/server/storage-helper.py',
+  'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js', 'lib/server/storage-helper.py', 'lib/server/windows_storage_helper.py', 'lib/server/windows-private-state.ps1', 'lib/server/windows-child-job.ps1',
   'lib/scripts/install-skill.js', 'lib/skills/work-bundle-gui/SKILL.md', ...libraryFiles,
   'lib/rules/work-bundle-gui-presentation.md', 'lib/rules/index.yaml',
 ];
@@ -31,6 +31,8 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
     execFileSync('tar', ['-xzf', archive, '-C', target]);
     const manifest = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
     assert.equal(manifest.engines.node, '>=24.0.0');
+    assert.match(manifest.packageManager,/^pnpm@\d+\.\d+\.\d+$/);assert.equal(manifest.workBundleToolchain.python,'3.13');
+    for(const name of ['windows-private-state.ps1','windows-child-job.ps1','windows_storage_helper.py'])assert.equal(await readFile(join(target,'lib/server',name),'utf8'),await readFile(resolve('server',name),'utf8'));
     for (const name of ['core', 'server', 'client']) assert.equal(manifest.dependencies[`@modelcontextprotocol/${name}`], '2.3.1');
     for (const name of ['socket.io', 'socket.io-client']) assert.ok(manifest.dependencies[name], name);
     assert.equal(manifest.scripts.start, 'node lib/server/index.js');
@@ -59,7 +61,7 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
     assert.deepEqual(parse(ruleIndex), {rules: [{...metadata, path: 'work-bundle-gui-presentation.md'}]}, 'index mirrors all rule metadata');
 
     // Reuse this checkout's prepared declared dependencies instead of an install replay.
-    await symlink(resolve('node_modules'), join(target, 'node_modules'), 'dir');
+    await symlink(resolve('node_modules'), join(target, 'node_modules'), process.platform==='win32'?'junction':'dir');
     const storageRoot=await mkdtemp(join(tmpdir(),'wb-package-storage-'));
     try{
       const measured=JSON.parse(execFileSync('uv',['run','--offline','--no-project','--python','3.13','--script',join(target,'lib/server/storage-helper.py'),await realpath(storageRoot),'20000','1500'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));

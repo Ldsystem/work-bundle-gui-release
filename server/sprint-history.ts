@@ -1,3 +1,4 @@
+import {pythonVersion} from './toolchain.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -13,7 +14,7 @@ export async function readSprintCore(context:CoreReadContext,operation:'policy'|
  if(signal?.aborted)throw new Error('SPRINT_READ_CANCELLED');
  let temporary:string|undefined;
  try{
-  const args=['run','--python','3.13','--script',join(context.toolkit,'scripts/orch.py'),operation==='policy'?'sprint-policy':'list-sprint-entries','--workspace-root',context.workspaceRoot,'--config-root',context.configRoot];
+  const args=['run','--python',pythonVersion(),'--script',join(context.toolkit,'scripts/orch.py'),operation==='policy'?'sprint-policy':'list-sprint-entries','--workspace-root',context.workspaceRoot,'--config-root',context.configRoot];
   if(operation==='history'){
    args.push('--limit',String(query.limit??100));
    if(query.sprintId)args.push('--sprint-id',query.sprintId);

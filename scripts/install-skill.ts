@@ -1,3 +1,4 @@
+import {pythonVersion} from '../server/toolchain.ts';
 import { constants } from 'node:fs';
 import { lstat,open,mkdir,writeFile,symlink,realpath,readdir,readFile,mkdtemp,rm,rename }  from 'node:fs/promises';
 import { homedir,tmpdir } from 'node:os';
@@ -75,7 +76,7 @@ async function snapshot(root:string):Promise<Map<string,string>>{
 }
 function indexEntries(text:string){const document=parse(text);if(!document||(document.rules!==null&&!Array.isArray(document.rules)))refusal('RULE_INDEX_INVALID');return (document.rules??[]) as Record<string,unknown>[]}
 async function nativeRules(toolkit:string,command:'create-rules'|'validate-rules',root:string,global=false){
- try{const result=await new Promise<{stdout:string}>((resolveResult,reject)=>childProcess.execFile('uv',['run','--python','3.13','--script',join(toolkit,'scripts/wb.py'),command,...(global?['--scope','global']:[root])],{cwd:toolkit,maxBuffer:1048576,timeout:30000,env:{...process.env,WB_WORK_BUNDLE_ROOT:toolkit}},(error,stdout)=>error?reject(error):resolveResult({stdout})));if(parse(result.stdout)?.status!=='passed')refusal('RULE_NATIVE_FAILED')}catch{refusal('RULE_NATIVE_FAILED')}
+ try{const result=await new Promise<{stdout:string}>((resolveResult,reject)=>childProcess.execFile('uv',['run','--python',pythonVersion(),'--script',join(toolkit,'scripts/wb.py'),command,...(global?['--scope','global']:[root])],{cwd:toolkit,maxBuffer:1048576,timeout:30000,env:{...process.env,WB_WORK_BUNDLE_ROOT:toolkit}},(error,stdout)=>error?reject(error):resolveResult({stdout})));if(parse(result.stdout)?.status!=='passed')refusal('RULE_NATIVE_FAILED')}catch{refusal('RULE_NATIVE_FAILED')}
 }
 function sameFiles(left:Map<string,string>,right:Map<string,string>){return left.size===right.size&&[...left].every(([path,body])=>right.get(path)===body)}
 

@@ -2,6 +2,8 @@
 
 Follow the inherited workspace instructions. The shared maintenance policy is the toolkit rule `agent-facing-reference-maintenance` at `$work_bundle_root/rules/agent-facing-reference-maintenance.md`; resolve `work_bundle_root` through `~/.work-bundle/bootstrap.yaml`. This file maps the GUI's maintained references.
 
+Before dependency or platform probes, read package.json (engines, packageManager and workBundleToolchain), the lockfile, and README setup/runtime prerequisites. Use their declared versions and public commands; do not guess python3, a global pnpm shim, or a separate toolkit environment. Source capability and platform qualification are separate.
+
 When an implemented change affects agent-facing GUI behavior, reconcile the affected references below for activation conditions, tools and arguments, permissions, outcomes and runtime lifecycle, and setup or installation placement. Update only guidance affected by that change; keep procedures in the companion and setup instructions in the README.
 
 - [skills/work-bundle-gui/SKILL.md](skills/work-bundle-gui/SKILL.md) owns agent procedures and supported operation guidance.

@@ -1,3 +1,4 @@
+import {pythonVersion} from './toolchain.ts';
 import { join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -98,7 +99,7 @@ export async function readExecutionInventoryWith(context: ExecutionInventoryCont
    responseVersion = 1;
    await safeRead(context.toolkit, inventorySchemas[1]);
   }
-  const args = ['run', '--python', '3.13', '--script', join(context.toolkit, 'scripts/orch.py'), 'execution-inventory', '--workspace-root', context.workspaceRoot, '--config-root', context.configRoot, '--repository-id', context.repositoryId, '--detail', detail];
+  const args = ['run', '--python', pythonVersion(), '--script', join(context.toolkit, 'scripts/orch.py'), 'execution-inventory', '--workspace-root', context.workspaceRoot, '--config-root', context.configRoot, '--repository-id', context.repositoryId, '--detail', detail];
   if (responseVersion === 2) args.push('--response-version', '2');
   const bytes = await boundedCommand('uv', args, { cwd: context.workspaceRoot, signal, spawn, env: { ...repositoryEnvironment(), WB_CONFIG_ROOT: context.configRoot, WORK_BUNDLE_INVOCATION_LOG: '0' } });
   const result = await validateExecutionInventory(JSON.parse(bytes.toString('utf8')), context, detail);

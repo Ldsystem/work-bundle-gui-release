@@ -38,21 +38,21 @@ test('one MCP client selects current device-bound workspaces, rejects foreign re
   for(const row of [a,b]){assert.equal((await f.ok('wb_gui_get_record',{workspaceId:row.workspaceId,recordKey:row.recordKey})).data.record.recordKey,row.recordKey)}
   const contents=await Promise.all([a,b].map(row=>f.ok('wb_gui_get_content',{workspaceId:row.workspaceId,contentRef:row.contentRef})));assert.match(contents[0].data.text,/A body$/);assert.match(contents[1].data.text,/B body$/);
   await f.denied('wb_gui_get_record',{workspaceId:'wb-b',recordKey:a.recordKey},'RECORD_UNAVAILABLE');
-  for(const name of ['wb_gui_get_content','wb_gui_git','wb_gui_deep_link','wb_gui_present'])await f.denied(name,{workspaceId:'wb-b',contentRef:a.contentRef,...(name==='wb_gui_git'?{operation:'history'}:{}),...(name==='wb_gui_present'?{view:'overview'}:{})},'CONTENT_UNAVAILABLE');
+  for(const name of ['wb_gui_get_content','wb_gui_git','wb_gui_deep_link','wb_gui_present'])await f.denied(name,{workspaceId:'wb-b',contentRef:a.contentRef,...(name==='wb_gui_git'?{operation:'history'}:{}),...(name==='wb_gui_present'?{view:'overview',pageHandle:'a'.repeat(32)}:{})},'CONTENT_UNAVAILABLE');
   await f.denied('wb_gui_get_record',{workspaceId:'wb-a',recordKey:'f'.repeat(64)},'RECORD_UNAVAILABLE');await f.denied('wb_gui_get_content',{workspaceId:'wb-a',contentRef:'f'.repeat(32)},'CONTENT_UNAVAILABLE');
   await f.denied('wb_gui_list_records',{workspaceId:'wb-portable',collection:'notes'},'WORKSPACE_UNAVAILABLE');
   await f.denied('wb_gui_ensure_runtime',{},'RUNTIME_START_GRANT_REQUIRED');assert.deepEqual(f.effects(),{starts:0,publishes:0});
   const c=await f.workspace('wb-c','C');await f.registry({'wb-a':{workspace_root:f.a},'wb-b':{workspace_root:f.b},'wb-c':{workspace_root:c}});
   assert.deepEqual((await f.ok('wb_gui_list_workspaces')).data.items.map((w:any)=>w.workspaceId),['wb-a','wb-b','wb-c']);
   assert.equal((await f.ok('wb_gui_list_records',{workspaceId:'wb-c',collection:'artifacts'})).data.items.length,1);
-  await f.ok('wb_gui_present',{workspaceId:'wb-c',view:'overview'});assert.deepEqual(f.effects(),{starts:0,publishes:1});
+  await f.ok('wb_gui_present',{workspaceId:'wb-c',view:'overview',pageHandle:'a'.repeat(32)});assert.deepEqual(f.effects(),{starts:0,publishes:1});
  }finally{await f.close()}
 });
 
 test('current registry and v4 metadata revoke old snapshots; valid rebinding invalidates old-root refs',async()=>{
  const f=await fixture();try{
   const a=(await f.ok('wb_gui_list_records',{workspaceId:'wb-a',collection:'artifacts'})).data.items[0];
-  const rejected=async()=>{await f.denied('wb_gui_list_records',{workspaceId:'wb-a',collection:'artifacts'},'WORKSPACE_UNAVAILABLE');await f.denied('wb_gui_get_record',{workspaceId:'wb-a',recordKey:a.recordKey},'WORKSPACE_UNAVAILABLE');await f.denied('wb_gui_get_content',{workspaceId:'wb-a',contentRef:a.contentRef},'WORKSPACE_UNAVAILABLE');await f.denied('wb_gui_present',{workspaceId:'wb-a',view:'overview'},'WORKSPACE_UNAVAILABLE')};
+  const rejected=async()=>{await f.denied('wb_gui_list_records',{workspaceId:'wb-a',collection:'artifacts'},'WORKSPACE_UNAVAILABLE');await f.denied('wb_gui_get_record',{workspaceId:'wb-a',recordKey:a.recordKey},'WORKSPACE_UNAVAILABLE');await f.denied('wb_gui_get_content',{workspaceId:'wb-a',contentRef:a.contentRef},'WORKSPACE_UNAVAILABLE');await f.denied('wb_gui_present',{workspaceId:'wb-a',view:'overview',pageHandle:'a'.repeat(32)},'WORKSPACE_UNAVAILABLE')};
   for(const bindings of [ {}, {'wb-a':{workspace_root:'relative'}}, {'wb-a':{workspace_root:f.b}}, {'wb-a':{workspace_root:f.a},'duplicate':{workspace_root:f.a}}, [] ]){await f.registry(bindings);await rejected()}
   await f.registry({'wb-a':{workspace_root:f.a}});
   for(const metadata of [{...f.metadata('wb-a'),metadata_version:3},f.metadata('wb-other'),{...f.metadata('wb-a'),workspace:{id:'wb-a',mode:'unsupported'}},{...f.metadata('wb-a'),source_repositories:null}]){await f.yaml(join(f.a,'.work-bundle/project.yaml'),metadata);await rejected()}
