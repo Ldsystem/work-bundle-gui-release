@@ -73,7 +73,7 @@ figure{margin:0}
 .primary{background:var(--gradient-strong);color:var(--on-accent);border-color:transparent;font-weight:600}.primary:hover{background:var(--gradient-strong);color:var(--on-accent);opacity:.9}
 .empty{padding:22px 16px;color:var(--muted);min-height:90px}
 .skeleton{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px}
-.page-heading{margin-bottom:22px}.page-heading p{color:var(--muted);margin-top:7px}.page-heading button{margin-top:14px}
+.page-heading{margin-bottom:22px}.page-heading p{color:var(--muted);margin-top:7px}.page-heading>button{margin-top:14px}
 .back-link{align-self:flex-start;background:transparent;padding-left:0;border:0;color:var(--accent);min-height:32px}.back-link:hover{background:transparent;text-decoration:underline}
 .bounded-list{max-height:60dvh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 .bounded-list::-webkit-scrollbar,.viewer-body::-webkit-scrollbar{width:6px;height:6px}.bounded-list::-webkit-scrollbar-thumb,.viewer-body::-webkit-scrollbar-thumb{background:var(--border);border-radius:5px}
@@ -167,6 +167,7 @@ figure{margin:0}
 .copyable{display:inline-flex;align-items:center;vertical-align:middle;gap:3px;min-width:0;max-width:100%}.copyable>.clip{flex:1;min-width:0}
 .copy-control{position:relative;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;flex:0 0 22px;width:22px;height:22px}
 button.copy-button{width:22px;min-width:22px;height:22px;min-height:22px;padding:0;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--muted);opacity:0;transition:opacity var(--dur-fast),color var(--dur-fast)}
+.copy-control>.copy-button{margin:0;min-height:0;max-height:100%}
 .copyable:hover>.copy-control>.copy-button,.copyable:focus-within>.copy-control>.copy-button,.copy-control:hover>.copy-button,.copy-control:focus-within>.copy-button,:where(p,dd,li,label,.repo-id,.task-item-heading,.detail-title,.panel-aside-line,.item-meta,.task-line,.upstream-line,.chain-accepted,.file-preview-head):hover>.copy-control>.copy-button{opacity:1}
 button.copy-button:hover{background:var(--accent-wash);color:var(--accent)}button.copy-button.is-copied{opacity:1;color:var(--green-fg)}button.copy-button.is-failed{opacity:1;color:var(--warning)}
 .copy-feedback:not(.sr-only){position:absolute;z-index:65;inset-inline-end:0;bottom:calc(100% + 3px);padding:3px 7px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--raised);color:var(--text);font:11px/1.5 var(--font-sans);white-space:nowrap;pointer-events:none}
