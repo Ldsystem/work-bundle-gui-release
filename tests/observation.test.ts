@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';
-import {ObservationFacade} from '../server/facade.ts';import {specification,task} from './fixtures.ts';
+import {ObservationFacade} from '../server/facade.ts';import {createTaskPlanIntegrationFixture,specification,task} from './fixtures.ts';
 import {parseObservation,activityTimestamp} from '../shared/observation.ts';
 async function fixture(){const root=await mkdtemp(join(tmpdir(),'wb-facade-')),config=join(root,'config'),a=join(root,"A'quoted"),b=join(root,'B');const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};const yaml=async(path:string,data:unknown)=>write(path,stringify(data));for(const [id,path] of [['wb-a',a],['wb-b',b]]){await yaml(join(path,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});await write(join(path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringify(specification('spec-one'))+'---\n# Spec\n[Note](../../../knowledge/notes/note.md)\n[Protected](../../../../credentials/credentials.yaml)');await write(join(path,'.work-bundle/knowledge/notes/note.md'),'---\nid: note-one\ntitle: Note\nsensitivity: normal\ntags: []\n---\n# Note');}
  await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-a':{workspace_root:a},'wb-b':{workspace_root:b}}});return {root,config,a,b,write,yaml}}
@@ -38,4 +38,24 @@ test('summary and selected projections defer unrelated trees; detail re-admits c
   await f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-b':{workspace_root:f.b}}});
   assert.ok(!(await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'rules'})).workspaces.some(w=>w.id==='wb-a'));
  }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('workspace overview admits the same lightweight roots as the catalog without loading their detail',async()=>{
+ const f=await createTaskPlanIntegrationFixture();try{
+  const plan=await f.writeTaskPlan('task-plan-visible',{status:'active',presentation:{products:[{repository_id:f.repositoryId,path:'source.ts'}]}});
+  const facade=new ObservationFacade({configRoot:f.config,ttlMs:0});
+  const selected=async(operation:'overview'|'specifications')=>(await facade.observe({view:'workspace',workspaceId:f.workspaceId,operation})).workspaces.find(w=>w.id===f.workspaceId)!;
+  const catalog=await selected('specifications'),overview=await selected('overview');
+  assert.equal(catalog.artifacts.length,1,'fixture is admitted by the existing catalog');
+  assert.deepEqual(overview.artifacts,catalog.artifacts,'overview must retain the admitted lightweight root summary');
+  assert.equal(overview.artifacts[0].id,plan.identity);assert.equal(overview.artifacts[0].family,'task-plan');
+  assert.equal(overview.counts.specifications,0,'a lightweight plan does not become a specification');
+  assert.equal(overview.artifacts[0].contentRef,undefined);assert.deepEqual(overview.artifacts[0].references,[]);
+  assert.equal(overview.artifacts[0].data.products,undefined);assert.deepEqual(overview.timelines,[]);
+  const dashboard=(await facade.observe({view:'dashboard'})).workspaces.find(w=>w.id===f.workspaceId)!;
+  assert.equal(dashboard.counts.specifications,0);assert.deepEqual(dashboard.artifacts,[]);
+  // The existing reader rejects an ambiguous canonical identity in both projections.
+  await f.write(join(f.workspace,'.work-bundle/orchestration/plan/archived/task-plan-visible.task-plan.md'),await fs.promises.readFile(plan.path,'utf8'));
+  for(const operation of ['overview','specifications'] as const){const current=await selected(operation);assert.deepEqual(current.artifacts,[]);assert.ok(current.diagnostics.some(d=>d.code==='ARTIFACT_DUPLICATE'));}
+ }finally{await f.clean();}
 });

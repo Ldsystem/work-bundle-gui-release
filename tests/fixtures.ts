@@ -106,10 +106,12 @@ export async function createTaskPlanIntegrationFixture() {
   const writeArtifact = async (familyName: string, data: Record<string, unknown>, body = '', state = 'active') => {
    const family = loaded.catalog.families.find(family => family.name === familyName);
    assert.ok(family, 'maintained catalog declares ' + familyName);
+   const variant=familyName==='specification'&&data.schema_version===1?family.read_variants?.find(v=>v.schema.id==='specification-v2'):family;
+   assert.ok(variant,'maintained catalog declares the fixture representation');
    const bindings: Record<string, unknown> = { id: data.id, state };
    for (const binding of family.relationships.bindings) bindings[binding.name] = data[binding.field];
-   const path = family.locator.template.replace(/\{([a-z_]+)\}/g, (_, name: string) => { assert.equal(typeof bindings[name], 'string', 'explicit canonical locator binding ' + name); return bindings[name] as string; });
-   const bytes = family.representation === 'markdown-front-matter' ? '---\n' + yamlText(data) + '---\n' + body : yamlText(data);
+   const path = variant.locator.template.replace(/\{([a-z_]+)\}/g, (_, name: string) => { assert.equal(typeof bindings[name], 'string', 'explicit canonical locator binding ' + name); return bindings[name] as string; });
+   const bytes = variant.representation === 'markdown-front-matter' ? '---\n' + yamlText(data) + '---\n' + body : yamlText(data);
    await write(join(workspace, path), bytes);
    return { path, absolutePath: join(workspace, path), bytes };
   };

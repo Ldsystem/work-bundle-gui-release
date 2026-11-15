@@ -2,7 +2,8 @@ import {useRepositoryRead,type RepositorySummaryPage} from '../repository/Reposi
 import {RepositoryInventoryMetric} from '../repository/RepositoryInventoryMetric.tsx';
 import {BookOpen, ChevronRight, FileText, GitBranch, GitCommitHorizontal, KeyRound, ShieldCheck} from 'lucide-react';
 import type {Workspace} from '../../../shared/contracts.ts';
-import {repositoryState, ruleDistribution} from '../../dashboard.ts';
+import {countBy, repositoryState, ruleDistribution} from '../../dashboard.ts';
+import {orchestrationRoots} from '../../orchestration-roots.ts';
 import type {Selection} from '../../state.ts';
 import {formatCount, shortDate} from '../dashboard/display.ts';
 import {Badge} from '../viz/Badge.tsx';
@@ -33,27 +34,28 @@ function Repositories({workspace:w,navigate,refresh}:{workspace:Workspace;naviga
  </HudPanel>;
 }
 
-function SpecificationState({workspace:w,onExplore}:{workspace:Workspace;onExplore:()=>void}){
- const c=w.specificationCounts;
- return <HudPanel id="specification-state" title="Specification state" icon={FileText} className="spec-state-panel">
+function OrchestrationState({roots,onExplore}:{roots:ReturnType<typeof orchestrationRoots>|null;onExplore:()=>void}){
+ const active=roots?.filter(a=>a.lifecycle==='active').length??0;
+ return <HudPanel id="specification-state" title="Specifications and plans" icon={FileText} className="spec-state-panel">
   <div className="spec-state">
-   {c?<>
-    <div className="spec-state-ring"><Ring size={88} value={c.active} total={c.total} tone="cyan" label={`${c.active} of ${c.total} specifications in the active folder`}/><span><b className="mono">{formatCount(c.active)}</b><small>of {formatCount(c.total)} active</small></span></div>
-    <StackedBar legend label="Specifications by lifecycle folder" segments={[{key:'active',label:'Active folder',value:c.active,tone:'cyan'},{key:'archived',label:'Archived folder',value:c.archived,tone:'blue'},{key:'superseded',label:'Superseded folder',value:c.superseded,tone:'purple'}]}/>
-   </>:<div className="panel-state"><Badge tone="red" dot>Unavailable</Badge><p>Specification folder counts are unavailable.</p></div>}
+   {roots?<>
+    <div className="spec-state-ring"><Ring size={88} value={active} total={roots.length} tone="cyan" label={`${active} of ${roots.length} specifications and plans in the active folder`}/><span><b className="mono">{formatCount(active)}</b><small>of {formatCount(roots.length)} in the active folder</small></span></div>
+    <StackedBar legend label="Specifications and plans by lifecycle location" segments={countBy(roots,a=>a.lifecycle).map(l=>({key:l.value!,label:l.value+' folder',value:l.count,tone:l.value==='active'?'cyan':l.value==='archived'?'blue':l.value==='superseded'?'purple':'muted'}))}/>
+   </>:<div className="panel-state"><Badge tone="red" dot>Unavailable</Badge><p>Specification and plan folder counts are unavailable.</p></div>}
   </div>
-  <div className="panel-foot spec-state-foot"><button onClick={onExplore}>Explore specifications <ChevronRight size={15} aria-hidden="true"/></button></div>
+  <div className="panel-foot spec-state-foot"><button onClick={onExplore}>Explore specifications and plans <ChevronRight size={15} aria-hidden="true"/></button></div>
  </HudPanel>;
 }
 
 export function Overview({workspace:w,navigate,refresh=''}:{workspace:Workspace;navigate:(p:Partial<Selection>)=>void;refresh?:string}){
+ const roots=w.specificationCounts===null||w.projection==='summary'||w.projection==='registry'?null:orchestrationRoots(w);
  const rules=ruleDistribution(w.rules),rulesMatch=w.counts.rules!==null&&w.counts.rules===rules.total&&rules.total>0;
  const credentials=w.credentials.state==='unavailable'?'Index unavailable':w.credentials.generatedAt?'Generated '+shortDate(w.credentials.generatedAt):'Generation time unavailable';
  return <div className="workspace-view">
   <div className="page-heading view-heading"><h1>{w.slug}</h1><p className="mono"><Copyable value={w.id}/></p></div>
   <dl className="kpi-strip kpi-4" aria-label="Workspace summary">
-   <KpiTile label="Specifications" icon={FileText} tone="blue" value={formatCount(w.counts.specifications)}
-    detail={w.specificationCounts?`${formatCount(w.specificationCounts.active)} in the active folder`:'Folder counts unavailable'}/>
+   <KpiTile label="Specifications and plans" icon={FileText} tone="blue" value={formatCount(roots?.length??null)}
+    detail={roots?`${formatCount(roots.filter(a=>a.lifecycle==='active').length)} in the active folder`:'Folder counts unavailable'}/>
    <KpiTile label="Curated notes" icon={BookOpen} tone="purple" value={formatCount(w.counts.notes)}/>
    <KpiTile label="Visible rules" icon={ShieldCheck} tone="green" value={formatCount(w.counts.rules)}
     detail={rulesMatch?`${rules.enforcement.must} must · ${rules.enforcement.should} should · ${rules.enforcement.other} other`:undefined}
@@ -62,7 +64,7 @@ export function Overview({workspace:w,navigate,refresh=''}:{workspace:Workspace;
   </dl>
   <div className="overview-grid">
    <Repositories workspace={w} navigate={navigate} refresh={refresh}/>
-   <SpecificationState workspace={w} onExplore={()=>navigate({operation:'specifications'})}/>
+   <OrchestrationState roots={roots} onExplore={()=>navigate({operation:'specifications'})}/>
   </div>
   <WorkspaceMetadata workspace={w}/>
   <Diagnostics workspace={w}/>

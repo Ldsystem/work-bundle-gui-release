@@ -9,6 +9,7 @@ import {api} from '../../api.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
 import {compareArtifacts} from '../../artifact-order.ts';
+import {orchestrationRoots} from '../../orchestration-roots.ts';
 import {observed, statusTone} from '../dashboard/display.ts';
 import {Badge, Chip, type Tone} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
@@ -49,11 +50,11 @@ function ArtifactFacts({artifact:a,inButton=false,members=[]}:{artifact:Artifact
  </div>;
 }
 
-function SpecificationSummary({specifications}:{specifications:Artifact[]}){
- const lifecycles=countBy(specifications,a=>a.lifecycle),statuses=countBy(specifications,a=>a.status);
+function OrchestrationSummary({roots}:{roots:Artifact[]}){
+ const lifecycles=countBy(roots,a=>a.lifecycle),statuses=countBy(roots,a=>a.status);
  return <div className="spec-summary">
-  <div className="spec-summary-bar"><h3>Lifecycle location</h3><StackedBar legend label="Specifications by lifecycle location" segments={lifecycles.map(l=>({key:l.value??'\u0000',label:declared(l.value),value:l.count,tone:lifecycleTone(l.value)}))}/></div>
-  <div><h3>Declared status</h3><ul className="status-counts" aria-label="Specifications by declared status">{statuses.map(s=><li key={s.value??'\u0000'}><Badge tone={statusTone(s.value)} dot>{declared(s.value)}</Badge><b className="mono">{s.count}</b></li>)}</ul></div>
+  <div className="spec-summary-bar"><h3>Lifecycle location</h3><StackedBar legend label="Specifications and plans by lifecycle location" segments={lifecycles.map(l=>({key:l.value??'\u0000',label:declared(l.value),value:l.count,tone:lifecycleTone(l.value)}))}/></div>
+  <div><h3>Declared status</h3><ul className="status-counts" aria-label="Specifications and plans by declared status">{statuses.map(s=><li key={s.value??'\u0000'}><Badge tone={statusTone(s.value)} dot>{declared(s.value)}</Badge><b className="mono">{s.count}</b></li>)}</ul></div>
  </div>;
 }
 
@@ -73,7 +74,7 @@ function TaskPlanOutcome({artifact}:{artifact:Artifact}){
 }
 
 export function SpecificationExplorer({workspace:w,selection,navigate,onRead,refresh=''}:{workspace:Workspace;selection:Selection;navigate:(p:Partial<Selection>)=>void;onRead:(t:ViewerTarget)=>void;refresh?:string}){
- const roots=[...w.specifications,...w.artifacts.filter(a=>a.family==='task-plan')];
+ const roots=orchestrationRoots(w);
  const specification=exactArtifact(w.specifications,selection.specificationPath,selection.specificationFamily,selection.specificationId);
  const artifact=selection.artifactPath?exactArtifact(w.artifacts,selection.artifactPath,selection.artifactFamily):undefined;
  let context:ReturnType<typeof taskPlanContext>|undefined;
@@ -95,11 +96,11 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead,ref
  };
  const openRoot=(a:Artifact)=>navigate({...clearExploration,...(a.family==='task-plan'?{artifactPath:a.path,artifactFamily:a.family}:{specificationId:a.id,specificationPath:a.path,specificationFamily:a.family}),breadcrumbs:[a.path]});
  if(!root||invalidContext)return <div className="workspace-view">
-  <div className="page-heading view-heading"><h1>Specifications</h1></div>
+  <div className="page-heading view-heading"><h1>Specifications and plans</h1></div>
   {(selection.specificationId||selection.specificationPath)&&!specification&&<p className="warning">Exact selected specification unavailable in this workspace.</p>}
   {selection.artifactFamily==='task-plan'&&<p className="warning">Exact selected task plan or its declared source unavailable in this workspace.</p>}
   <HudPanel id="specifications" title="Orchestration roots" icon={FileText} aside={<Badge tone="blue">{roots.length} roots</Badge>}>
-   {w.specifications.length>0&&<SpecificationSummary specifications={w.specifications}/>}
+   {roots.length>0&&<OrchestrationSummary roots={roots}/>}
    <div className="bounded-list specifications-list">{roots.length?[...roots].sort(compareArtifacts).map(a=><div className="specification-row" key={a.family+a.path}>
     <div className="grow spec-row-main">
      <span className="spec-row-title"><button className="specification-open" onClick={()=>openRoot(a)}><Clip text={a.title} className="catalog-title" focusable={false}/><ChevronRight size={18} aria-hidden="true"/></button><Copyable value={a.id} className="record-id"/></span>
