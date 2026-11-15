@@ -5,11 +5,11 @@ import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {parse,stringify} from 'yaml';
 import {SemanticFlowReader,flowReferences,type FlowCoreRead} from '../server/semantic-flows.ts';
-import {contractValidator,readOrchestration,type Catalog} from '../server/orchestration.ts';
+import {contractValidator,loadCatalog,readOrchestration,type Catalog} from '../server/orchestration.ts';
 import {ObservationFacade} from '../server/facade.ts';
 import {ContentStore} from '../server/safe-read.ts';
 import {flowQuerySchema,type FlowProjection,type FlowQuery} from '../shared/semantic-flows.ts';
-import {resolveTestToolkitRoot,specification} from './fixtures.ts';
+import {resolveTestToolkitRoot,specification,task} from './fixtures.ts';
 import {semanticExample} from './fixtures/semantic-flows.ts';
 import {createApp} from '../server/index.ts';
 
@@ -59,6 +59,42 @@ async function fixture(read:FlowCoreRead){
  const facade=new ObservationFacade({configRoot:config,allowedWorkspaceIds:[workspaceId],deviceBoundOnly:true,semantic:{read}});
  return {root,workspace,config,toolkit,facade,yaml,registry};
 }
+async function sourceFollowFixture(){
+ const projection=structuredClone(semanticExample.projections.model_children) as FlowProjection;
+ projection.scope={...projection.scope,operation:'detail',node_id:'entity-validator'};
+ projection.selected_detail={...projection.nodes[0],context:{evidence:[{role:'supporting',reference:{type:'source_code',path:'src/entry.ts',relation:'observes'}}]}};
+ const f=await fixture(async()=>structuredClone(projection)),loaded=await loadCatalog(f.toolkit),policy=loaded.catalog.families.find(f=>f.name==='task')!;
+ await mkdir(join(f.workspace,'src'),{recursive:true});await writeFile(join(f.workspace,'src/entry.ts'),'export const admitted = true;\n');
+ for(const id of ['task-first','task-second']){
+  const values:Record<string,string>={id,state:'active',plan:'plan-one',phase:'phase-one'};
+  const path=policy.locator.template.replace(/\{([a-z_]+)\}/g,(_,name)=>values[name]);
+  await f.yaml(join(f.workspace,path),task(id,'plan-one','phase-one',1,['src/entry.ts']));
+ }
+ const reference=flowReferences(projection).find(r=>r.reference?.path==='src/entry.ts')!;
+ const follow:FlowQuery={...query,operation:'reference',nodeId:'entity-validator',referenceId:reference.id};
+ return {...f,follow};
+}
+test('semantic source follow admits repeated declarations of one target and freshly refuses its removal',async()=>{
+ const f=await sourceFollowFixture();try{
+  const snapshot=await f.facade.snapshot(workspaceId),workspace=snapshot.workspaces.find(w=>w.id===workspaceId)!;
+  const declarations=workspace.artifacts.flatMap(a=>a.references.filter(r=>r.kind==='project-file'&&r.label==='src/entry.ts'&&r.contentRef));
+  assert.equal(declarations.length,2);assert.equal(new Set(declarations.map(r=>r.contentRef)).size,1);
+  const followed=await f.facade.getFlow(f.follow);assert.equal(followed.data.reference?.reason,undefined);assert.equal(followed.data.reference?.contentRef,declarations[0].contentRef);
+  const content=await f.facade.getContent(workspaceId,followed.data.reference!.contentRef!);assert.equal(content.data.text,'export const admitted = true;\n');
+  await rm(join(f.workspace,'src/entry.ts'));const removed=await f.facade.getFlow(f.follow);assert.ok(removed.data.reference?.reason);assert.equal(removed.data.reference?.contentRef,undefined);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+test('semantic source follow preserves ambiguity between distinct admitted targets with the same evidence path',async()=>{
+ const f=await sourceFollowFixture();try{
+  const snapshot=await f.facade.snapshot(workspaceId),workspace=snapshot.workspaces.find(w=>w.id===workspaceId)!;
+  await writeFile(join(f.workspace,'src/other.ts'),'export const other = true;\n');
+  const distinct=f.facade.reader.storeFor(snapshot).register(f.workspace,'src/other.ts','project-file','src/entry.ts')!;assert.ok(distinct);
+  // A second independently admitted handle under the same logical evidence path is genuinely ambiguous.
+  workspace.artifacts[0].references.push({kind:'project-file',label:'src/entry.ts',contentRef:distinct,sourceScope:'workspace'});
+  f.facade.snapshot=async()=>snapshot;
+  const followed=await f.facade.getFlow(f.follow);assert.match(followed.data.reference?.reason??'',/ambiguous/);assert.equal(followed.data.reference?.contentRef,undefined);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
 test('flow facade uses fresh metadata admission without a workspace graph or eager files',async()=>{
  const calls:FlowQuery[]=[];const f=await fixture(async(_context,q)=>{calls.push(q);return q.operation==='list'?[{id:'model-ordering',title:'Ordering'}]:structuredClone(semanticExample.projections.model_children)});
  try{

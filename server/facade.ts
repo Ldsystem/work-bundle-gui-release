@@ -39,8 +39,9 @@ export class ObservationFacade {
     // The intentional follow operation admits links through the existing artifact/viewer owner.
     const current=await this.workspace(query.workspaceId);if(this.reader.workspaceRoot(query.workspaceId,current.snapshot)!==context.workspaceRoot)throw Error('WORKSPACE_UNAVAILABLE');
     const admitted=this.admitted(current.workspace,current.snapshot),ref=reference.reference!;
-    const files=current.workspace.artifacts.flatMap(a=>a.references.filter(r=>r.kind==='project-file'&&r.contentRef).map(r=>({path:r.label,contentRef:r.contentRef})));
-    let link=evidenceLinks({schema_version:2,evidence:[{...ref,relation:ref.relation??'observes'}]},query.workspaceId,this.reader.catalogFor(current.snapshot),current.workspace.artifacts,current.workspace.notes,admitted,files)[0];
+    const files=new Map<string,AdmittedReference>();
+    for(const artifact of current.workspace.artifacts)for(const file of artifact.references)if(file.kind==='project-file'&&file.contentRef)files.set(file.label+'\0'+file.contentRef,{path:file.label,contentRef:file.contentRef});
+    let link=evidenceLinks({schema_version:2,evidence:[{...ref,relation:ref.relation??'observes'}]},query.workspaceId,this.reader.catalogFor(current.snapshot),current.workspace.artifacts,current.workspace.notes,admitted,[...files.values()])[0];
     if(ref.type==='source_note'&&ref.path){const notes=current.workspace.notes.filter(n=>n.path===ref.path);const note=notes.length===1?notes[0]:undefined;link={label:reference.label,workspaceId:query.workspaceId,...(note?.contentRef?{contentRef:note.contentRef}:{reason:'Declared note unavailable or excluded'})};}
     data={reference:{...link,label:reference.label}};
    }
