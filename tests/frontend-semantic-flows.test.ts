@@ -50,6 +50,13 @@ test('detail separates expected output, unloaded observations, knowledge roles, 
  for(const text of ['Expected behavior','Expected outputs','Expected retained constraints','Observations:','unloaded','candidate','contradicting','Task links:','partial','step-dispatch','Applicable obligations'])assert.ok(html.includes(text),text);
  assert.doesNotMatch(html,/100%|fulfilled|accepted node|node complete/i);
 });
+test('a complete task map with no entry is loaded empty, while unobserved task links remain unloaded',()=>{
+ const projection=structuredClone(semanticExample.projections.business_detail) as FlowProjection,index=new FlowTaskIndex();
+ projection.task_map={source_spec_id:'spec-ordering',coverage:'complete',entries:[]};index.ingest(projection);
+ const render=(tasks:ReturnType<FlowTaskIndex['forNode']>)=>renderToStaticMarkup(createElement(SemanticFlowDetail,{projection,references:[],tasks,onFollow:()=>{},onBrowse:()=>{},onSelect:()=>{},onView:()=>{},onEntity:()=>{}}));
+ const complete=render(index.forNode(projection.selected_detail!.id));assert.match(complete,/No task links are declared for this node/);assert.doesNotMatch(complete,/Task links for this node are not loaded/);
+ index.reset('');assert.match(render(index.forNode(projection.selected_detail!.id)),/Task links for this node are not loaded/);
+});
 test('workspace flow presentation resolves without artifact discovery and rejects unavailable exact nodes',async()=>{
  let reads=0;const snapshot={workspaces:[{id:'wb-example',available:true}]} as any;
  const readers={record:async()=>assert.fail('no spec required'),content:async()=>assert.fail('no eager content'),flow:async()=>{reads++;return {state:'available' as const,provenance:{},data:{}}}};

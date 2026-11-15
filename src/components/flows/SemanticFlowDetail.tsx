@@ -37,7 +37,7 @@ export function SemanticFlowDetail({projection:p,references,tasks,busy,highlight
    </>}
    {!!node.source_refs?.length&&<section><h3>Captured source</h3>{node.source_refs.map((ref,i)=><div className="flow-context" key={i}><Copyable value={ref.source_node_id} className="mono"/><small>{ref.repository_id} · CodeGraph</small>{follow(ref.reference)}</div>)}</section>}
    <section className="flow-related-work"><h3>Related work</h3><small>Task links: {tasks.coverage}</small>
-    {!tasks.entry?<p className="muted">Task links for this node are not loaded.</p>:<>
+    {!tasks.entry?<p className="muted">{tasks.coverage==='complete'?'No task links are declared for this node.':tasks.coverage==='unavailable'?'Task links are unavailable.':'Task links for this node are not loaded.'}</p>:<>
      {(['direct','descendant'] as const).map(kind=><div key={kind}><h4>{kind==='direct'?'Direct links':'Descendant links'}</h4>{tasks.entry![kind].length?<ul>{tasks.entry![kind].map((task,i)=>{const ref=taskRefs.find(r=>JSON.stringify(r.reference)===JSON.stringify(task.artifact)&&r.stepId===task.step_id);return <li key={i}><button className="link-button" disabled={busy||!ref} onClick={()=>ref&&onFollow(ref.id)}>{task.artifact.id}{task.step_id?' / '+task.step_id:''}</button></li>})}</ul>:<p className="muted">No {kind} links declared in the loaded map.</p>}</div>)}
     </>}
    </section>
