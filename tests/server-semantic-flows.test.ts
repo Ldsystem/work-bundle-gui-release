@@ -8,17 +8,19 @@ import {SemanticFlowReader,flowReferences,type FlowCoreRead} from '../server/sem
 import {contractValidator,loadCatalog,readOrchestration,type Catalog} from '../server/orchestration.ts';
 import {ObservationFacade} from '../server/facade.ts';
 import {ContentStore} from '../server/safe-read.ts';
-import {flowQuerySchema,type FlowProjection,type FlowQuery} from '../shared/semantic-flows.ts';
+import {flowQuerySchema,flowLimits,type FlowProjection,type FlowQuery} from '../shared/semantic-flows.ts';
 import {resolveTestToolkitRoot,specification,task} from './fixtures.ts';
 import {semanticExample} from './fixtures/semantic-flows.ts';
+import {semanticScaleExample} from './fixtures/semantic-flows-v2.ts';
+const projections=Object.fromEntries(Object.entries(semanticScaleExample.projections).map(([key,p])=>[key,{...p,limits:flowLimits({})}])) as Record<string,FlowProjection>;
 import {createApp} from '../server/index.ts';
 
 const workspaceId='wb-example';
 const query:FlowQuery={workspaceId,sourceKind:'semantic-model',sourceId:'model-ordering',view:'model',operation:'children',nodeId:'entity-intake'};
 test('accepted frozen projections validate without duplicating the canonical schema',async()=>{
- const toolkit=await resolveTestToolkitRoot(),validate=await contractValidator(toolkit,'references/assets/orchestration/contract/semantic-projection-v1.schema.json');
- for(const p of Object.values(semanticExample.projections))assert.equal(validate(p),true);
- assert.equal(validate({...semanticExample.projections.model_children,accepted:true}),false);
+ const toolkit=await resolveTestToolkitRoot(),validate=await contractValidator(toolkit,'references/assets/orchestration/contract/semantic-projection-v2.schema.json');
+ for(const p of Object.values(projections))assert.equal(validate(p),true);
+ assert.equal(validate({...projections.model_children,accepted:true}),false);
 });
 test('compiled contracts reuse unchanged bytes but changed or missing dependencies never use stale validation',async()=>{
  const root=await mkdtemp(join(tmpdir(),'wb-flow-schema-')),directory=join(root,'references/assets/orchestration/contract');
@@ -34,7 +36,7 @@ test('compiled contracts reuse unchanged bytes but changed or missing dependenci
 test('query and transport binding reject wrong owners, views, endpoints and selected detail',async()=>{
  const toolkit=await resolveTestToolkitRoot(),context={toolkit,workspaceRoot:'/synthetic',workspaceId,configRoot:'/synthetic-config'};
  for(const q of [{...query,operation:'roots'}, {...query,view:'business'}, {...query,extra:'value'}, {...query,sourceId:'spec-ordering'}])assert.equal(flowQuerySchema.safeParse(q).success,false);
- const original=structuredClone(semanticExample.projections.model_children) as FlowProjection;
+ const original=structuredClone(projections.model_children) as FlowProjection;
  for(const mutate of [(p:FlowProjection)=>p.scope.workspace_id='foreign',(p:FlowProjection)=>p.scope.source_id='model-other',(p:FlowProjection)=>p.scope.node_id='entity-dispatch',(p:FlowProjection)=>p.relations[0].target_id='missing',(p:FlowProjection)=>p.nodes.push({...p.nodes[0]})]){
   const payload=structuredClone(original);mutate(payload);const reader=new SemanticFlowReader(async()=>payload);await assert.rejects(()=>reader.read(context,query),/FLOW_UNAVAILABLE/);
  }
@@ -45,8 +47,8 @@ test('roots never acquire node detail and an absent model is unavailable, not ve
  let calls=0;const reader=new SemanticFlowReader(async()=>{calls++;throw Error('must not read undeclared model')});
  const result=await reader.read(context,{workspaceId,sourceKind:'semantic-model',view:'model',operation:'roots'});
  assert.equal(result.projection?.basis.availability,'unavailable');assert.equal(result.projection?.coverage.children,'unavailable');assert.equal(calls,0);
- const detail=structuredClone(semanticExample.projections.business_detail) as FlowProjection,refs=flowReferences(detail);
- assert.ok(refs.some(r=>r.role==='output'));assert.ok(refs.some(r=>r.role==='task'&&r.stepId==='step-dispatch'));
+ const detail=structuredClone(projections.business_detail) as FlowProjection,refs=flowReferences(detail);
+ assert.ok(refs.some(r=>r.role==='output'));assert.equal(detail.coverage.tasks,'unloaded');
  assert.equal(detail.coverage.observations,'unloaded');assert.equal(detail.observations,undefined);
 });
 
@@ -60,7 +62,7 @@ async function fixture(read:FlowCoreRead){
  return {root,workspace,config,toolkit,facade,yaml,registry};
 }
 async function sourceFollowFixture(){
- const projection=structuredClone(semanticExample.projections.model_children) as FlowProjection;
+ const projection=structuredClone(projections.model_children) as FlowProjection;
  projection.scope={...projection.scope,operation:'detail',node_id:'entity-validator'};
  projection.selected_detail={...projection.nodes[0],context:{evidence:[{role:'supporting',reference:{type:'source_code',path:'src/entry.ts',relation:'observes'}}]}};
  const f=await fixture(async()=>structuredClone(projection)),loaded=await loadCatalog(f.toolkit),policy=loaded.catalog.families.find(f=>f.name==='task')!;
@@ -96,7 +98,7 @@ test('semantic source follow preserves ambiguity between distinct admitted targe
  }finally{await rm(f.root,{recursive:true,force:true})}
 });
 test('flow facade uses fresh metadata admission without a workspace graph or eager files',async()=>{
- const calls:FlowQuery[]=[];const f=await fixture(async(_context,q)=>{calls.push(q);return q.operation==='list'?[{id:'model-ordering',title:'Ordering'}]:structuredClone(semanticExample.projections.model_children)});
+ const calls:FlowQuery[]=[];const f=await fixture(async(_context,q)=>{calls.push(q);return q.operation==='list'?[{id:'model-ordering',title:'Ordering'}]:structuredClone(projections.model_children)});
  try{
   f.facade.snapshot=async()=>assert.fail('ordinary graph/content hydration is forbidden for a scoped flow read');
   const models=await f.facade.getFlow({workspaceId,sourceKind:'semantic-model',view:'model',operation:'list'});assert.equal(models.data.models?.length,1);
@@ -106,13 +108,13 @@ test('flow facade uses fresh metadata admission without a workspace graph or eag
  }finally{await rm(f.root,{recursive:true,force:true})}
 });
 test('a binding removed during the native read cannot publish a formerly admitted graph',async()=>{
- let erase=async()=>{};const f=await fixture(async()=>{await erase();return structuredClone(semanticExample.projections.model_children)});
+ let erase=async()=>{};const f=await fixture(async()=>{await erase();return structuredClone(projections.model_children)});
  try{erase=()=>f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{}});await assert.rejects(()=>f.facade.getFlow(query),/WORKSPACE_UNAVAILABLE/);}finally{await rm(f.root,{recursive:true,force:true})}
 });
 test('workspace MCP destinations need no specification and exact node targets are admitted',async()=>{
  const f=await fixture(async(_context,q)=>{
   if(q.nodeId!=='entity-validator')throw Error('unknown node');
-  const p=structuredClone(semanticExample.projections.model_children) as FlowProjection;
+  const p=structuredClone(projections.model_children) as FlowProjection;
   p.scope={workspace_id:workspaceId,source_kind:'semantic-model',source_id:'model-ordering',view:'model',operation:'detail',node_id:q.nodeId};p.selected_detail={...p.nodes[0]};return p;
  });
  try{
@@ -131,6 +133,7 @@ test('mixed-format readers preserve old bytes and reject duplicate family identi
   const oldPath=join(root,'.work-bundle/orchestration/spec/archived/spec-legacy.spec.md');await mkdir(dirname(oldPath),{recursive:true});const bytes='---\n'+stringify(specification('spec-legacy'))+'---\n# Historical body\n';await writeFile(oldPath,bytes);
   const newPath=join(root,'.work-bundle/orchestration/spec/active/spec-ordering.spec.yaml');await mkdir(dirname(newPath),{recursive:true});await writeFile(newPath,stringify(semanticExample.specification));
   const read=()=>readOrchestration(root,toolkit,{catalog,path},new ContentStore(),[],workspaceId,{catalogOnly:true});
+  await writeFile(join(dirname(oldPath),'spec-ancient.spec.md'),'---\n'+stringify({...specification('spec-ancient'),schema_version:0})+'---\nUnsupported\n');
   const first=await read();assert.deepEqual(first.artifacts.filter(a=>a.family==='specification').map(a=>a.id).sort(),['spec-legacy','spec-ordering']);
   const duplicate={...semanticExample.specification,id:'spec-legacy'};await writeFile(join(dirname(newPath),'spec-legacy.spec.yaml'),stringify(duplicate));
   const second=await read();assert.ok(!second.artifacts.some(a=>a.id==='spec-legacy'));assert.ok(second.diagnostics.some(d=>d.code==='ARTIFACT_DUPLICATE'));assert.equal(await readFile(oldPath,'utf8'),bytes);
@@ -145,7 +148,43 @@ test('flow HTTP route authenticates before reads and rejects duplicate or foreig
   const params=new URLSearchParams(Object.entries(query).map(([key,value])=>[key,String(value)])).toString();
   assert.equal((await fetch(origin+'/api/flow?'+params)).status,401);assert.equal(calls,0);
   app.auth.create('synthetic','synthetic-flow-password');const headers={Cookie:'wb_session='+app.auth.login('synthetic','synthetic-flow-password')};
-  for(const suffix of ['&workspaceRoot=/tmp','&workspaceId=wb-other','&limit=101','&operation=roots'])assert.equal((await fetch(origin+'/api/flow?'+params+suffix,{headers})).status,400);
+  for(const suffix of ['&workspaceRoot=/tmp','&workspaceId=wb-other','&limit=257','&operation=roots'])assert.equal((await fetch(origin+'/api/flow?'+params+suffix,{headers})).status,400);
   assert.equal(calls,0);assert.equal((await fetch(origin+'/api/flow?'+params,{headers})).status,200);assert.equal(calls,1);
  }finally{await app.close();await rm(root,{recursive:true,force:true})}
+});
+
+test('v2 transport validates total boundaries, relation and UTF-8 budgets and exact lookup identities',async()=>{
+ const toolkit=await resolveTestToolkitRoot(),context={toolkit,workspaceRoot:'/synthetic',workspaceId,configRoot:'/synthetic-config'};
+ const original=structuredClone(projections.model_children);
+ for(const [payload,q] of [
+  [{...original,limits:{...original.limits,max_nodes:2}},{...query,maxNodes:2}],
+  [{...original,limits:{...original.limits,max_bytes:1024}}, {...query,maxBytes:1024}],
+  [{...original,generation:''},query],
+  [{...original,relations:[original.relations[0],original.relations[0]]},query],
+ ] as [FlowProjection,FlowQuery][])await assert.rejects(()=>new SemanticFlowReader(async()=>payload).read(context,q),/FLOW_UNAVAILABLE/);
+ const nodeView=structuredClone(projections.node_view);nodeView.scope.view='implementation';nodeView.node_view!.view='implementation';
+ const request:FlowQuery={workspaceId,sourceKind:'specification',sourceId:'spec-ordering',operation:'node-view',nodeId:nodeView.scope.node_id};
+ assert.ok(flowQuerySchema.safeParse(request).success);assert.ok(!flowQuerySchema.safeParse({...request,view:'business'}).success);
+ const reader=new SemanticFlowReader(async()=>nodeView);assert.equal((await reader.read(context,request)).projection?.node_view?.view,'implementation');
+ nodeView.node_view!.node_id='foreign';await assert.rejects(()=>reader.read(context,request),/FLOW_UNAVAILABLE/);
+});
+test('native diagnostic envelopes remain unavailable through the facade without eager admission',async()=>{
+ const p=structuredClone(projections.cursor_refusal);p.diagnostic={code:'semantic.work-limit',message:'Selected scope exceeds work budget',retryable:false};
+ const f=await fixture(async()=>p);try{
+  f.facade.snapshot=async()=>assert.fail('refusal must not hydrate workspace artifacts');
+  const response=await f.facade.getFlow(query);assert.equal(response.state,'unavailable');assert.equal(response.reason,'semantic.work-limit');assert.deepEqual(response.data.references,[]);
+ }finally{await rm(f.root,{recursive:true,force:true})}
+});
+test('later-page task handles resolve exactly and recheck current viewer admission without a root task map',async()=>{
+ const calls:string[]=[];const p=structuredClone(projections.resolved_link),node=p.scope.node_id!;
+ p.resolved_link!.reference.artifact.bindings={plan:'plan-one',phase:'phase-one'};
+ const f=await fixture(async(_context,q)=>{calls.push(q.operation);assert.equal(q.operation,'resolve-link');return p});
+ try{
+  const loaded=await loadCatalog(f.toolkit),policy=loaded.catalog.families.find(f=>f.name==='task')!;
+  const values:Record<string,string>={id:'task-retry',state:'active',plan:'plan-one',phase:'phase-one'};
+  const path=policy.locator.template.replace(/\{([a-z_]+)\}/g,(_,name)=>values[name]);await f.yaml(join(f.workspace,path),task('task-retry','plan-one','phase-one',1));
+  const q:FlowQuery={workspaceId,sourceKind:'specification',sourceId:'spec-ordering',view:'business',operation:'resolve-link',nodeId:node,linkMode:'direct',linkId:p.resolved_link!.link_id};
+  const result=await f.facade.getFlow(q);assert.ok(result.data.reference?.recordKey);assert.equal(result.data.reference?.reason,undefined);
+  await rm(join(f.workspace,path));const gone=await f.facade.getFlow(q);assert.ok(gone.data.reference?.reason);assert.equal(gone.data.reference?.recordKey,undefined);assert.deepEqual(calls,['resolve-link','resolve-link']);
+ }finally{await rm(f.root,{recursive:true,force:true})}
 });

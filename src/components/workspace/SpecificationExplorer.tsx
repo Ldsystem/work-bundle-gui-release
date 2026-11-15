@@ -1,10 +1,11 @@
-import {lazy,Suspense} from 'react';
+import {lazy,Suspense,useEffect,useState} from 'react';
 import {AlertTriangle, ArrowDownLeft, ArrowLeft, ArrowUpRight, ChevronRight, FileText, Layers, Link2, Network} from 'lucide-react';
 import type {Artifact, Workspace} from '../../../shared/contracts.ts';
 import {countBy, keyed} from '../../dashboard.ts';
 import {clearExploration, exactArtifact, type Selection} from '../../state.ts';
 import {taskPlanContext} from '../../presentation.ts';
-import {specificationNodeView} from '../../semanticFlowState.ts';
+import {FlowReadSlot,flowDiagnosticMessage} from '../../semanticFlowState.ts';
+import {api} from '../../api.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
 import {compareArtifacts} from '../../artifact-order.ts';
@@ -23,12 +24,16 @@ const purposeText=(artifact:Artifact)=>typeof artifact.data.purpose==='string'&&
 const factKeys=['quality_gate','qualification','completion','acceptance_review','execution'];
 const lifecycleTone=(lifecycle:string|null):Tone=>lifecycle==='active'?'cyan':lifecycle==='archived'?'blue':lifecycle==='superseded'?'purple':'muted';
 
-function SourceNodeLinks({ids,source,onOpen}:{ids:unknown;source?:Artifact;onOpen:(id:string,view:'business'|'implementation')=>void}){
+function SourceNodeLinks({workspaceId,ids,source,onOpen}:{workspaceId:string;ids:unknown;source?:Artifact;onOpen:(id:string,view:'business'|'implementation')=>void}){
+ const [slot]=useState(()=>new FlowReadSlot()),[busy,setBusy]=useState(''),[error,setError]=useState('');
+ useEffect(()=>{setBusy('');setError('');return ()=>slot.cancel();},[workspaceId,source?.id,ids]);
+ const open=async(id:string)=>{
+  if(!source)return;const request=slot.begin();setBusy(id);setError('');
+  try{const result=await api.flow({workspaceId,sourceKind:'specification',sourceId:source.id,operation:'node-view',nodeId:id},request.signal);if(!request.current())return;const p=result.data.projection;if(p?.diagnostic){setError(flowDiagnosticMessage(p));return;}if(!p?.node_view||p.node_view.node_id!==id)throw Error();onOpen(id,p.node_view.view);}
+  catch{if(request.current())setError('Exact source node unavailable.');}finally{if(request.current())setBusy('');}
+ };
  if(!Array.isArray(ids)||!ids.length)return null;
- return <div className="flow-cross-links" aria-label="Declared flow nodes">{ids.filter((id):id is string=>typeof id==='string').map(id=>{
-  const view=source&&specificationNodeView(source.data,id);
-  return <button key={id} disabled={!view} onClick={()=>view&&onOpen(id,view)}>{id}{!view&&<small>Exact source node unavailable</small>}</button>;
- })}</div>;
+ return <div className="flow-cross-links" aria-label="Declared flow nodes" aria-busy={!!busy}>{ids.filter((id):id is string=>typeof id==='string').map(id=><button key={id} disabled={!source} onClick={()=>void open(id)}>{id}{busy===id&&<small>Loading…</small>}{!source&&<small>Exact source unavailable</small>}</button>)}{error&&<p role="alert" className="warning">{error}</p>}</div>;
 }
 
 /** Declared facts as badges; inside a button the clipped values reveal on hover or the row's keyboard focus. */
@@ -38,6 +43,7 @@ function ArtifactFacts({artifact:a,inButton=false,members=[]}:{artifact:Artifact
   <Chip><span className="sr-only">Lifecycle location: </span>{a.lifecycle}</Chip>
   <Chip mono><span className="sr-only">Type: </span>{a.artifactType}</Chip>
   <Chip mono>schema {a.schemaVersion}</Chip>
+  {a.family==='specification'&&a.schemaVersion<2&&<Chip>Legacy specification</Chip>}
   {['specification','outline-specification','root-plan','phase','task','task-plan'].includes(a.family)&&<ArtifactRepositories ids={a.data.repository_ids} members={members}/>}
   {factKeys.filter(key=>a.data[key]!==undefined).map(key=><Clip key={key} className="fact-chip" text={key+': '+observed(a.data[key])} focusable={!inButton}/>)}
  </div>;
@@ -133,8 +139,8 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead,ref
   </div>
   {selected.family==='task-plan'&&<TaskPlanOutcome artifact={selected}/>}
   {((selected.family==='specification'&&selected.schemaVersion>=2)||(selected.family==='task-plan'&&context?.source?.schemaVersion&&context.source.schemaVersion>=2))&&<Suspense fallback={<div className="flow-loading skeleton">Loading specification flows…</div>}><SemanticFlowController workspaceId={w.id} specification={selected.family==='specification'?selected:context!.source!} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh} embedded/></Suspense>}
-  {selected.family==='task-plan'&&selected.schemaVersion>=2&&<section className="hud-panel light-plan-steps"><header className="panel-head"><h2>Plan steps</h2></header><div className="disclosure-body"><p>{String(selected.data.goal??'')}</p><ol>{(Array.isArray(selected.data.steps)?selected.data.steps:[]).map((step:any)=><li key={step.id}><Copyable value={String(step.id)} className="mono"/><p>{String(step.summary??'')}</p><SourceNodeLinks ids={step.source_node_ids} source={context?.source??undefined} onOpen={(id,view)=>navigate({nodeId:id,flowView:view,flowParentId:''})}/></li>)}</ol></div></section>}
-  {selectedTask&&Array.isArray(selectedTask.data.source_node_ids)&&selectedTask.data.source_node_ids.length>0&&<HudPanel id="task-flow-sources" title="Task flow nodes" icon={Network}><div className="disclosure-body"><SourceNodeLinks ids={selectedTask.data.source_node_ids} source={timelineOwner.family==='specification'?timelineOwner:undefined} onOpen={(id,view)=>navigate({...clearExploration,specificationId:timelineOwner.id,specificationPath:timelineOwner.path,specificationFamily:timelineOwner.family,breadcrumbs:[timelineOwner.path],nodeId:id,flowView:view})}/></div></HudPanel>}
+  {selected.family==='task-plan'&&selected.schemaVersion>=2&&<section className="hud-panel light-plan-steps"><header className="panel-head"><h2>Plan steps</h2></header><div className="disclosure-body"><p>{String(selected.data.goal??'')}</p><ol>{(Array.isArray(selected.data.steps)?selected.data.steps:[]).map((step:any)=><li key={step.id}><Copyable value={String(step.id)} className="mono"/><p>{String(step.summary??'')}</p><SourceNodeLinks workspaceId={w.id} ids={step.source_node_ids} source={context?.source??undefined} onOpen={(id,view)=>navigate({nodeId:id,flowView:view,flowParentId:''})}/></li>)}</ol></div></section>}
+  {selectedTask&&Array.isArray(selectedTask.data.source_node_ids)&&selectedTask.data.source_node_ids.length>0&&<HudPanel id="task-flow-sources" title="Task flow nodes" icon={Network}><div className="disclosure-body"><SourceNodeLinks workspaceId={w.id} ids={selectedTask.data.source_node_ids} source={timelineOwner.family==='specification'?timelineOwner:undefined} onOpen={(id,view)=>navigate({...clearExploration,specificationId:timelineOwner.id,specificationPath:timelineOwner.path,specificationFamily:timelineOwner.family,breadcrumbs:[timelineOwner.path],nodeId:id,flowView:view})}/></div></HudPanel>}
   {selected.artifactType==='outline-specification'&&<HudPanel id="stages" title="Declared stages" icon={Layers} aside={<Badge tone="cyan">{stages.length} stages</Badge>}>
    {stages.length?<ol className="stage-track">{stages.map((stage,i)=>{const id=String(stage.id??stage.stage_id);const active=selection.stageId===id;return <li className={'stage'+(active?' is-active':'')} key={String(stage.id??stage.stage_id??i)}>
     <span className="stage-marker mono" aria-hidden="true">{i+1}</span>

@@ -100,12 +100,24 @@ test('semantic MCP reads are scoped and closed; presentation forwards exact mode
  const c=await connect(facade,{granted:true});try{
   const args={workspaceId:'wb-a',sourceKind:'semantic-model',sourceId:'model-ordering',view:'model',operation:'children',nodeId:'entity-intake',limit:40};
   assert.ok(!(await c.client.callTool({name:'wb_gui_flow',arguments:args})).isError);assert.deepEqual(reads,[args]);
-  for(const invalid of [{...args,workspaceId:undefined},{...args,path:'private.ts'},{...args,operation:'roots'},{...args,sourceKind:'specification'},{...args,limit:101},{...args,depth:1}])assert.equal((await c.client.callTool({name:'wb_gui_flow',arguments:invalid})).isError,true);
+  for(const invalid of [{...args,workspaceId:undefined},{...args,path:'private.ts'},{...args,operation:'roots'},{...args,sourceKind:'specification'},{...args,limit:257},{...args,maxNodes:1},{...args,maxRelations:257},{...args,maxBytes:262145},{...args,depth:1}])assert.equal((await c.client.callTool({name:'wb_gui_flow',arguments:invalid})).isError,true);
   assert.equal(reads.length,1);
   for(const target of [{view:'flows',modelId:'model-ordering',nodeId:'entity-intake'},{view:'specifications',recordKey:'a'.repeat(64),flowView:'implementation',nodeId:'action-contract'}]){
    assert.ok(!(await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',pageHandle:'b'.repeat(32),...target}})).isError);
    const {view,...selectors}=target;assert.deepEqual(JSON.parse(JSON.stringify(destinations.at(-1))),selectors);
   }
   assert.equal((await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'flows',nodeId:'missing-model'}})).isError,true);assert.equal(destinations.length,2);
+ }finally{await c.close()}
+});
+
+test('semantic MCP exposes bounded lookups and returns typed native refusals as unavailable observations',async()=>{
+ const reads:any[]=[];const facade={getFlow:async(q:any)=>{reads.push(q);return {state:'unavailable',reason:'semantic.work-limit',provenance:{workspaceId:q.workspaceId},data:{projection:{diagnostic:{code:'semantic.work-limit',message:'Work limit reached',retryable:false}}}}}} as unknown as ObservationFacade;
+ const c=await connect(facade);try{
+  const base={workspaceId:'wb-a',sourceKind:'specification',sourceId:'spec-one',nodeId:'node-one'};
+  for(const request of [{...base,operation:'node-view'},{...base,view:'business',operation:'task-links',linkMode:'descendant',limit:1,maxNodes:2,maxRelations:1,maxBytes:1024},{...base,view:'implementation',operation:'resolve-link',linkId:'opaque-later-link',linkMode:'direct'}]){
+   const result=await c.client.callTool({name:'wb_gui_flow',arguments:request});assert.ok(!result.isError);assert.equal((result.structuredContent as any).state,'unavailable');assert.equal((result.structuredContent as any).data.projection.diagnostic.code,'semantic.work-limit');
+  }
+  for(const request of [{...base,view:'business',operation:'node-view'},{...base,operation:'task-links'},{...base,view:'business',operation:'resolve-link'},{...base,view:'business',operation:'detail',cursor:'cursor'}])assert.equal((await c.client.callTool({name:'wb_gui_flow',arguments:request})).isError,true);
+  assert.equal(reads.length,3);
  }finally{await c.close()}
 });

@@ -1,15 +1,14 @@
-import type {FlowProjection,FlowReference,FlowView,FlowTaskMap} from '../../../shared/semantic-flows.ts';
+import type {FlowProjection,FlowReference,FlowView} from '../../../shared/semantic-flows.ts';
 import {Copyable} from '../viz/Copy.tsx';
 import {AdmittedMarkdown} from '../ReadOnlyViewer.tsx';
 
-interface Props {projection:FlowProjection;references:FlowReference[];tasks:{coverage:FlowTaskMap['coverage'];entry?:FlowTaskMap['entries'][number]};busy?:boolean;highlight?:{nodeId:string;outputId:string};onFollow:(id:string)=>void;onBrowse:(id:string)=>void;onSelect:(id:string)=>void;onView:(view:FlowView,nodeId:string)=>void;onEntity:(modelId:string,nodeId:string)=>void}
+interface Props {projection:FlowProjection;references:FlowReference[];taskPage?:FlowProjection|null;taskBusy?:boolean;taskError?:string;onTasks:(mode:'direct'|'descendant',more?:boolean)=>void;onTask:(id:string)=>void;busy?:boolean;highlight?:{nodeId:string;outputId:string};onFollow:(id:string)=>void;onBrowse:(id:string)=>void;onSelect:(id:string)=>void;onView:(view:FlowView,nodeId:string)=>void;onEntity:(modelId:string,nodeId:string)=>void}
 const markdown=(text:string)=><AdmittedMarkdown content={{title:'Context',kind:'artifact',text}}/>;
-export function SemanticFlowDetail({projection:p,references,tasks,busy,highlight,onFollow,onBrowse,onSelect,onView,onEntity}:Props){
+export function SemanticFlowDetail({projection:p,references,taskPage,taskBusy,taskError,onTasks,onTask,busy,highlight,onFollow,onBrowse,onSelect,onView,onEntity}:Props){
  const node=p.selected_detail;if(!node)return null;
  const context=node.context;
  const label=p.scope.view==='model'?'Authored responsibility':p.scope.view==='business'?'Expected behavior':'Proposed approach';
  const follow=(reference:unknown)=>{const found=references.find(r=>JSON.stringify(r.reference)===JSON.stringify(reference));return found?<button disabled={busy} onClick={()=>onFollow(found.id)}>Open reference</button>:null;};
- const taskRefs=references.filter(r=>r.role==='task');
  return <section className="flow-detail hud-panel" aria-label={'Details for '+node.title} aria-busy={busy}>
   <header className="flow-detail-head"><div><span className="muted">{label}</span><h2>{node.title}</h2><Copyable value={node.id} className="record-id" label="Copy semantic node ID"/></div><button onClick={()=>onBrowse(node.id)}>Browse children</button></header>
   <div className="flow-detail-body">
@@ -36,11 +35,13 @@ export function SemanticFlowDetail({projection:p,references,tasks,busy,highlight
     {!!context.questions?.length&&<section><h3>Open questions</h3>{context.questions.map(q=><article className="flow-context" key={q.id}><h4>{q.uncertainty}</h4><p>{q.required_resolution}</p><small>{q.scope}{q.blocking?' · Blocking':''}</small>{!!q.advised_options.length&&<ul>{q.advised_options.map((o,i)=><li key={i}>{o}</li>)}</ul>}</article>)}</section>}
    </>}
    {!!node.source_refs?.length&&<section><h3>Captured source</h3>{node.source_refs.map((ref,i)=><div className="flow-context" key={i}><Copyable value={ref.source_node_id} className="mono"/><small>{ref.repository_id} · CodeGraph</small>{follow(ref.reference)}</div>)}</section>}
-   <section className="flow-related-work"><h3>Related work</h3><small>Task links: {tasks.coverage}</small>
-    {!tasks.entry?<p className="muted">{tasks.coverage==='complete'?'No task links are declared for this node.':tasks.coverage==='unavailable'?'Task links are unavailable.':'Task links for this node are not loaded.'}</p>:<>
-     {(['direct','descendant'] as const).map(kind=><div key={kind}><h4>{kind==='direct'?'Direct links':'Descendant links'}</h4>{tasks.entry![kind].length?<ul>{tasks.entry![kind].map((task,i)=>{const ref=taskRefs.find(r=>JSON.stringify(r.reference)===JSON.stringify(task.artifact)&&r.stepId===task.step_id);return <li key={i}><button className="link-button" disabled={busy||!ref} onClick={()=>ref&&onFollow(ref.id)}>{task.artifact.id}{task.step_id?' / '+task.step_id:''}</button></li>})}</ul>:<p className="muted">No {kind} links declared in the loaded map.</p>}</div>)}
-    </>}
-   </section>
+   {p.scope.source_kind==='specification'&&<section className="flow-related-work" aria-busy={taskBusy}><h3>Related work</h3>
+    <div className="segmented" aria-label="Task link scope">{(['direct','descendant'] as const).map(mode=><button key={mode} disabled={taskBusy} aria-pressed={taskPage?.task_links?.mode===mode} onClick={()=>onTasks(mode)}>{mode==='direct'?'Direct links':'Descendant links'}</button>)}</div>
+    {taskError&&<p className="flow-message warning" role="alert">{taskError}</p>}
+    <small>Task links: {taskBusy?'loading':taskPage?.coverage.tasks??'unloaded'}</small>
+    {taskPage?.task_links?.entries.length?<ul>{taskPage.task_links.entries.map(link=><li key={link.link_id}><button className="link-button" disabled={busy||taskBusy} onClick={()=>onTask(link.link_id)}>{link.reference.artifact.id}{link.reference.step_id?' / '+link.reference.step_id:''}</button>{taskPage.task_links!.mode==='descendant'&&<small>{link.node_id}</small>}</li>)}</ul>:<p className="muted">{taskPage?.coverage.tasks==='complete'?'No task links are declared in this scope.':taskPage?.coverage.tasks==='unavailable'?'Task links are unavailable.':'Select a link scope to load related work.'}</p>}
+    {taskPage?.next_cursor&&<button disabled={taskBusy} onClick={()=>onTasks(taskPage.task_links!.mode,true)}>Load more task links</button>}
+   </section>}
    {(p.global_authority?.length||node.obligations?.length||node.obligation_ids?.length)?<details className="flow-authority"><summary>Applicable obligations</summary>{!!node.obligation_ids?.length&&<p className="mono">{node.obligation_ids.join(', ')}</p>}{[...p.global_authority??[],...node.obligations??[]].map(a=><article key={a.id}><Copyable value={a.id} className="mono"/><p>{a.text??a.constraint}</p></article>)}</details>:null}
   </div>
  </section>;

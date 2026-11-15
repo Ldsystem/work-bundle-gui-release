@@ -14,7 +14,7 @@ import { frontmatter } from './safe-read.ts';
 import { encodeSelection, workspaceIdSchema, workspaceViewSchema, type Selection, type WorkspaceView } from '../shared/navigation.ts';
 import { presentationTargetSchema, type PresentationTarget, type PresentationSelection, type PresentDestination } from '../shared/presentation.ts';
 import {flowQuerySchema,type FlowData,type FlowQuery} from '../shared/semantic-flows.ts';
-import {SemanticFlowReader,flowReferences} from './semantic-flows.ts';
+import {SemanticFlowReader} from './semantic-flows.ts';
 import {validFlowTarget} from '../shared/navigation.ts';
 import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations } from '../shared/contracts.ts';
 export interface RecordSummary {recordKey:string;workspaceId:string;collection:RecordCollection;id:string;title:string;family?:string;path?:string;sourceScope:string;contentRef?:string;status?:string|null}
@@ -30,9 +30,9 @@ export class ObservationFacade {
  async getFlow(input:FlowQuery,signal?:AbortSignal):Promise<Observation<FlowData>>{
   const query=flowQuerySchema.parse(input),{snapshot}=await this.workspace(query.workspaceId,true),context=this.reader.repositoryContext(query.workspaceId,snapshot);if(!context)throw Error('WORKSPACE_UNAVAILABLE');
   let data=await this.semantic.read(context,query,signal);
-  if(query.operation==='reference'){
-   let reference=data.references?.find(r=>r.id===query.referenceId);
-   if(!reference&&query.sourceKind==='specification'){const root=await this.semantic.read(context,{...query,operation:'roots',nodeId:undefined,referenceId:undefined,cursor:undefined},signal);reference=root.projection&&flowReferences(root.projection,query.nodeId).find(r=>r.role==='task'&&r.id===query.referenceId);}
+  if(!data.projection?.diagnostic&&(query.operation==='reference'||query.operation==='resolve-link')){
+   const resolved=data.projection?.resolved_link;
+   const reference=query.operation==='resolve-link'&&resolved?{id:resolved.link_id,role:'task' as const,reference:resolved.reference.artifact,label:resolved.reference.artifact.id??'Task',stepId:resolved.reference.step_id}:data.references?.find(r=>r.id===query.referenceId);
    if(!reference)throw Error('FLOW_REFERENCE_UNAVAILABLE');
    if(reference.output)data={destination:await this.semantic.output(context,query,reference.output,signal)};
    else {
@@ -47,8 +47,8 @@ export class ObservationFacade {
    }
   }
   const current=await this.workspace(query.workspaceId,true);signal?.throwIfAborted();if(this.reader.workspaceRoot(query.workspaceId,current.snapshot)!==context.workspaceRoot||this.reader.toolkitFor(current.snapshot)!==context.toolkit)throw Error('WORKSPACE_UNAVAILABLE');
-  const unavailable=data.projection?.basis.availability==='unavailable';
-  return this.envelope(data,{workspaceId:query.workspaceId,source:'core-semantic-projection'},unavailable?'unavailable':data.models&&!data.models.length?'empty':'available',unavailable?data.projection!.basis.summary:undefined);
+  const unavailable=!!data.projection?.diagnostic||data.projection?.basis.availability==='unavailable';
+  return this.envelope(data,{workspaceId:query.workspaceId,source:'core-semantic-projection'},unavailable?'unavailable':data.models&&!data.models.length?'empty':'available',data.projection?.diagnostic?.code??(unavailable?data.projection!.basis.summary:undefined));
  }
  async getStorage(workspaceId:string,signal?:AbortSignal){
   const {snapshot}=await this.workspace(workspaceId,true),root=this.reader.workspaceRoot(workspaceId,snapshot);if(!root)throw Error('WORKSPACE_UNAVAILABLE');
