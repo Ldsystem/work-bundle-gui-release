@@ -11,6 +11,6 @@ export function WorkspaceMetadata({workspace}:{workspace:Workspace}){
   <div><dt>Mode</dt><dd><Clip text={observed(identity?.mode)}/></dd></div>
   <div><dt>Industry</dt><dd><Clip text={observed(metadata.industry)}/></dd></div>
   <div><dt>Metadata version</dt><dd><Clip text={observed(metadata.metadata_version)} className="mono"/></dd></div>
-  <div><dt>Declared status</dt><dd>{metadata.status===undefined?'Status is not declared.':observed(metadata.status)}</dd></div>
+  {metadata.status!==undefined&&<div><dt>Declared status</dt><dd>{observed(metadata.status)}</dd></div>}
  </dl><details className="kv-detail"><summary>Safe project.yaml metadata</summary><pre>{JSON.stringify(metadata,null,2)}</pre></details></HudPanel>;
 }

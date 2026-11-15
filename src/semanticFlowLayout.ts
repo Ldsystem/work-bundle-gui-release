@@ -1,7 +1,7 @@
 import type {ELK,ElkNode} from 'elkjs/lib/elk-api.js';
 import type {FlowNode,FlowProjection,FlowRelation} from '../shared/semantic-flows.ts';
 
-export const FLOW_GEOMETRY={nodeWidth:240,nodeHeight:104,padding:24} as const;
+export const FLOW_GEOMETRY={nodeWidth:236,nodeHeight:112,padding:28} as const;
 export interface FlowPosition {node:FlowNode;x:number;y:number;width:number;height:number}
 export interface FlowEdge {relation:FlowRelation;paths:{x:number;y:number}[][];label?:{x:number;y:number}}
 export interface FlowLayout {width:number;height:number;nodes:FlowPosition[];edges:FlowEdge[]}
@@ -13,7 +13,7 @@ export async function layoutSemanticFlow(projection:Pick<FlowProjection,'nodes'|
  if(ids.size!==projection.nodes.length||projection.relations.some(r=>!ids.has(r.source_id)||!ids.has(r.target_id)))throw Error('FLOW_LAYOUT_UNAVAILABLE');
  if(!projection.nodes.length)return {width:width+padding*2,height:height+padding*2,nodes:[],edges:[]};
  engine??=import('elkjs/lib/elk.bundled.js').then(m=>new (m.default as unknown as {new():ELK})());
- const graph:ElkNode={id:'visible-flow',layoutOptions:{'elk.algorithm':'layered','elk.direction':'RIGHT','elk.edgeRouting':'ORTHOGONAL','elk.spacing.nodeNode':'28','elk.layered.spacing.nodeNodeBetweenLayers':'64','elk.padding':`[top=${padding},left=${padding},bottom=${padding},right=${padding}]`},children:projection.nodes.map(n=>({id:n.id,width,height})),edges:projection.relations.map(r=>({id:r.id,sources:[r.source_id],targets:[r.target_id],labels:r.label||r.condition?[{text:[r.label,r.condition].filter(Boolean).join(' · '),width:180,height:28}]:[]}))};
+ const graph:ElkNode={id:'visible-flow',layoutOptions:{'elk.algorithm':'layered','elk.direction':'RIGHT','elk.edgeRouting':'ORTHOGONAL','elk.spacing.nodeNode':'26','elk.layered.spacing.nodeNodeBetweenLayers':'80','elk.padding':`[top=${padding},left=${padding},bottom=${padding},right=${padding}]`},children:projection.nodes.map(n=>({id:n.id,width,height})),edges:projection.relations.map(r=>({id:r.id,sources:[r.source_id],targets:[r.target_id],labels:r.label||r.condition?[{text:[r.label,r.condition].filter(Boolean).join(' · '),width:184,height:38}]:[]}))};
  const placed=await (await engine).layout(graph);
  const relations=new Map(projection.relations.map(r=>[r.id,r]));
  return {width:placed.width??width+padding*2,height:placed.height??height+padding*2,

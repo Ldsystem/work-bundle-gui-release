@@ -1,21 +1,23 @@
+import {X} from 'lucide-react';
 import type {FlowProjection,FlowReference,FlowView} from '../../../shared/semantic-flows.ts';
 import {Copyable} from '../viz/Copy.tsx';
 import {AdmittedMarkdown} from '../ReadOnlyViewer.tsx';
 
-interface Props {projection:FlowProjection;references:FlowReference[];taskPage?:FlowProjection|null;taskBusy?:boolean;taskError?:string;onTasks:(mode:'direct'|'descendant',more?:boolean)=>void;onTask:(id:string)=>void;busy?:boolean;highlight?:{nodeId:string;outputId:string};onFollow:(id:string)=>void;onBrowse:(id:string)=>void;onSelect:(id:string)=>void;onView:(view:FlowView,nodeId:string)=>void;onEntity:(modelId:string,nodeId:string)=>void}
+interface Props {projection:FlowProjection;references:FlowReference[];taskPage?:FlowProjection|null;taskBusy?:boolean;taskError?:string;onTasks:(mode:'direct'|'descendant',more?:boolean)=>void;onTask:(id:string)=>void;busy?:boolean;highlight?:{nodeId:string;outputId:string};onFollow:(id:string)=>void;onBrowse:(id:string)=>void;onSelect:(id:string)=>void;onView:(view:FlowView,nodeId:string)=>void;onEntity:(modelId:string,nodeId:string)=>void;onClose?:()=>void}
 const markdown=(text:string)=><AdmittedMarkdown content={{title:'Context',kind:'artifact',text}}/>;
-export function SemanticFlowDetail({projection:p,references,taskPage,taskBusy,taskError,onTasks,onTask,busy,highlight,onFollow,onBrowse,onSelect,onView,onEntity}:Props){
+export function SemanticFlowDetail({projection:p,references,taskPage,taskBusy,taskError,onTasks,onTask,busy,highlight,onFollow,onBrowse,onSelect,onView,onEntity,onClose}:Props){
  const node=p.selected_detail;if(!node)return null;
  const context=node.context;
  const label=p.scope.view==='model'?'Authored responsibility':p.scope.view==='business'?'Expected behavior':'Proposed approach';
+ const parentTitle=node.parent_id?(p.nodes.find(n=>n.id===node.parent_id)?.title??node.parent_id):'';
  const follow=(reference:unknown)=>{const found=references.find(r=>JSON.stringify(r.reference)===JSON.stringify(reference));return found?<button disabled={busy} onClick={()=>onFollow(found.id)}>Open reference</button>:null;};
  return <section className="flow-detail hud-panel" aria-label={'Details for '+node.title} aria-busy={busy}>
-  <header className="flow-detail-head"><div><span className="muted">{label}</span><h2>{node.title}</h2><Copyable value={node.id} className="record-id" label="Copy semantic node ID"/></div><button onClick={()=>onBrowse(node.id)}>Browse children</button></header>
+  <header className="flow-detail-head"><div><span className="muted">{label}</span><h2>{node.title}</h2><Copyable value={node.id} className="record-id" label="Copy semantic node ID"/></div><div className="flow-detail-actions"><button type="button" onClick={()=>onBrowse(node.id)}>Browse children</button>{onClose&&<button type="button" className="icon-button" aria-label="Close node details" title="Close details" onClick={onClose}><X size={15} aria-hidden="true"/></button>}</div></header>
   <div className="flow-detail-body">
    <p>{node.summary}</p>
    {node.semantic_state==='proposed'&&<span className="badge tone-amber">Proposed</span>}
    {!!node.repository_ids.length&&<div className="flow-repositories" aria-label="Involved repositories">{node.repository_ids.map(id=><Copyable key={id} value={id} className="chip mono" label="Copy repository ID"/>)}</div>}
-   {node.parent_id&&<p className="flow-parent">Within <button className="link-button" onClick={()=>onSelect(node.parent_id!)}>{node.parent_id}</button></p>}
+   {node.parent_id&&<p className="flow-parent">Within <button className="link-button" onClick={()=>onSelect(node.parent_id!)}>{parentTitle}</button></p>}
    {node.entity_ref&&<button className="link-button" onClick={()=>onEntity(node.entity_ref!.model_id,node.entity_ref!.node_id)}>View authored component</button>}
    {(node.inputs?.length||node.outputs?.length)?<div className="flow-io">
     {!!node.inputs?.length&&<section><h3>Inputs</h3><ul>{node.inputs.map((input,i)=><li key={i}><p>{input.description}</p>{input.from&&<button className="link-button mono" disabled={busy||!references.some(r=>r.output?.node_id===input.from!.node_id&&r.output.output_id===input.from!.output_id)} onClick={()=>{const ref=references.find(r=>r.output?.node_id===input.from!.node_id&&r.output.output_id===input.from!.output_id);if(ref)onFollow(ref.id)}}>{input.from.node_id} / {input.from.output_id}</button>}{!!input.obligation_ids?.length&&<small>{input.obligation_ids.join(', ')}</small>}</li>)}</ul></section>}

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {FlowReadSlot,mergeFlowPage,flowDiagnosticMessage} from '../src/semanticFlowState.ts';
+import {fitGraphZoom,flowGraphViewKey,initialGraphZoom} from '../src/components/flows/SemanticFlow.tsx';
 import {SemanticFlowDetail} from '../src/components/flows/SemanticFlowDetail.tsx';
 import {flowReferences} from '../server/semantic-flows.ts';
 import {readSelection,selectionHash,initialSelection} from '../src/state.ts';
@@ -76,4 +77,16 @@ test('supported legacy specs remain visible and render their existing detail wit
  const render=(selected:boolean)=>renderToStaticMarkup(createElement(SpecificationExplorer,{workspace,selection:{...initialSelection,workspaceId:workspace.id,...(selected?{specificationId:spec.id,specificationPath:spec.path,specificationFamily:spec.family}:{})},navigate:()=>{},onRead:()=>{}}));
  for(const selected of [false,true]){const html=render(selected);assert.match(html,/Retained legacy specification/);assert.match(html,/Legacy specification/);assert.doesNotMatch(html,/Loading specification flows/);}
  const detail=render(true);assert.match(detail,/Retained original purpose/);assert.match(detail,/Read specification/);
+});
+
+test('explicit Fit graph fits wide graphs without clamping while initial scale stays readable and pagination keeps zoom key stable',()=>{
+ assert.equal(fitGraphZoom(400,1200),400/1200);
+ assert.equal(fitGraphZoom(900,600),1);
+ assert.equal(initialGraphZoom(400,1200),0.52);
+ const first=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
+ const edgePage=structuredClone(semanticScaleExample.projections.deferred_edges) as FlowProjection;
+ const merged=mergeFlowPage(first,edgePage);
+ assert.equal(flowGraphViewKey(merged),flowGraphViewKey(first));
+ const childLevel={...first,scope:{...first.scope,node_id:'entity-validator'}};
+ assert.notEqual(flowGraphViewKey(childLevel),flowGraphViewKey(first));
 });

@@ -40,10 +40,9 @@ export default function StoragePanel({workspaceId,refresh}:{workspaceId?:string;
   document.addEventListener('visibilitychange',visibility);load();
   return ()=>{disposed=true;controller?.abort();document.removeEventListener('visibilitychange',visibility)};
  },[workspaceId,refresh]);
- return <HudPanel id="control-plane-storage" title="Control-plane storage" icon={HardDrive} className="storage-panel">
+ return <HudPanel id="control-plane-storage" title="Control-plane storage" icon={HardDrive} className="storage-panel" aside={busy&&usage?<span className="storage-refresh muted" role="status">Measuring…</span>:undefined}>
   <div className="storage-reading" aria-busy={busy}>
    {!workspaceId?<StoragePlaceholder message="Select an accessible workspace."/>:usage?<StorageReading usage={usage} stale={error}/>:<StoragePlaceholder message={error?'Storage unavailable. Use Refresh now to retry.':'Measuring file sizes…'}/>}
-   {busy&&usage&&<p className="storage-refresh muted" role="status">Measuring…</p>}
   </div>
  </HudPanel>;
 }
