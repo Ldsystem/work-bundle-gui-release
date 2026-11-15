@@ -1,0 +1,29 @@
+import {useEffect,useId,useRef,useState} from 'react';
+import {ChevronRight,Minus,Plus,Maximize2} from 'lucide-react';
+import type {FlowProjection} from '../../../shared/semantic-flows.ts';
+import {layoutSemanticFlow,type FlowLayout} from '../../semanticFlowLayout.ts';
+import {Clip} from '../viz/Clip.tsx';
+
+interface Props {projection:FlowProjection;selectedId:string;busy:boolean;onSelect:(id:string)=>void;onBrowse:(id:string)=>void}
+export function SemanticFlow({projection:p,selectedId,busy,onSelect,onBrowse}:Props){
+ const [arranged,setArranged]=useState<{projection:FlowProjection;layout:FlowLayout}|null>(null),[error,setError]=useState(''),[mode,setMode]=useState<'graph'|'list'>('graph'),[zoom,setZoom]=useState(1);
+ const layout=arranged?.projection===p?arranged.layout:null;
+ const viewport=useRef<HTMLDivElement>(null),marker=useId().replaceAll(':','');
+ useEffect(()=>{let active=true;setError('');layoutSemanticFlow(p).then(next=>{if(active)setArranged({projection:p,layout:next})}).catch(()=>{if(active)setError('Graph layout is unavailable. Read the nodes and relations as a list.')});return ()=>{active=false};},[p]);
+ const title=(id:string)=>p.nodes.find(n=>n.id===id)?.title??id;
+ const path=(points:{x:number;y:number}[])=>points.map((point,i)=>(i?'L':'M')+point.x+','+point.y).join(' ');
+ return <section className="flow-stage hud-panel" aria-label="Semantic relationships" aria-busy={busy}>
+  <header className="flow-stage-tools"><div className="segmented" aria-label="Flow display"><button aria-pressed={mode==='graph'} onClick={()=>setMode('graph')}>Graph</button><button aria-pressed={mode==='list'} onClick={()=>setMode('list')}>List</button></div><span className="flow-scope muted">{p.scope.operation==='children'?'Children':'Roots'}: {p.coverage.children} · Relations: {p.coverage.relations}</span>{mode==='graph'&&<div className="flow-zoom"><button className="icon-button" aria-label="Zoom out" onClick={()=>setZoom(z=>Math.max(.3,z-.2))}><Minus size={15}/></button><button className="icon-button" aria-label="Fit graph" onClick={()=>setZoom(Math.min(1,(viewport.current?.clientWidth??700)/(layout?.width??700)))}><Maximize2 size={15}/></button><button className="icon-button" aria-label="Zoom in" onClick={()=>setZoom(z=>Math.min(2,z+.2))}><Plus size={15}/></button></div>}</header>
+  {error&&<p className="flow-message warning">{error}</p>}
+  {!p.nodes.length?<p className="empty">{p.basis.availability==='unavailable'?p.basis.summary:p.coverage.children==='complete'?'No nodes are declared in this scope.':'Nodes are '+p.coverage.children+'.'}</p>:mode==='graph'&&!error?<div className="flow-canvas" ref={viewport} tabIndex={0} aria-label="Scrollable flow graph">
+   {layout?<svg width={layout.width*zoom} height={layout.height*zoom} viewBox={`0 0 ${layout.width} ${layout.height}`} role="group" aria-label="Directed semantic graph">
+    <defs><marker id={marker} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="var(--muted)"/></marker></defs>
+    {layout.edges.map(edge=><g className="flow-edge" key={edge.relation.id}><title>{title(edge.relation.source_id)+' → '+title(edge.relation.target_id)+': '+(edge.relation.label??edge.relation.kind)+(edge.relation.condition?' · '+edge.relation.condition:'')}</title>{edge.paths.map((points,i)=><path key={i} d={path(points)} fill="none" markerEnd={`url(#${marker})`}/>)}{edge.label&&<foreignObject x={edge.label.x} y={edge.label.y} width="180" height="32"><div className="flow-edge-label">{edge.relation.label??edge.relation.kind}{edge.relation.condition&&<span>{edge.relation.condition}</span>}</div></foreignObject>}</g>)}
+    {layout.nodes.map(({node:n,x,y,width,height})=><g key={n.id} className={'flow-node'+(n.boundary?' is-boundary':'')+(n.semantic_state==='proposed'?' is-proposed':'')+(selectedId===n.id?' is-selected':'')} transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={n.title+(n.boundary?' · Outside this level':'')} aria-description={n.summary} aria-pressed={selectedId===n.id} onClick={()=>onSelect(n.id)} onKeyDown={e=>{if(e.key==='Enter')onSelect(n.id);if(e.key===' ')e.preventDefault()}} onKeyUp={e=>{if(e.key===' '){e.preventDefault();onSelect(n.id)}}}>
+     <rect width={width} height={height} rx="8"/><foreignObject x="14" y="12" width={width-28} height={height-24}><div className="flow-node-content"><span className="flow-node-kind">{n.semantic_state==='proposed'?'Proposed':n.boundary?'Outside this level':n.kind??(p.scope.view==='business'?'Behavior':'Approach')}</span><strong>{n.title}</strong><span>{n.summary}</span></div></foreignObject>
+    </g>)}
+   </svg>:<div className="flow-layout-placeholder" role="status">Arranging flow…</div>}
+  </div>:<ul className="flow-node-list">{p.nodes.map(n=><li key={n.id}><button className="flow-node-select" aria-pressed={n.id===selectedId} onClick={()=>onSelect(n.id)}><span className="grow"><Clip text={n.title} focusable={false}/><Clip text={n.summary} focusable={false}/></span>{n.boundary&&<span className="chip">Outside this level</span>}</button><button aria-label={'Browse children of '+n.title} onClick={()=>onBrowse(n.id)}><ChevronRight size={16}/></button></li>)}</ul>}
+  <details className="flow-relation-disclosure"><summary>Directed relations <span className="mono">{p.relations.length}</span></summary><ul className="flow-relation-list">{p.relations.map(r=><li key={r.id}><div><button className="link-button" onClick={()=>onSelect(r.source_id)}>{title(r.source_id)}</button><span> → </span><button className="link-button" onClick={()=>onSelect(r.target_id)}>{title(r.target_id)}</button></div><p>{r.label??r.kind}{r.condition&&<span> · {r.condition}</span>}</p></li>)}</ul>{!p.relations.length&&<p className="empty">Relations: {p.coverage.relations==='complete'?'none declared in this scope':p.coverage.relations}.</p>}</details>
+ </section>;
+}

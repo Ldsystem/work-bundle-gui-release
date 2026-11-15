@@ -12,12 +12,14 @@ import { emptyInvocations, readInvocations } from './invocations.ts';
 import { remoteAuthorityHost, runRepositoryGit } from './repository-git.ts';
 import type { RepositoryContext, RepositoryMember, RepositoryServiceOptions } from './repository.ts';
 import type { Snapshot, Workspace, Repository, Diagnostic, Rule } from '../shared/contracts.ts';
+import type {FlowCoreRead} from './semantic-flows.ts';
 export const unloadedInvocations=()=>emptyInvocations('Invocation observations are not loaded for this view','Retained observations only');
 export interface ReaderOptions {
  configRoot?:string;store?:ContentStore;ttlMs?:number;allowedWorkspaceIds?:readonly string[];
  /** MCP admission uses current device bindings; browser locator observations keep their TTL. */
  deviceBoundOnly?:boolean;
  repository?:RepositoryServiceOptions;
+ semantic?:{read?:FlowCoreRead};
 }
 function registryIdentities(raw:any,id?:string):Set<string>{return new Set([id,raw?.id,raw?.workspace_id,raw?.slug,raw?.name,...(Array.isArray(raw?.aliases)?raw.aliases:[])].filter((value):value is string=>typeof value==='string'&&value.length>0))}
 function screenedMetadata(value:unknown,remote=false):unknown {

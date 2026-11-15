@@ -1,3 +1,5 @@
+import type {FlowQuery,FlowData} from '../shared/semantic-flows.ts';
+import type {Observation} from '../shared/contracts.ts';
 import type { Artifact, Content, Snapshot, PlanningLink, Workspace } from '../shared/contracts.ts';
 import { encodeSelection, selectionSchema, type Selection as OpaqueSelection } from '../shared/navigation.ts';
 import type { RecordObservation } from './api.ts';
@@ -29,6 +31,7 @@ export function taskPlanContext(w:Workspace,plan:Artifact):{root:Artifact|null;s
 
 export interface ResolvedPresentation { selection:Selection; viewer:ViewerTarget|null }
 export interface PresentationReaders {
+ flow?:(query:FlowQuery,signal:AbortSignal)=>Promise<Observation<FlowData>>;
  record:(workspaceId:string,key:string,signal:AbortSignal)=>Promise<RecordObservation>;
  content:(ref:string,signal:AbortSignal,workspaceId?:string)=>Promise<Content>;
 }
@@ -38,6 +41,7 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  const opaque=selectionSchema.parse(input);
  const w=snapshot.workspaces.find(workspace=>workspace.id===opaque.workspaceId);
  if(!w?.available)throw new Error('WORKSPACE_UNAVAILABLE');
+ if(opaque.workspaceView==='flows'){if(opaque.modelId){if(!readers.flow)throw Error('TARGET_UNAVAILABLE');const flow=await readers.flow({workspaceId:w.id,sourceKind:'semantic-model',sourceId:opaque.modelId,view:'model',operation:opaque.nodeId?'detail':'roots',...(opaque.nodeId?{nodeId:opaque.nodeId}:{})},signal);if(flow.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'flows',modelId:opaque.modelId??'',nodeId:opaque.nodeId??''},viewer:null};}
  if(opaque.workspaceView==='repository')return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'repository',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''},viewer:null};
  const keys=[...new Set([opaque.recordKey,opaque.specificationKey,opaque.taskKey].filter((key):key is string=>!!key))];
  const records=await Promise.all(keys.map(async key=>{
@@ -52,7 +56,7 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  const recordView=planningRecord?'agenda':record?({artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'} as const)[record.collection]:undefined;
  if(opaque.workspaceView&&((recordView&&recordView!==opaque.workspaceView)||((spec||task)&&opaque.workspaceView!=='specifications')))throw new Error('VIEW_INCOMPATIBLE');
  if(spec&&!['artifacts','specifications'].includes(spec.collection)||task&&task.family!=='task')throw new Error('TARGET_UNAVAILABLE');
- let next:Selection={...initialSelection,view:'workspace',workspaceId:w.id,operation:opaque.workspaceView??'overview',recordKey:opaque.recordKey??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',itemRef:opaque.contentRef??''};
+ let next:Selection={...initialSelection,view:'workspace',workspaceId:w.id,operation:opaque.workspaceView??'overview',recordKey:opaque.recordKey??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',itemRef:opaque.contentRef??'',nodeId:opaque.nodeId??'',flowView:opaque.flowView??'business'};
  if(planningRecord){
   if(!record?.path||!exactArtifact(w.artifacts,record.path,record.family??''))throw new Error('TARGET_UNAVAILABLE');
   next={...next,operation:'agenda',agendaTab:record.family==='sprint'?'sprints':'entries',artifactPath:record.path,artifactFamily:record.family??''};
@@ -86,6 +90,7 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  }
  else if(record?.collection==='rules')next={...next,operation:'rules'};
  else if(record?.collection==='credentials')next={...next,operation:'credentials'};
+ if(opaque.flowView){if(!record||record.family!=='specification'||!readers.flow)throw Error('TARGET_UNAVAILABLE');const flow=await readers.flow({workspaceId:w.id,sourceKind:'specification',sourceId:record.id,view:opaque.flowView,operation:opaque.nodeId?'detail':'roots',...(opaque.nodeId?{nodeId:opaque.nodeId}:{})},signal);if(flow.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}
  const ref=opaque.contentRef??(record&&['notes','rules','defects'].includes(record.collection)?record.contentRef:undefined);
  let viewer:ViewerTarget|null=null;
  if(ref){

@@ -12,13 +12,13 @@ import { registerMcpTools,type PresentationToolOptions,type RuntimeToolClient } 
 import { specification } from './fixtures.ts';
 const runtime:RuntimeToolClient={discover:async()=>({ok:true,handle:{schema_version:1,pid:1,instance_id:"fixture-instance",origin:"http://127.0.0.1:4311",installation_root:"/synthetic",config_root:"/synthetic-config"}}),ensure:async()=>({ok:false,reason:"RUNTIME_UNAVAILABLE"})};
 async function connect(facade:ObservationFacade,presentation?:PresentationToolOptions){const server=new McpServer({name:'wb-test',version:'1'}, {capabilities:{tools:{}}});registerMcpTools(server,facade,runtime,presentation);const client=new Client({name:'wb-test-client',version:'1'});const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);return {client,close:async()=>{await client.close();await server.close()}}}
-const names=['wb_gui_list_workspaces','wb_gui_list_records','wb_gui_get_sprint_policy','wb_gui_list_sprint_entries','wb_gui_get_record','wb_gui_repository','wb_gui_get_invocations','wb_gui_get_content','wb_gui_git','wb_gui_deep_link'];
+const names=['wb_gui_list_workspaces','wb_gui_list_records','wb_gui_get_sprint_policy','wb_gui_list_sprint_entries','wb_gui_flow','wb_gui_get_record','wb_gui_repository','wb_gui_get_invocations','wb_gui_get_content','wb_gui_git','wb_gui_deep_link'];
 test('SDK task-plan discovery uses the existing closed family filter without adding a tool or grant', async () => {
  const calls: unknown[][] = [];
  const facade = {listRecords: async (...args: unknown[]) => { calls.push(args); return {state: 'empty', provenance: {}, data: {items: [], nextCursor: null}}; }} as unknown as ObservationFacade;
  const c = await connect(facade);
  try {
-  assert.equal((await c.client.listTools()).tools.length, 17);
+  assert.equal((await c.client.listTools()).tools.length, 18);
   const args = {workspaceId: 'wb-a', collection: 'artifacts', family: 'task-plan'};
   assert.ok(!(await c.client.callTool({name: 'wb_gui_list_records', arguments: args})).isError);
   assert.deepEqual(calls, [['wb-a', 'artifacts', {family: 'task-plan'}]]);
@@ -91,5 +91,21 @@ test('repository presentation forwards exact closed selectors and cancellation t
   const target={repositoryId:'member',itemKey:'a'.repeat(64),commit:'b'.repeat(40),path:'src/'};
   const result=await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',pageHandle:'a'.repeat(32),view:'repository',...target}});assert.ok(!result.isError);assert.deepEqual(JSON.parse(JSON.stringify(calls[0].target)),target);assert.ok(calls[0].signal instanceof AbortSignal);
   for(const args of [{workspaceId:'wb-a',view:'overview',...target},{workspaceId:'wb-a',pageHandle:'a'.repeat(32),view:'repository',...target,recordKey:'c'.repeat(64)},{workspaceId:'wb-a',pageHandle:'a'.repeat(32),view:'repository',repositoryId:'member',path:'src/'}])assert.equal((await c.client.callTool({name:'wb_gui_present',arguments:args})).isError,true);assert.equal(calls.length,1);
+ }finally{await c.close()}
+});
+
+test('semantic MCP reads are scoped and closed; presentation forwards exact model or spec occurrence',async()=>{
+ const reads:any[]=[],destinations:any[]=[];
+ const facade={getFlow:async(query:any,signal:AbortSignal)=>{reads.push(query);assert.ok(signal instanceof AbortSignal);return {state:'available',provenance:{},data:{}}},presentDestination:async(workspaceId:string,view:string,target:any,origin:string,signal:AbortSignal)=>{destinations.push(target);assert.ok(signal instanceof AbortSignal);return {state:'available',provenance:{},data:{url:origin,selection:{workspaceId,workspaceView:view,...target}}}}} as unknown as ObservationFacade;
+ const c=await connect(facade,{granted:true});try{
+  const args={workspaceId:'wb-a',sourceKind:'semantic-model',sourceId:'model-ordering',view:'model',operation:'children',nodeId:'entity-intake',limit:40};
+  assert.ok(!(await c.client.callTool({name:'wb_gui_flow',arguments:args})).isError);assert.deepEqual(reads,[args]);
+  for(const invalid of [{...args,workspaceId:undefined},{...args,path:'private.ts'},{...args,operation:'roots'},{...args,sourceKind:'specification'},{...args,limit:101},{...args,depth:1}])assert.equal((await c.client.callTool({name:'wb_gui_flow',arguments:invalid})).isError,true);
+  assert.equal(reads.length,1);
+  for(const target of [{view:'flows',modelId:'model-ordering',nodeId:'entity-intake'},{view:'specifications',recordKey:'a'.repeat(64),flowView:'implementation',nodeId:'action-contract'}]){
+   assert.ok(!(await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',pageHandle:'b'.repeat(32),...target}})).isError);
+   const {view,...selectors}=target;assert.deepEqual(JSON.parse(JSON.stringify(destinations.at(-1))),selectors);
+  }
+  assert.equal((await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'flows',nodeId:'missing-model'}})).isError,true);assert.equal(destinations.length,2);
  }finally{await c.close()}
 });

@@ -13,6 +13,9 @@ import { readSprintCore } from './sprint-history.ts';
 import { frontmatter } from './safe-read.ts';
 import { encodeSelection, workspaceIdSchema, workspaceViewSchema, type Selection, type WorkspaceView } from '../shared/navigation.ts';
 import { presentationTargetSchema, type PresentationTarget, type PresentationSelection, type PresentDestination } from '../shared/presentation.ts';
+import {flowQuerySchema,type FlowData,type FlowQuery} from '../shared/semantic-flows.ts';
+import {SemanticFlowReader,flowReferences} from './semantic-flows.ts';
+import {validFlowTarget} from '../shared/navigation.ts';
 import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations } from '../shared/contracts.ts';
 export interface RecordSummary {recordKey:string;workspaceId:string;collection:RecordCollection;id:string;title:string;family?:string;path?:string;sourceScope:string;contentRef?:string;status?:string|null}
 interface Row {summary:RecordSummary;detail:unknown}
@@ -22,8 +25,30 @@ export interface GitQuery extends TextPage,BoundedPage {operation:'history'|'rev
 function integer(value:unknown,fallback:number,min:number,max:number):number {if(value===undefined)return fallback;if(typeof value!=='number'||!Number.isSafeInteger(value)||value<min||value>max)throw new Error('INVALID_BOUND');return value}
 import {measureStorage} from './storage.ts';
 export class ObservationFacade {
- readonly reader:SnapshotReader;readonly repositories:RepositoryService;private allowed?:Set<string>;private cursors=new Map<string,{scope:string;offset:number}>();
- constructor(options:ReaderOptions={}){this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.reader=new SnapshotReader(options);this.repositories=new RepositoryService(options.repository)}
+ readonly reader:SnapshotReader;readonly repositories:RepositoryService;private semantic:SemanticFlowReader;private allowed?:Set<string>;private cursors=new Map<string,{scope:string;offset:number}>();
+ constructor(options:ReaderOptions={}){this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.reader=new SnapshotReader(options);this.repositories=new RepositoryService(options.repository);this.semantic=new SemanticFlowReader(options.semantic?.read)}
+ async getFlow(input:FlowQuery,signal?:AbortSignal):Promise<Observation<FlowData>>{
+  const query=flowQuerySchema.parse(input),{snapshot}=await this.workspace(query.workspaceId,true),context=this.reader.repositoryContext(query.workspaceId,snapshot);if(!context)throw Error('WORKSPACE_UNAVAILABLE');
+  let data=await this.semantic.read(context,query,signal);
+  if(query.operation==='reference'){
+   let reference=data.references?.find(r=>r.id===query.referenceId);
+   if(!reference&&query.sourceKind==='specification'){const root=await this.semantic.read(context,{...query,operation:'roots',nodeId:undefined,referenceId:undefined,cursor:undefined},signal);reference=root.projection&&flowReferences(root.projection,query.nodeId).find(r=>r.role==='task'&&r.id===query.referenceId);}
+   if(!reference)throw Error('FLOW_REFERENCE_UNAVAILABLE');
+   if(reference.output)data={destination:await this.semantic.output(context,query,reference.output,signal)};
+   else {
+    // The intentional follow operation admits links through the existing artifact/viewer owner.
+    const current=await this.workspace(query.workspaceId);if(this.reader.workspaceRoot(query.workspaceId,current.snapshot)!==context.workspaceRoot)throw Error('WORKSPACE_UNAVAILABLE');
+    const admitted=this.admitted(current.workspace,current.snapshot),ref=reference.reference!;
+    const files=current.workspace.artifacts.flatMap(a=>a.references.filter(r=>r.kind==='project-file'&&r.contentRef).map(r=>({path:r.label,contentRef:r.contentRef})));
+    let link=evidenceLinks({schema_version:2,evidence:[{...ref,relation:ref.relation??'observes'}]},query.workspaceId,this.reader.catalogFor(current.snapshot),current.workspace.artifacts,current.workspace.notes,admitted,files)[0];
+    if(ref.type==='source_note'&&ref.path){const notes=current.workspace.notes.filter(n=>n.path===ref.path);const note=notes.length===1?notes[0]:undefined;link={label:reference.label,workspaceId:query.workspaceId,...(note?.contentRef?{contentRef:note.contentRef}:{reason:'Declared note unavailable or excluded'})};}
+    data={reference:{...link,label:reference.label}};
+   }
+  }
+  const current=await this.workspace(query.workspaceId,true);signal?.throwIfAborted();if(this.reader.workspaceRoot(query.workspaceId,current.snapshot)!==context.workspaceRoot||this.reader.toolkitFor(current.snapshot)!==context.toolkit)throw Error('WORKSPACE_UNAVAILABLE');
+  const unavailable=data.projection?.basis.availability==='unavailable';
+  return this.envelope(data,{workspaceId:query.workspaceId,source:'core-semantic-projection'},unavailable?'unavailable':data.models&&!data.models.length?'empty':'available',unavailable?data.projection!.basis.summary:undefined);
+ }
  async getStorage(workspaceId:string,signal?:AbortSignal){
   const {snapshot}=await this.workspace(workspaceId,true),root=this.reader.workspaceRoot(workspaceId,snapshot);if(!root)throw Error('WORKSPACE_UNAVAILABLE');
   const usage=await measureStorage(root,workspaceId,signal);
@@ -150,8 +175,15 @@ export class ObservationFacade {
   if(!workspaceIdSchema.safeParse(workspaceId).success)throw new Error('WORKSPACE_UNAVAILABLE');
   if(!workspaceViewSchema.safeParse(view).success)throw new Error('VIEW_UNAVAILABLE');
   const parsedTarget=presentationTargetSchema.safeParse(target);if(!parsedTarget.success)throw new Error('TARGET_UNAVAILABLE');
+  if(!validFlowTarget({...parsedTarget.data,workspaceView:view}))throw Error('TARGET_UNAVAILABLE');
   const localOrigin=this.localOrigin(origin);if(new URL(localOrigin).hostname==='[::1]')throw new Error('ORIGIN_UNAVAILABLE');
   const selection:PresentationSelection={workspaceId,workspaceView:view,...parsedTarget.data};
+  if(view==='flows'){
+   if(selection.recordKey||selection.contentRef)throw Error('TARGET_UNAVAILABLE');
+   if(selection.modelId){const result=await this.getFlow({workspaceId,sourceKind:'semantic-model',sourceId:selection.modelId,view:'model',operation:selection.nodeId?'detail':'roots',...(selection.nodeId?{nodeId:selection.nodeId}:{})},signal);if(result.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}
+   else await this.workspace(workspaceId,true);
+   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+  }
   if(view==='repository'){
    if(selection.recordKey||selection.contentRef)throw new Error('TARGET_UNAVAILABLE');
    const {snapshot}=await this.workspace(workspaceId,true),context=this.reader.repositoryContext(workspaceId,snapshot);if(!context)throw new Error('WORKSPACE_UNAVAILABLE');
@@ -166,11 +198,16 @@ export class ObservationFacade {
    signal?.throwIfAborted();return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
   }
   if(selection.repositoryId||selection.itemKey||selection.commit||selection.path)throw new Error('TARGET_UNAVAILABLE');
+  if(!selection.recordKey&&!selection.contentRef){
+   await this.workspace(workspaceId,true);signal?.throwIfAborted();
+   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+  }
   const {snapshot,workspace}=await this.workspace(workspaceId);
   if(selection.recordKey){
    const row=this.recordSelection(workspace,snapshot,selection.recordKey,selection);
    const views:Record<RecordCollection,WorkspaceView>={artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'};
    if((['agenda','sprint'].includes(row.summary.family??'')?'agenda':views[row.summary.collection])!==view)throw new Error('VIEW_UNAVAILABLE');
+   if(selection.flowView){if(row.summary.family!=='specification')throw Error('TARGET_UNAVAILABLE');const result=await this.getFlow({workspaceId,sourceKind:'specification',sourceId:row.summary.id,view:selection.flowView,operation:selection.nodeId?'detail':'roots',...(selection.nodeId?{nodeId:selection.nodeId}:{})},signal);if(result.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}
   }else if(selection.contentRef)this.ensureContent(workspace,snapshot,selection.contentRef);
   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
  }

@@ -33,6 +33,7 @@
     "@monaco-editor/react": "^4.7.0",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
+    "elkjs": "0.12.1",
     "fs-native-extensions": "1.5.1",
     "lucide-react": "^0.468.0",
     "monaco-editor": "^0.57.0",

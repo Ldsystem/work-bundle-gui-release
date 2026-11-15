@@ -1,8 +1,10 @@
+import {lazy,Suspense} from 'react';
 import {AlertTriangle, ArrowDownLeft, ArrowLeft, ArrowUpRight, ChevronRight, FileText, Layers, Link2, Network} from 'lucide-react';
 import type {Artifact, Workspace} from '../../../shared/contracts.ts';
 import {countBy, keyed} from '../../dashboard.ts';
 import {clearExploration, exactArtifact, type Selection} from '../../state.ts';
 import {taskPlanContext} from '../../presentation.ts';
+import {specificationNodeView} from '../../semanticFlowState.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
 import {compareArtifacts} from '../../artifact-order.ts';
@@ -15,10 +17,19 @@ import {StackedBar} from '../viz/StackedBar.tsx';
 import {ArtifactRepositories,declaredRepositoryIds} from '../ArtifactRepositories.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
 
+const SemanticFlowController=lazy(()=>import('../flows/SemanticFlowController.tsx'));
 const declared=(value:string|null|undefined)=>value??'Not declared';
 const purposeText=(artifact:Artifact)=>typeof artifact.data.purpose==='string'&&artifact.data.purpose.trim()?artifact.data.purpose:undefined;
 const factKeys=['quality_gate','qualification','completion','acceptance_review','execution'];
 const lifecycleTone=(lifecycle:string|null):Tone=>lifecycle==='active'?'cyan':lifecycle==='archived'?'blue':lifecycle==='superseded'?'purple':'muted';
+
+function SourceNodeLinks({ids,source,onOpen}:{ids:unknown;source?:Artifact;onOpen:(id:string,view:'business'|'implementation')=>void}){
+ if(!Array.isArray(ids)||!ids.length)return null;
+ return <div className="flow-cross-links" aria-label="Declared flow nodes">{ids.filter((id):id is string=>typeof id==='string').map(id=>{
+  const view=source&&specificationNodeView(source.data,id);
+  return <button key={id} disabled={!view} onClick={()=>view&&onOpen(id,view)}>{id}{!view&&<small>Exact source node unavailable</small>}</button>;
+ })}</div>;
+}
 
 /** Declared facts as badges; inside a button the clipped values reveal on hover or the row's keyboard focus. */
 function ArtifactFacts({artifact:a,inButton=false,members=[]}:{artifact:Artifact;inButton?:boolean;members?:string[]}){
@@ -55,7 +66,7 @@ function TaskPlanOutcome({artifact}:{artifact:Artifact}){
  </HudPanel>;
 }
 
-export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{workspace:Workspace;selection:Selection;navigate:(p:Partial<Selection>)=>void;onRead:(t:ViewerTarget)=>void}){
+export function SpecificationExplorer({workspace:w,selection,navigate,onRead,refresh=''}:{workspace:Workspace;selection:Selection;navigate:(p:Partial<Selection>)=>void;onRead:(t:ViewerTarget)=>void;refresh?:string}){
  const roots=[...w.specifications,...w.artifacts.filter(a=>a.family==='task-plan')];
  const specification=exactArtifact(w.specifications,selection.specificationPath,selection.specificationFamily,selection.specificationId);
  const artifact=selection.artifactPath?exactArtifact(w.artifacts,selection.artifactPath,selection.artifactFamily):undefined;
@@ -103,6 +114,7 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
  const plans=w.timelines.filter(p=>planPaths.has(p.path)||(p.specificationId===timelineOwner.id&&w.specifications.filter(a=>a.id===timelineOwner.id).length===1));
  const owners=new Set(selected.path===root.path?[root.path,...plans.flatMap(p=>[p.path,...p.phases.flatMap(ph=>[ph.path,...ph.tasks.map(t=>t.path)])])]:[selected.path]);
  const stages=Array.isArray(selected.data.stages)?selected.data.stages as Record<string,unknown>[]:[];
+ const selectedTask=selected.family==='task'?selected:w.artifacts.find(a=>a.family==='task'&&a.path===selection.taskPath);
  const crumbs=[...new Set(context?.breadcrumbs??[root.path,...selection.breadcrumbs])];
  return <div className="workspace-view">
   <button className="back-link" onClick={()=>navigate({...clearExploration})}><ArrowLeft size={16} aria-hidden="true"/> Specifications</button>
@@ -120,6 +132,9 @@ export function SpecificationExplorer({workspace:w,selection,navigate,onRead}:{w
    {selected.contentRef&&<button onClick={()=>onRead({ref:selected.contentRef!,label:selected.title,type:selected.artifactType,scope:'workspace',workspaceId:w.id})}>Read {selected.family}</button>}
   </div>
   {selected.family==='task-plan'&&<TaskPlanOutcome artifact={selected}/>}
+  {((selected.family==='specification'&&selected.schemaVersion>=2)||(selected.family==='task-plan'&&context?.source?.schemaVersion&&context.source.schemaVersion>=2))&&<Suspense fallback={<div className="flow-loading skeleton">Loading specification flows…</div>}><SemanticFlowController workspaceId={w.id} specification={selected.family==='specification'?selected:context!.source!} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh} embedded/></Suspense>}
+  {selected.family==='task-plan'&&selected.schemaVersion>=2&&<section className="hud-panel light-plan-steps"><header className="panel-head"><h2>Plan steps</h2></header><div className="disclosure-body"><p>{String(selected.data.goal??'')}</p><ol>{(Array.isArray(selected.data.steps)?selected.data.steps:[]).map((step:any)=><li key={step.id}><Copyable value={String(step.id)} className="mono"/><p>{String(step.summary??'')}</p><SourceNodeLinks ids={step.source_node_ids} source={context?.source??undefined} onOpen={(id,view)=>navigate({nodeId:id,flowView:view,flowParentId:''})}/></li>)}</ol></div></section>}
+  {selectedTask&&Array.isArray(selectedTask.data.source_node_ids)&&selectedTask.data.source_node_ids.length>0&&<HudPanel id="task-flow-sources" title="Task flow nodes" icon={Network}><div className="disclosure-body"><SourceNodeLinks ids={selectedTask.data.source_node_ids} source={timelineOwner.family==='specification'?timelineOwner:undefined} onOpen={(id,view)=>navigate({...clearExploration,specificationId:timelineOwner.id,specificationPath:timelineOwner.path,specificationFamily:timelineOwner.family,breadcrumbs:[timelineOwner.path],nodeId:id,flowView:view})}/></div></HudPanel>}
   {selected.artifactType==='outline-specification'&&<HudPanel id="stages" title="Declared stages" icon={Layers} aside={<Badge tone="cyan">{stages.length} stages</Badge>}>
    {stages.length?<ol className="stage-track">{stages.map((stage,i)=>{const id=String(stage.id??stage.stage_id);const active=selection.stageId===id;return <li className={'stage'+(active?' is-active':'')} key={String(stage.id??stage.stage_id??i)}>
     <span className="stage-marker mono" aria-hidden="true">{i+1}</span>
