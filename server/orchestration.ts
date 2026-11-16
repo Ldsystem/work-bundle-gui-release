@@ -9,7 +9,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { utcTimestamp } from './credentials.ts';
 import { safeRead, frontmatter, ContentStore, safeDirectory } from './safe-read.ts';
-import type { Artifact, Relationship, Unresolved, Diagnostic, Reference } from '../shared/contracts.ts';
+import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference } from '../shared/contracts.ts';
 interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};read_variants?:Pick<Family,'schema'|'representation'|'locator'>[];identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]};index?:{path?:string}}
 export interface Catalog {catalog_id:string;families:Family[]}
 export async function loadCatalog(toolkit:string):Promise<{catalog:Catalog;path:string}> {const owner=await safeRead(toolkit,'scripts/orchestration/documents.py');const path=owner.match(/"(references\/assets\/orchestration\/contract\/artifact-family-catalog-v\d+\.yaml)"/)?.[1];if(!path)throw new Error('CATALOG_UNAVAILABLE');return {catalog:parse(await safeRead(toolkit,path)),path};}
@@ -103,6 +103,44 @@ export async function indexedActivity(root:string,catalog:Catalog):Promise<{date
   try{const text=await safeRead(root,f.index!.path!);for(const line of text.split('\n').filter(Boolean)){const row=JSON.parse(line);for(const key of ['date_created','last_updated','created_at','updated_at','started_at','accepted_at']){const value=row[key];if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value))continue;const n=activityTimestamp(value);if(Number.isFinite(n)&&n>time){time=n;date=value;}}}}catch{incomplete=true;}
  }
  return {date,incomplete};
+}
+
+function validCalendarDay(value:unknown):string|null{
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value))return null;
+ const day=value.slice(0,10),parsed=new Date(day+'T00:00:00Z');
+ return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===day?day:null;
+}
+
+/** Fold derived plan/task/result index dates onto their declared specification ID without opening task files. */
+export async function readPlanSpanIndex(root:string,catalog:Catalog):Promise<Map<string,{start:string;end:string}>>{
+ const spans=new Map<string,{start:string;end:string}>(),planToSpec=new Map<string,string>();
+ const record=(specId:string,value:unknown)=>{const day=validCalendarDay(value);if(!day)return;const prev=spans.get(specId);if(!prev)spans.set(specId,{start:day,end:day});else{if(day<prev.start)prev.start=day;if(day>prev.end)prev.end=day;}};
+ const rootPlanIndex=catalog.families.find(f=>f.name==='root-plan')?.index?.path;
+ if(rootPlanIndex){
+  try{const text=await safeRead(root,rootPlanIndex);for(const line of text.split('\n').filter(Boolean)){const row=JSON.parse(line);if(typeof row?.id==='string'&&typeof row?.source_spec_id==='string'&&row.source_spec_id){planToSpec.set(row.id,row.source_spec_id);record(row.source_spec_id,row.date_created);record(row.source_spec_id,row.last_updated);}}}catch{}
+ }
+ if(!planToSpec.size)return spans;
+ for(const name of ['phase','task','accepted-task-result','final-workflow-review']){
+  const indexPath=catalog.families.find(f=>f.name===name)?.index?.path;if(!indexPath)continue;
+  try{const text=await safeRead(root,indexPath);for(const line of text.split('\n').filter(Boolean)){const row=JSON.parse(line);const specId=typeof row?.plan_id==='string'?planToSpec.get(row.plan_id):undefined;if(!specId)continue;for(const key of ['date_created','last_updated','started_at','accepted_at'])record(specId,row[key]);}}catch{}
+ }
+ return spans;
+}
+
+export function buildActivityRoots(artifacts:readonly Artifact[],planSpans?:ReadonlyMap<string,{start:string;end:string}>):ActivityRoot[]{
+ const out:ActivityRoot[]=[];
+ for(const a of artifacts){
+  if(a.family!=='specification'&&a.family!=='outline-specification'&&a.family!=='task-plan')continue;
+  const created=validCalendarDay(a.data.date_created),updated=validCalendarDay(a.data.last_updated);
+  const dates=[created,updated].filter((d):d is string=>d!==null);
+  if(a.family!=='task-plan'){const span=planSpans?.get(a.id);if(span){dates.push(span.start,span.end);}}
+  if(!dates.length)continue;
+  dates.sort();
+  const startDate=dates[0],endDate=dates[dates.length-1];
+  const sourceSpecId=typeof a.data.source_spec_id==='string'?a.data.source_spec_id:a.data.source_spec_id===null?null:undefined;
+  out.push({id:a.id,title:a.title,family:a.family,status:a.status,lifecycle:a.lifecycle,path:a.path,startDate,endDate,...(sourceSpecId!==undefined?{sourceSpecId}:{})});
+ }
+ return out.sort((a,b)=>a.startDate.localeCompare(b.startDate)||b.endDate.localeCompare(a.endDate)||a.id.localeCompare(b.id));
 }
 
 // Normalized GUI interval input is deliberately separate from toolkit schemas:

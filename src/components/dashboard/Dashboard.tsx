@@ -1,7 +1,9 @@
-import type {Snapshot} from '../../../shared/contracts.ts';
+import {useState} from 'react';
+import type {Snapshot, Workspace} from '../../../shared/contracts.ts';
+import type {ScheduleItem} from '../../activitySchedule.ts';
 import {defectIndexIncomplete,keyed,ruleIndexIncomplete} from '../../dashboard.ts';
 import {formatTimestamp} from '../../format.ts';
-import {initialSelection, type Selection} from '../../state.ts';
+import {clearExploration, initialSelection, type Selection} from '../../state.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
 import {Chip} from '../viz/Badge.tsx';
 import {ActivityPanel} from './ActivityPanel.tsx';
@@ -9,8 +11,29 @@ import {DefectPanel} from './DefectPanel.tsx';
 import {InvocationPanel} from './InvocationPanel.tsx';
 import {KpiStrip} from './KpiStrip.tsx';
 import {RulePanel} from './RulePanel.tsx';
+import {SchedulePanel} from './SchedulePanel.tsx';
 import {WorkspaceFleet} from './WorkspaceFleet.tsx';
 import {localDay} from './display.ts';
+
+function DashboardActivity({workspaces,endDay,navigate}:{workspaces:Workspace[];endDay:string;navigate:(p:Partial<Selection>)=>void}){
+ const [selectedAnchor,setSelectedAnchor]=useState<string|null>(null);
+ const anchorDate=selectedAnchor??endDay;
+ const openScheduleItem=(item:ScheduleItem)=>navigate({
+  ...initialSelection,
+  ...clearExploration,
+  view:'workspace',
+  workspaceId:item.workspaceId,
+  operation:'specifications',
+  ...(item.family==='task-plan'
+   ?{artifactPath:item.path,artifactFamily:item.family}
+   :{specificationId:item.id,specificationPath:item.path,specificationFamily:item.family}),
+  breadcrumbs:[item.path],
+ });
+ return <>
+  <ActivityPanel workspaces={workspaces} endDay={endDay} onSelectDate={date=>setSelectedAnchor(date)}/>
+  <SchedulePanel workspaces={workspaces} endDay={endDay} anchorDate={anchorDate} onAnchorChange={next=>setSelectedAnchor(next===endDay?null:next)} onOpenItem={openScheduleItem}/>
+ </>;
+}
 
 export default function Dashboard({snapshot,navigate,onRead}:{snapshot:Snapshot;navigate:(p:Partial<Selection>)=>void;onRead:(target:ViewerTarget)=>void}){
  const endDay=localDay(snapshot.capturedAt);
@@ -18,7 +41,7 @@ export default function Dashboard({snapshot,navigate,onRead}:{snapshot:Snapshot;
   <div className="page-heading dash-heading"><h1>Dashboard</h1><p>Captured <time className="mono" dateTime={snapshot.capturedAt}>{formatTimestamp(snapshot.capturedAt)}</time></p></div>
   <KpiStrip snapshot={snapshot}/>
   <WorkspaceFleet workspaces={snapshot.workspaces} endDay={endDay} onOpen={id=>navigate({...initialSelection,view:'workspace',workspaceId:id})}/>
-  <ActivityPanel workspaces={snapshot.workspaces} endDay={endDay}/>
+  <DashboardActivity workspaces={snapshot.workspaces} endDay={endDay} navigate={navigate}/>
   <InvocationPanel inv={snapshot.invocations} capturedAt={snapshot.capturedAt}/>
   <div className="dash-pair"><RulePanel rules={snapshot.rules} workspaces={snapshot.workspaces} incomplete={ruleIndexIncomplete(snapshot)} onRead={onRead}/><DefectPanel defects={snapshot.defects} incomplete={defectIndexIncomplete(snapshot)}/></div>
   <details className="disclosure">
