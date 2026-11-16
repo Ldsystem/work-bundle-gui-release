@@ -13,15 +13,27 @@ async function rejectLinks(path:string){
  const ancestors:string[]=[];for(let current=resolve(path);;current=dirname(current)){ancestors.push(current);if(dirname(current)===current)break;}
  for(const current of ancestors.reverse()){try{if((await lstat(current)).isSymbolicLink())throw new Error('SKILL_PATH_UNAVAILABLE')}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')break;throw e}}
 }
-export async function installSkill(registry:string,mode:'copy'|'link'='copy',skillSource=source):Promise<string>{
- if(!isAbsolute(registry)||!['copy','link'].includes(mode))throw new Error('INVALID_SKILL_INSTALL');
+export async function installSkill(registry:string,mode:'copy'|'link'='copy',skillSource=source,replace=false):Promise<string>{
+ if(!isAbsolute(registry)||!['copy','link'].includes(mode)||(replace&&mode!=='copy'))throw new Error('INVALID_SKILL_INSTALL');
  await rejectLinks(skillSource);await rejectLinks(registry);
  const dir=await lstat(skillSource);if(!dir.isDirectory())throw new Error('SKILL_SOURCE_UNAVAILABLE');
  const path=join(skillSource,'SKILL.md'),fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);let text:string;try{const stat=await fd.stat();if(!stat.isFile()||stat.size>65536)throw new Error('SKILL_SOURCE_UNAVAILABLE');text=await fd.readFile('utf8')}finally{await fd.close()}
  const match=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);const header=match?parse(match[1]):null;if(header?.name!=='work-bundle-gui'||typeof header.description!=='string'||!header.description.trim())throw new Error('SKILL_SOURCE_UNAVAILABLE');
- const target=join(registry,'work-bundle-gui');try{await lstat(target);throw new Error('SKILL_DESTINATION_EXISTS')}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
+ const target=join(registry,'work-bundle-gui');
+ let targetExists=false;
+ try{
+  const existing=await lstat(target);
+  if(existing.isSymbolicLink()||!existing.isDirectory())throw new Error(replace?'SKILL_PATH_UNAVAILABLE':'SKILL_DESTINATION_EXISTS');
+  if(!replace)throw new Error('SKILL_DESTINATION_EXISTS');
+  targetExists=true;
+ }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
  await mkdir(registry,{recursive:true});await rejectLinks(registry);
- if(mode==='link')await symlink(await realpath(skillSource),target,'dir');else{await mkdir(target);await writeFile(join(target,'SKILL.md'),text,{flag:'wx'})}
+ if(mode==='link')await symlink(await realpath(skillSource),target,'dir');
+ else if(targetExists){
+  await safePath(target,'directory',true);
+  const temporary=join(target,`.SKILL-${randomUUID()}.tmp`);
+  try{await writeFile(temporary,text,{flag:'wx',mode:0o644});await rename(temporary,join(target,'SKILL.md'))}finally{await rm(temporary,{force:true})}
+ }else{await mkdir(target);await writeFile(join(target,'SKILL.md'),text,{flag:'wx'})}
  return target;
 }
 
@@ -147,20 +159,117 @@ export async function installRule(configRoot=join(homedir(),'.work-bundle'),opti
  }finally{if(stage)await rm(stage,{recursive:true,force:true})}
 }
 
+export type McpGrant='--grant-local-read'|'--grant-local-start'|'--grant-local-present';
+export type McpServerConfig={command:string;args:string[];env?:Record<string,string>};
+export type McpInstallOptions={
+ host:'antigravity';
+ packageRoot:string;
+ nodeExecutable?:string;
+ mcpConfigPath?:string;
+ configRoot?:string;
+ grants:readonly McpGrant[];
+ replace?:'wb_gui';
+ dryRun?:boolean;
+};
+export type McpInstallResult={ok:boolean;status:'planned'|'changed'|'unchanged'|'failed';path?:string;server?:McpServerConfig;reason?:string};
+function isPlainRecord(value:unknown):value is Record<string,unknown>{return value!==null&&typeof value==='object'&&!Array.isArray(value)}
+export async function installMcp(options:McpInstallOptions):Promise<McpInstallResult>{
+ const configPath=options.mcpConfigPath??join(homedir(),'.gemini','config','mcp_config.json');
+ const nodeExecutable=options.nodeExecutable??process.execPath;
+ try{
+  if(options.host!=='antigravity'||!isAbsolute(options.packageRoot)||!isAbsolute(nodeExecutable)||!isAbsolute(configPath)||(options.configRoot!==undefined&&!isAbsolute(options.configRoot))||(options.replace!==undefined&&options.replace!=='wb_gui'))refusal('INVALID_MCP_INSTALL');
+  const grantSet=new Set(options.grants);
+  if(!grantSet.has('--grant-local-read'))refusal('INVALID_MCP_INSTALL');
+  const orderedGrants=(['--grant-local-read','--grant-local-start','--grant-local-present'] as const).filter(grant=>grantSet.has(grant));
+  if(orderedGrants.length!==grantSet.size)refusal('INVALID_MCP_INSTALL');
+  const packageRoot=resolve(options.packageRoot);
+  await safePath(packageRoot,'directory');
+  const mcpEntry=join(packageRoot,'lib','server','mcp.js');
+  await safePath(mcpEntry,'file');
+  await rejectLinks(configPath);
+  if(options.configRoot!==undefined)await safePath(options.configRoot,'directory');
+  const server:McpServerConfig={
+   command:nodeExecutable,
+   args:[mcpEntry,...orderedGrants],
+   ...(options.configRoot!==undefined?{env:{WB_GUI_CONFIG_ROOT:options.configRoot}}:{}),
+  };
+  let rootConfig:Record<string,unknown>={};
+  let mode:number|undefined;
+  if(await exists(configPath)){
+   const raw=await safeRead(configPath);
+   mode=(await lstat(configPath)).mode&0o777;
+   if(raw.trim()!==''){
+    let parsed:unknown;
+    try{parsed=JSON.parse(raw)}catch{refusal('MCP_CONFIG_INVALID')}
+    if(!isPlainRecord(parsed))refusal('MCP_CONFIG_INVALID');
+    rootConfig=parsed;
+   }
+  }
+  const existingServers=rootConfig.mcpServers;
+  if(existingServers!==undefined&&!isPlainRecord(existingServers))refusal('MCP_CONFIG_INVALID');
+  const servers=isPlainRecord(existingServers)?existingServers:{};
+  const current=servers.wb_gui;
+  if(current!==undefined){
+   if(isPlainRecord(current)&&current.disabled!==true&&current.command===server.command&&isDeepStrictEqual(current.args,server.args)&&isDeepStrictEqual(current.env,server.env)){
+    return {ok:true,status:'unchanged',path:configPath,server};
+   }
+   if(options.replace!=='wb_gui')refusal('MCP_DESTINATION_CONFLICT');
+  }
+  if(options.dryRun)return {ok:true,status:'planned',path:configPath,server};
+  await mkdir(dirname(configPath),{recursive:true});
+  await safePath(dirname(configPath),'directory',true);
+  if(await exists(configPath))await safePath(configPath,'file',true);
+  const nextConfig={...rootConfig,mcpServers:{...servers,wb_gui:server}};
+  const temporary=join(dirname(configPath),`.mcp_config-${randomUUID()}.tmp`);
+  try{
+   await writeFile(temporary,`${JSON.stringify(nextConfig,null,2)}\n`,{flag:'wx',mode:mode??0o600});
+   await rename(temporary,configPath);
+  }finally{await rm(temporary,{force:true})}
+  return {ok:true,status:'changed',path:configPath,server};
+ }catch(error){
+  const message=error instanceof Error?error.message:'';
+  return {ok:false,status:'failed',reason:message.startsWith('MCP_')||message.startsWith('RULE_')||message==='INVALID_MCP_INSTALL'?message:'MCP_INSTALL_UNAVAILABLE',path:configPath};
+ }
+}
+
 async function cli(){
  const args=process.argv.slice(2),seen=new Set<string>();
- let registry=join(homedir(),'.agents/skills'),mode:'copy'|'link'='copy',configRoot=join(homedir(),'.work-bundle'),replace:typeof ruleId|undefined;
- const rule=args.includes('--install-rule');
+ let registry=join(homedir(),'.agents/skills'),mode:'copy'|'link'='copy',configRoot=join(homedir(),'.work-bundle'),replace:typeof ruleId|undefined,replaceSkill=false;
+ const rule=args.includes('--install-rule'),mcp=args.includes('--install-mcp');
+ if(rule&&mcp){console.log(JSON.stringify({ok:false,status:'failed',reason:'INVALID_MCP_INSTALL'}));process.exitCode=1;return}
  try{
+  if(mcp){
+   let host:'antigravity'|undefined,packageRoot:string|undefined,nodeExecutable:string|undefined,mcpConfigPath:string|undefined,mcpConfigRoot:string|undefined,replaceMcp:'wb_gui'|undefined,dryRun=false;
+   const grants:McpGrant[]=[];
+   for(let i=0;i<args.length;i++){
+    const key=args[i];if(seen.has(key))refusal('INVALID_MCP_INSTALL');seen.add(key);
+    if(key==='--install-mcp')continue;
+    if(key==='--dry-run'){dryRun=true;continue}
+    if(key==='--grant-local-read'||key==='--grant-local-start'||key==='--grant-local-present'){grants.push(key);continue}
+    const allowed=['--host','--package-root','--node','--mcp-config','--config-root','--replace-mcp'];
+    if(!allowed.includes(key)||!args[i+1]||args[i+1].startsWith('--'))refusal('INVALID_MCP_INSTALL');
+    const value=args[++i];
+    if(key==='--host'){if(value!=='antigravity')refusal('INVALID_MCP_INSTALL');host=value}
+    else if(key==='--package-root')packageRoot=value;
+    else if(key==='--node')nodeExecutable=value;
+    else if(key==='--mcp-config')mcpConfigPath=value;
+    else if(key==='--config-root')mcpConfigRoot=value;
+    else{if(value!=='wb_gui')refusal('INVALID_MCP_INSTALL');replaceMcp=value}
+   }
+   if(!host||!packageRoot)refusal('INVALID_MCP_INSTALL');
+   const result=await installMcp({host,packageRoot,nodeExecutable,mcpConfigPath,configRoot:mcpConfigRoot,grants,replace:replaceMcp,dryRun});
+   console.log(JSON.stringify(result));if(!result.ok)process.exitCode=1;
+   return;
+  }
   for(let i=0;i<args.length;i++){
    const key=args[i];if(seen.has(key))refusal(rule?'INVALID_RULE_INSTALL':'INVALID_SKILL_INSTALL');seen.add(key);
    if(key==='--install-rule')continue;
-   const allowed=rule?['--config-root','--replace-rule']:['--registry','--mode'];
+   const allowed=rule?['--config-root','--replace-rule']:['--registry','--mode','--replace-skill'];
    if(!allowed.includes(key)||!args[i+1]||args[i+1].startsWith('--'))refusal(rule?'INVALID_RULE_INSTALL':'INVALID_SKILL_INSTALL');
    const value=args[++i];
-   if(key==='--registry')registry=value;else if(key==='--mode'){if(value!=='copy'&&value!=='link')refusal('INVALID_SKILL_INSTALL');mode=value}else if(key==='--config-root')configRoot=value;else{if(value!==ruleId)refusal('INVALID_RULE_INSTALL');replace=value}
+   if(key==='--registry')registry=value;else if(key==='--mode'){if(value!=='copy'&&value!=='link')refusal('INVALID_SKILL_INSTALL');mode=value}else if(key==='--replace-skill'){if(value!=='work-bundle-gui')refusal('INVALID_SKILL_INSTALL');replaceSkill=true}else if(key==='--config-root')configRoot=value;else{if(value!==ruleId)refusal('INVALID_RULE_INSTALL');replace=value}
   }
-  if(rule){const result=await installRule(configRoot,{replace});console.log(JSON.stringify(result));if(!result.ok)process.exitCode=1}else{await installSkill(registry,mode);console.log('SKILL_INSTALLED')}
- }catch(error){if(rule){console.log(JSON.stringify({ok:false,rule_effect:'unchanged',index_effect:'unchanged',reason:'INVALID_RULE_INSTALL'}));process.exitCode=1}else throw error}
+  if(rule){const result=await installRule(configRoot,{replace});console.log(JSON.stringify(result));if(!result.ok)process.exitCode=1}else{await installSkill(registry,mode,source,replaceSkill);console.log('SKILL_INSTALLED')}
+ }catch(error){if(rule){console.log(JSON.stringify({ok:false,rule_effect:'unchanged',index_effect:'unchanged',reason:'INVALID_RULE_INSTALL'}));process.exitCode=1}else if(mcp){console.log(JSON.stringify({ok:false,status:'failed',reason:'INVALID_MCP_INSTALL'}));process.exitCode=1}else throw error}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))void cli().catch(e=>{console.error(e instanceof Error&&['INVALID_SKILL_INSTALL','SKILL_DESTINATION_EXISTS','SKILL_PATH_UNAVAILABLE','SKILL_SOURCE_UNAVAILABLE'].includes(e.message)?e.message:'SKILL_INSTALL_UNAVAILABLE');process.exitCode=1});

@@ -11,6 +11,6 @@ When an implemented change affects agent-facing GUI behavior, reconcile the affe
 - [README.md](README.md) owns package setup, launch grants, installed-client configuration, and explicit companion/rule installation instructions.
 - [scripts/build-package.ts](scripts/build-package.ts) and [package.json](package.json) own the archive allowlist and package commands. The builder copies the maintained companion to `lib/skills/work-bundle-gui/SKILL.md` and the rule/index to `lib/rules/`.
 - [scripts/compile-mcp.ts](scripts/compile-mcp.ts) owns compiled MCP/runtime entries and public library entries; reconcile README and companion entry-point guidance when those outputs change.
-- [scripts/install-skill.ts](scripts/install-skill.ts) owns explicit companion copy/link placement and rule placement in the selected configuration root's global `rules/` store through the bootstrap-resolved toolkit dispatcher.
+- [scripts/install-skill.ts](scripts/install-skill.ts) owns explicit companion copy/link placement (including named `--replace-skill work-bundle-gui` in copy mode), Antigravity `wb_gui` MCP JSON registration (`--install-mcp --host antigravity`), and rule placement in the selected configuration root's global `rules/` store through the bootstrap-resolved toolkit dispatcher.
 
 Edit maintained sources rather than generated `lib/` copies. A source edit or rebuilt archive does not refresh an installed companion, rule, or MCP client; keep claims about source capability and actual installed discovery distinct.

@@ -130,6 +130,16 @@ args = ["/absolute/package-directory/lib/server/mcp.js", "--grant-local-read", "
 WB_GUI_CONFIG_ROOT = "/absolute/trusted-config-root"
 ```
 
+For an Antigravity JSON registration (`~/.gemini/config/mcp_config.json` by default), use the explicit MCP installer with the authorized grants:
+
+```sh
+node lib/scripts/install-skill.js --install-mcp --host antigravity \
+  --package-root /absolute/package-directory --node /absolute/node24 \
+  --config-root /absolute/trusted-config-root \
+  --grant-local-read --grant-local-start --grant-local-present --dry-run
+# Repeat without --dry-run to write; add --replace-mcp wb_gui when updating a differing entry.
+```
+
 Use the GUI's same trusted configuration root, or omit the env block in both processes to use `~/.work-bundle`. The retired launch-time `--workspace` flag is rejected; remove it when upgrading. Reconnect the client after updating its launch configuration. Source changes, archive creation and runtime ensure do not refresh existing installations or register clients. These are owner instructions; building/running the package does not perform the update.
 
 Verify the connection in the client that will use it: discover the GUI tools and complete a bounded operation. A standalone SDK handshake verifies that launch path only. An existing client can retain a failed connection or an earlier launch configuration; if supported reconnection does not refresh it, restart the client normally. HTTP GUI availability and browser sign-in do not establish MCP readiness.
@@ -164,10 +174,11 @@ The archive ships `lib/skills/work-bundle-gui/SKILL.md`. Install only on explici
 
 ```sh
 node lib/scripts/install-skill.js --registry /absolute/skills-directory --mode copy
+node lib/scripts/install-skill.js --registry /absolute/skills-directory --mode copy --replace-skill work-bundle-gui
 node lib/scripts/install-skill.js --registry /another/skills-directory --mode link
 ```
 
-Copy is the default mode; explicit invocation without `--registry` uses `~/.agents/skills`. The helper checks source identity, link safety and destination conflict before mutation, preserves unrelated skills, and refuses an existing `work-bundle-gui` destination. Link mode points at the shipped skill directory, so retain the extracted package. On Windows link mode additionally needs the OS permission to create symbolic links; use the default copy mode otherwise. The installer never elevates or changes that permission. Test only in a disposable registry. No real global installation is part of building or running this package.
+Copy is the default mode; explicit invocation without `--registry` uses `~/.agents/skills` (for Antigravity, pass `--registry ~/.gemini/config/skills`). The helper checks source identity, link safety and destination conflict before mutation, preserves unrelated skills, and refuses an existing `work-bundle-gui` destination unless `--replace-skill work-bundle-gui` is passed in copy mode against an ordinary directory. Link mode points at the shipped skill directory, so retain the extracted package. On Windows link mode additionally needs the OS permission to create symbolic links; use the default copy mode otherwise. The installer never elevates or changes that permission. Test only in a disposable registry. No real global installation is part of building or running this package.
 
 The package also owns `rules/work-bundle-gui-presentation.md` and its source index, shipped under `lib/rules/`. This conditional rule reminds agents to discover the GUI tools and companion when preparing requested visual workspace/artifact content. It is installed in the global user rule store, not a member's project rules or the toolkit:
 
