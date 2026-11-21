@@ -4,8 +4,9 @@ import type {FlowNode,FlowProjection} from '../../../shared/semantic-flows.ts';
 import {layoutSemanticFlow,type FlowLayout} from '../../semanticFlowLayout.ts';
 import {Clip} from '../viz/Clip.tsx';
 
-interface Props {projection:FlowProjection;selectedId:string;busy:boolean;onSelect:(id:string)=>void;onBrowse:(id:string)=>void}
+interface Props {projection:FlowProjection;selectedId:string;busy:boolean;focused?:boolean;onSelect:(id:string)=>void;onBrowse:(id:string)=>void}
 export function flowGraphViewKey(p:FlowProjection):string{return JSON.stringify([p.scope.workspace_id,p.scope.source_kind,p.scope.source_id,p.scope.view,p.scope.operation,p.scope.node_id??'',p.generation??'']);}
+const flowGraphScopeKey=(p:FlowProjection)=>JSON.stringify([p.scope.workspace_id,p.scope.source_kind,p.scope.source_id,p.scope.view,p.scope.operation,p.scope.node_id??'']);
 export function fitGraphZoom(viewportWidth:number|undefined,layoutWidth:number|undefined):number{if(!layoutWidth||layoutWidth<=0||!viewportWidth||viewportWidth<=0)return 1;return Math.min(1,viewportWidth/layoutWidth);}
 export function initialGraphZoom(viewportWidth:number|undefined,layoutWidth:number|undefined):number{if(!layoutWidth||layoutWidth<=0||!viewportWidth||viewportWidth<=0)return 1;return Math.max(.52,Math.min(1,viewportWidth/layoutWidth));}
 const kindTone=(n:FlowNode)=>{
@@ -15,12 +16,14 @@ const kindTone=(n:FlowNode)=>{
 };
 const kindLabel=(n:FlowNode,view:FlowProjection['scope']['view'])=>n.semantic_state==='proposed'?'Proposed':n.boundary?'Outside this level':n.kind??(view==='business'?'Behavior':'Approach');
 
-export function SemanticFlow({projection:p,selectedId,busy,onSelect,onBrowse}:Props){
- const [arranged,setArranged]=useState<{projection:FlowProjection;layout:FlowLayout}|null>(null),[error,setError]=useState(''),[mode,setMode]=useState<'graph'|'list'>('graph'),[zoom,setZoom]=useState(1),[hoveredId,setHoveredId]=useState(''),[panning,setPanning]=useState(false);
- const layout=arranged?.projection===p?arranged.layout:null;
+export function SemanticFlow({projection:p,selectedId,busy,focused=false,onSelect,onBrowse}:Props){
+ const [arranged,setArranged]=useState<{projection:FlowProjection;scopeKey:string;layout:FlowLayout}|null>(null),[error,setError]=useState(''),[mode,setMode]=useState<'graph'|'list'>('graph'),[zoom,setZoom]=useState(1),[hoveredId,setHoveredId]=useState(''),[panning,setPanning]=useState(false);
+ const scopeKey=flowGraphScopeKey(p);
+ // Keep the previous layout visible during same-scope revision updates so the canvas never blanks.
+ const layout=arranged&&(arranged.projection===p||arranged.scopeKey===scopeKey)?arranged.layout:null;
  const viewport=useRef<HTMLDivElement>(null),fittedViewKey=useRef(''),marker=useId().replaceAll(':',''),activeMarker=marker+'-active';
  const panRef=useRef<{startX:number;startY:number;scrollLeft:number;scrollTop:number}|null>(null);
- useEffect(()=>{let active=true;const viewKey=flowGraphViewKey(p);setError('');layoutSemanticFlow(p).then(next=>{if(!active)return;setArranged({projection:p,layout:next});if(p.nodes.length>0&&fittedViewKey.current!==viewKey){fittedViewKey.current=viewKey;setZoom(initialGraphZoom(viewport.current?.clientWidth,next.width));}}).catch(()=>{if(active)setError('Graph layout is unavailable. Read the nodes and relations as a list.')});return ()=>{active=false};},[p]);
+ useEffect(()=>{let active=true;const viewKey=flowGraphViewKey(p);const nextScopeKey=flowGraphScopeKey(p);setError('');layoutSemanticFlow(p).then(next=>{if(!active)return;setArranged({projection:p,scopeKey:nextScopeKey,layout:next});if(p.nodes.length>0&&fittedViewKey.current!==viewKey){fittedViewKey.current=viewKey;setZoom(initialGraphZoom(viewport.current?.clientWidth,next.width));}}).catch(()=>{if(active)setError('Graph layout is unavailable. Read the nodes and relations as a list.')});return ()=>{active=false};},[p]);
  const focusId=hoveredId||selectedId;
  const {connectedEdges,connectedNodes}=useMemo(()=>{
   const edges=new Set<string>(),nodes=new Set<string>();
@@ -43,8 +46,8 @@ export function SemanticFlow({projection:p,selectedId,busy,onSelect,onBrowse}:Pr
  };
  const endPan=(e:ReactPointerEvent<HTMLDivElement>)=>{if(!panRef.current)return;panRef.current=null;setPanning(false);viewport.current?.releasePointerCapture?.(e.pointerId);};
  const partial=p.coverage.children!=='complete'||p.coverage.relations!=='complete';
- return <section className="flow-stage hud-panel" aria-label="Semantic relationships" aria-busy={busy}>
-  <header className="flow-stage-tools" role="toolbar" aria-label="Flow view controls">
+ return <section className={'flow-stage hud-panel'+(focused?' is-focused':'')} aria-label="Semantic relationships" aria-busy={busy}>
+  <header className={'flow-stage-tools'+(focused?' is-floating':'')} role="toolbar" aria-label="Flow view controls">
    <div className="segmented" role="group" aria-label="Flow display"><button type="button" aria-pressed={mode==='graph'} onClick={()=>setMode('graph')}>Graph</button><button type="button" aria-pressed={mode==='list'} onClick={()=>setMode('list')}>List</button></div>
    <span className="flow-scope muted"><b className="mono">{p.nodes.length}</b> nodes · <b className="mono">{p.relations.length}</b> relations{partial&&<> · <span className="warning">Partial ({p.coverage.children}/{p.coverage.relations})</span></>}</span>
    {mode==='graph'&&<>
@@ -58,7 +61,7 @@ export function SemanticFlow({projection:p,selectedId,busy,onSelect,onBrowse}:Pr
    </>}
   </header>
   {error&&<p className="flow-message warning">{error}</p>}
-  {!p.nodes.length?<p className="empty">{p.basis.availability==='unavailable'?p.basis.summary:p.coverage.children==='complete'?'No nodes are declared in this scope.':'Nodes are '+p.coverage.children+'.'}</p>:mode==='graph'&&!error?<div className={'flow-canvas'+(panning?' is-panning':'')} ref={viewport} tabIndex={0} aria-label="Scrollable flow graph" onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan} onPointerCancel={endPan}>
+  {!p.nodes.length?<p className="empty">{p.basis.availability==='unavailable'?p.basis.summary:p.coverage.children==='complete'?'No nodes are declared in this scope.':'Nodes are '+p.coverage.children+'.'}</p>:mode==='graph'&&!error?<div className={'flow-canvas'+(focused?' is-edge-to-edge':'')+(panning?' is-panning':'')} ref={viewport} tabIndex={0} aria-label="Scrollable flow graph" onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan} onPointerCancel={endPan}>
    {layout?<svg width={layout.width*zoom} height={layout.height*zoom} viewBox={`0 0 ${layout.width} ${layout.height}`} role="group" aria-label="Directed semantic graph">
     <defs>
      <marker id={marker} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1 L7 4 L0 7 Z" fill="var(--muted)"/></marker>

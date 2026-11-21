@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import DocumentMetadata, {foldMetadata} from '../src/components/DocumentMetadata.tsx';
-import {refreshControl} from '../src/refresh.tsx';
+import {refreshControl,readLivePreference} from '../src/refresh.tsx';
 import {clampOffset} from '../src/components/viewerDrag.ts';
 
 test('front matter shows the first two top-level rows in document order and folds the rest',()=>{
@@ -30,6 +30,13 @@ test('refresh icon is a trigger only in manual mode and spins only while a load 
  assert.deepEqual(refreshControl({live:false,inFlight:true}),{trigger:true,spinning:true,label:'Loading…',title:'Loading…'});
  assert.deepEqual(refreshControl({live:true,inFlight:false}),{trigger:false,spinning:false,label:'Live loading is on',title:'Live loading is on'});
  assert.deepEqual(refreshControl({live:true,inFlight:true}),{trigger:false,spinning:true,label:'Loading…',title:'Live loading is on'});
+});
+
+test('event-driven Live refresh is enabled by default and respects explicit Paused override',()=>{
+ assert.equal(readLivePreference({getItem:()=>null}),true);
+ assert.equal(readLivePreference({getItem:()=>'true'}),true);
+ assert.equal(readLivePreference({getItem:()=>'false'}),false);
+ assert.equal(readLivePreference({getItem:()=>{throw new Error('storage blocked')}}),true);
 });
 
 test('dragged viewers keep their header on screen with at least 64px reachable horizontally',()=>{

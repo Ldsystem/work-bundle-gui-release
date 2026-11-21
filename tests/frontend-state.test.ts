@@ -361,9 +361,10 @@ test('manual refresh performs only explicit reads; live pause aborts late commit
 });
 
 import {readLivePreference,observationFor,observationReady} from '../src/refresh.tsx';
-test('manual preference is safe and detail navigation cannot render an unloaded projection as empty',()=>{
- for(const value of [null,'false','invalid','1'])assert.equal(readLivePreference({getItem:()=>value}),false);
- assert.equal(readLivePreference({getItem:()=>{throw new Error('storage unavailable')}}),false);assert.equal(readLivePreference({getItem:()=> 'true'}),true);
+test('live preference defaults to event-driven Live with explicit Pause override, and detail navigation cannot render an unloaded projection as empty',()=>{
+ assert.equal(readLivePreference({getItem:()=>null}),true);
+ assert.equal(readLivePreference({getItem:()=>'false'}),false);
+ assert.equal(readLivePreference({getItem:()=>{throw new Error('storage unavailable')}}),true);assert.equal(readLivePreference({getItem:()=> 'true'}),true);
  const selection={...initialSelection,view:'workspace' as const,workspaceId:'w',operation:'specifications' as const,specificationPath:'spec.md'};
  const query=observationFor(selection,'#/workspace');assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation:'specifications',detail:true});
  const catalog={request:{view:'workspace',workspaceId:'w',operation:'specifications'},workspaces:[{id:'w',available:true,projection:'specifications'}]} as Snapshot;

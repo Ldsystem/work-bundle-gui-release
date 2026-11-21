@@ -1,0 +1,603 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {stringify} from 'yaml';
+import {
+  ORCHESTRATION_ARTIFACT_FAMILIES,
+  StructuredYamlView,
+  buildStructuredSections,
+  detectOrchestrationFamily,
+  parseStructuredYaml,
+  type KnownOrchestrationFamily,
+} from '../src/components/StructuredYamlView.tsx';
+import {
+  SpecLifecycleBanner,
+  buildStageCountSegments,
+  resolveLifecycleSteps,
+} from '../src/components/SpecLifecycleBanner.tsx';
+import {
+  LiveWorkersPanel,
+  partitionWorkers,
+} from '../src/components/LiveWorkersPanel.tsx';
+import type {LifecycleStage, SpecLifecycleSummary} from '../shared/contracts.ts';
+import type {LiveExecutionSnapshot} from '../shared/live-execution.ts';
+
+/** Assert rendered HTML has zero raw JSON.stringify leaks such as {"key":...} or [{"key":...}]. */
+function assertNoJsonLeak(html: string, label: string): void {
+  assert.doesNotMatch(
+    html,
+    /\{\s*&quot;[^&]+&quot;\s*:|\[\s*\{\s*&quot;|\{"[a-zA-Z0-9_]+":|\[\{"/,
+    `${label} leaked raw JSON.stringify output into HTML: ${html.slice(0, 400)}`,
+  );
+}
+
+const ARTIFACT_FIXTURES: Record<KnownOrchestrationFamily, {data: Record<string, unknown>; expectedText: string[]}> = {
+  'specification-v3': {
+    data: {
+      artifact_type: 'specification',
+      schema_version: 2,
+      id: 'spec-20261121-002',
+      title: 'WorkBundle GUI Focused Refactor',
+      project: 'work-bundle-workspace',
+      status: 'verified',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      component: 'work-bundle-gui',
+      repository_ids: ['work-bundle-gui', 'work-bundle-main'],
+      initial_user_purpose: 'Elevate work-bundle-gui into focused topic views with zero raw JSON leaks.',
+      purpose: 'Human-first specification and plan readers.',
+      execution_workspace: {isolation: 'required', profile: 'default', cleanup: 'after_integration'},
+      scope: {in_scope: ['Spec reader', 'Plan tracker'], out_of_scope: ['PTY terminals']},
+      obligations: [
+        {id: 'REQ-001', kind: 'requirement', text: 'Render all 10 artifact families as structured HTML.'},
+        {id: 'CON-001', kind: 'constraint', text: 'Preserve plugin-core-independence.'},
+      ],
+      truth_basis: {
+        conflict_status: 'clear',
+        as_is_evidence: ['SpecificationExplorer leaks JSON.stringify pills.'],
+        expected_delta: ['REQ-001'],
+      },
+      context: {
+        rationale: 'Structured HTML replaces raw YAML dumps.',
+        decisions: [
+          {id: 'DEC-001', title: 'Dual-Surface Presentation', rationale: 'Aux pane plus localhost browser.'},
+        ],
+        questions: [
+          {id: 'OQ-001', status: 'open', blocking: true, question: 'Confirm aux pane layout?'},
+        ],
+      },
+      business_flow: {
+        nodes: [{id: 'bf-human', kind: 'capability', title: 'Human-First Artifacts', summary: 'Clean topic views.'}],
+        gaps: [{id: 'gap-json', kind: 'behavior-correction', summary: 'Eliminate JSON pills.'}],
+        relations: [{id: 'rel-1', kind: 'supports', source_id: 'bf-human', target_id: 'bf-live', label: 'frames state'}],
+      },
+      implementation_flow: {
+        nodes: [{id: 'if-readers', kind: 'component', title: 'Structured Readers', summary: 'Typed YAML sections.'}],
+        relations: [],
+      },
+      knowledge_disposition: {disposition: 'required', rationale: 'Updates GUI architecture notes.'},
+      __digest: 'deadbeef',
+    },
+    expectedText: [
+      'WorkBundle GUI Focused Refactor',
+      'Elevate work-bundle-gui into focused topic views',
+      'REQ-001',
+      'Dual-Surface Presentation',
+      'Human-First Artifacts',
+      'Updates GUI architecture notes.',
+    ],
+  },
+  'outline-specification-v2': {
+    data: {
+      artifact_type: 'outline-specification',
+      schema_version: 2,
+      id: 'outline-20261121-001',
+      project: 'work-bundle-workspace',
+      title: 'Multi-Stage GUI Evolution',
+      purpose: 'Coordinate staged GUI improvements.',
+      status: 'verified',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      outcomes: ['Focused layout', 'Proactive presentation'],
+      boundaries: {included: ['work-bundle-gui'], excluded: ['ACP routing']},
+      stages: [
+        {
+          id: 'stage-1',
+          title: 'Core UI Refactor',
+          status: 'active',
+          specification_id: 'spec-20261121-002',
+          closure: {plan_id: 'plan-20261121-001', status: 'in-progress'},
+        },
+      ],
+      completion: {criteria: ['All stages accepted']},
+    },
+    expectedText: ['Multi-Stage GUI Evolution', 'Core UI Refactor', 'spec-20261121-002', 'All stages accepted'],
+  },
+  'task-plan-v3': {
+    data: {
+      artifact_type: 'task-plan',
+      schema_version: 2,
+      id: 'task-plan-20261121-001',
+      project: 'work-bundle-workspace',
+      title: 'Quick CSS Audit Plan',
+      source_spec_id: 'spec-20261121-002',
+      status: 'verified',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      goal: 'Verify responsive widths on narrow panes.',
+      methodology: {primary: 'dev-test-driven-development'},
+      scope: {included: ['src/styles.css']},
+      steps: ['Measure desktop width', 'Verify 768px breakpoint'],
+      essential_checks: [{name: 'typecheck', command: 'pnpm run typecheck'}],
+      stopping_conditions: ['Zero clipping regressions'],
+      outcome: {
+        summary: 'All checks passed cleanly.',
+        controller_assessment: 'Accepted',
+        validation_outcomes: [{id: 'val-1', status: 'passed'}],
+        knowledge_disposition: 'none',
+      },
+    },
+    expectedText: ['Quick CSS Audit Plan', 'Measure desktop width', 'Zero clipping regressions', 'All checks passed cleanly.'],
+  },
+  'plan-v2': {
+    data: {
+      artifact_type: 'root-plan',
+      schema_version: 2,
+      id: 'plan-20261121-001',
+      goal: 'Deliver focused GUI views and live worker telemetry.',
+      purpose: 'Implement spec-20261121-002 across 4 phases.',
+      source_spec_id: 'spec-20261121-002',
+      status: 'verified',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      repository_ids: ['work-bundle-gui', 'work-bundle-main'],
+      strategy: {approach: 'Wave-parallel isolated worktrees'},
+      phase_index: [
+        {id: 'phase-core-contracts', order: 1, title: 'Core Contracts', status: 'completed'},
+        {id: 'phase-focused-ui', order: 2, title: 'Focused UI', status: 'in-progress'},
+      ],
+      risks: [{id: 'risk-1', summary: 'Preserve frozen pnpm-lock.yaml'}],
+      completion_criteria: ['All suites pass without regressions.'],
+    },
+    expectedText: ['Deliver focused GUI views', 'Core Contracts', 'Focused UI', 'Preserve frozen pnpm-lock.yaml'],
+  },
+  'phase-v3': {
+    data: {
+      artifact_type: 'phase',
+      schema_version: 3,
+      id: 'phase-focused-ui',
+      plan_id: 'plan-20261121-001',
+      name: 'Focused UI Readers',
+      status: 'in-progress',
+      order: 2,
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      depends_on: ['phase-core-contracts'],
+      source_ids: ['REQ-001', 'REQ-002'],
+      task_index: [{id: 'task-gui-spec-and-yaml-readers', order: 2, status: 'in-progress'}],
+      barriers: ['Wave 1 backend contracts landed'],
+      validation: [{id: 'VAL-GUI-SPEC-HTML', expected: 'Exit 0'}],
+      completion_criteria: ['Zero JSON.stringify leaks'],
+      allocated_rules: [{id: 'ui-communication-clarity', requirement: 'Concise HTML copy'}],
+      allocated_skills: [{name: 'dev-test-driven-development'}],
+    },
+    expectedText: ['Focused UI Readers', 'task-gui-spec-and-yaml-readers', 'Wave 1 backend contracts landed', 'ui-communication-clarity'],
+  },
+  'task-v5': {
+    data: {
+      artifact_type: 'task',
+      schema_version: 4,
+      id: 'task-gui-spec-and-yaml-readers',
+      plan_id: 'plan-20261121-001',
+      phase_id: 'phase-focused-ui',
+      name: 'Human-first Spec/YAML HTML readers',
+      status: 'planned',
+      order: 2,
+      task_type: 'implementation',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      depends_on: ['task-gui-shell-and-live-refresh'],
+      source_ids: ['REQ-001', 'REQ-002'],
+      source_node_ids: ['if-spec-plan-html-refactor'],
+      source_obligations: [{source_id: 'REQ-001', semantic: 'Render all 10 artifact families cleanly.'}],
+      truth_basis: {conflict_status: 'clear', purpose: 'Human-first readers'},
+      source_files: ['work-bundle-gui/src/components/ReadOnlyViewer.tsx'],
+      target_files: ['work-bundle-gui/src/components/StructuredYamlView.tsx'],
+      target_symbols: ['StructuredYamlView', 'SpecLifecycleBanner'],
+      interfaces: {consumes: ['SpecLifecycleSummary'], produces: ['StructuredYamlView']},
+      steps: ['Implement SpecLifecycleBanner.tsx', 'Implement StructuredYamlView.tsx'],
+      validation: [{id: 'VAL-GUI-SPEC-HTML', kind: 'process', expected: 'Exit 0'}],
+      evidence_capability: {result: 'mapped', reason: 'Direct process test oracle'},
+      completion_criteria: ['typecheck and test:frontend pass completely.'],
+      methodology: {primary: 'dev-test-driven-development'},
+      executor_profile: {capability: 'judgment', context_mode: 'compiled-brief'},
+      acceptance_review: {required: false, verdict: 'pending', findings: []},
+      allocated_rules: [{id: 'wb-truth-basis-evidence', requirement: 'Verify facts first'}],
+      allocated_skills: [{name: 'dev-test-driven-development'}],
+      handoff_contract: 'executor-result-v2',
+    },
+    expectedText: [
+      'Human-first Spec/YAML HTML readers',
+      'Render all 10 artifact families cleanly.',
+      'Implement SpecLifecycleBanner.tsx',
+      'StructuredYamlView',
+      'executor-result-v2',
+    ],
+  },
+  'executor-result': {
+    data: {
+      artifact_type: 'executor-result',
+      schema_version: 2,
+      id: 'exec-result-001',
+      plan_id: 'plan-20261121-001',
+      phase_id: 'phase-focused-ui',
+      task_id: 'task-gui-spec-and-yaml-readers',
+      result_state: 'completed',
+      summary: 'Implemented standalone Wave 2a components and unit tests.',
+      changes: [
+        {path: 'src/components/StructuredYamlView.tsx', summary: 'Added 10-family structured YAML reader.'},
+      ],
+      validation_observations: [
+        {id: 'VAL-GUI-SPEC-HTML', result: 'passed', command: 'pnpm run typecheck', summary: 'Zero TS errors.'},
+      ],
+      unresolved_product_blockers: [],
+      task_fit: {status: 'fit', summary: 'Matched bounded Wave 2a scope.'},
+      knowledge_disposition: {action: 'none', reason: 'No durable note mutation needed yet.'},
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+    },
+    expectedText: [
+      'Implemented standalone Wave 2a components',
+      'Added 10-family structured YAML reader.',
+      'Zero TS errors.',
+      'Matched bounded Wave 2a scope.',
+    ],
+  },
+  'implementation-review': {
+    data: {
+      artifact_type: 'implementation-review',
+      schema_version: 3,
+      id: 'review-20261121-001',
+      plan_id: 'plan-20261121-001',
+      task_id: 'task-gui-spec-and-yaml-readers',
+      specification_id: 'spec-20261121-002',
+      scope: 'task',
+      verdict: 'approved',
+      reviewer: {agent_id: 'gui-verifier', independent: true},
+      implementor_agent_id: 'gui-components',
+      target: {kind: 'worktree', ref: 'wb-exec-20261121-001'},
+      target_sha256: 'a'.repeat(64),
+      reviewed_obligations: [{id: 'REQ-001', status: 'satisfied'}],
+      focused_observations: [{area: 'XSS', summary: 'All values rendered via React text escaping.'}],
+      findings: [{id: 'F-01', severity: 'low', summary: 'Consider keyboard hint in Wave 2b.'}],
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+    },
+    expectedText: [
+      'approved',
+      'gui-verifier',
+      'All values rendered via React text escaping.',
+      'Consider keyboard hint in Wave 2b.',
+    ],
+  },
+  'accepted-task-result': {
+    data: {
+      artifact_type: 'accepted-task-result',
+      schema_version: 3,
+      id: 'accepted-task-001',
+      plan_id: 'plan-20261121-001',
+      task_id: 'task-gui-spec-and-yaml-readers',
+      started_at: '2026-11-21T13:50:00Z',
+      accepted_at: '2026-11-21T14:20:00Z',
+      product_identity: {kind: 'commit', ref: '70282d0'},
+      product_sha256: 'b'.repeat(64),
+      executor_result: {id: 'exec-result-001', sha256: 'c'.repeat(64)},
+      implementation_review: {id: 'review-20261121-001', sha256: 'd'.repeat(64)},
+      validation_outcomes: [{id: 'VAL-GUI-SPEC-HTML', status: 'passed'}],
+      unresolved_material_defects: [],
+      knowledge_disposition: 'none',
+      knowledge_action: 'none',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+    },
+    expectedText: ['accepted-task-001', 'exec-result-001', 'review-20261121-001', 'VAL-GUI-SPEC-HTML'],
+  },
+  'final-workflow-review': {
+    data: {
+      artifact_type: 'final-workflow-review',
+      schema_version: 2,
+      id: 'final-20261121-001',
+      plan_id: 'plan-20261121-001',
+      specification_id: 'spec-20261121-002',
+      verdict: 'accepted',
+      archive_ready: true,
+      reasons: ['All 4 phases verified and integrated cleanly.'],
+      plan_identity: {id: 'plan-20261121-001', sha256: 'e'.repeat(64)},
+      candidate_identity: {kind: 'commit', sha256: 'f'.repeat(64)},
+      target_sha256: 'f'.repeat(64),
+      coverage: {obligations_total: 10, obligations_covered: 10},
+      accepted_results: [{id: 'accepted-task-001', task_id: 'task-gui-spec-and-yaml-readers'}],
+      accepted_reviews: [{id: 'review-20261121-001'}],
+      test_outcomes: [{suite: 'test:frontend', status: 'passed'}],
+      unresolved_material_defects: [],
+      knowledge_disposition: 'required',
+      knowledge_return: {status: 'completed', note_ids: ['note-gui-focused-refactor']},
+      repository_finalization: {clean: true, branch: 'wb-wbg'},
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+    },
+    expectedText: [
+      'final-20261121-001',
+      'All 4 phases verified and integrated cleanly.',
+      'note-gui-focused-refactor',
+      'test:frontend',
+    ],
+  },
+};
+
+test('StructuredYamlView renders all 10 orchestration artifact families cleanly with zero JSON.stringify leaks', () => {
+  const readerSource = readFileSync(resolve(import.meta.dirname, '../src/components/StructuredYamlView.tsx'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  assert.doesNotMatch(readerSource, /\bJSON\.stringify\b/, 'StructuredYamlView must never call JSON.stringify');
+  assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 10);
+
+  for (const family of ORCHESTRATION_ARTIFACT_FAMILIES) {
+    const fixture = ARTIFACT_FIXTURES[family];
+    assert.ok(fixture, `Missing fixture for ${family}`);
+
+    // 1. Direct parsed data path
+    assert.equal(detectOrchestrationFamily(fixture.data), family);
+    const sections = buildStructuredSections(fixture.data, family);
+    assert.ok(sections.length > 0, `${family} should produce at least one section`);
+    const htmlFromData = renderToStaticMarkup(createElement(StructuredYamlView, {data: fixture.data}));
+    assert.match(htmlFromData, new RegExp(`data-artifact-family="${family}"`));
+    for (const expected of fixture.expectedText) {
+      assert.ok(htmlFromData.includes(expected), `${family} rendered HTML missing "${expected}"`);
+    }
+    assert.doesNotMatch(htmlFromData, /deadbeef/, `${family} should hide internal __digest keys`);
+    assertNoJsonLeak(htmlFromData, `${family} (from data)`);
+
+    // 2. Raw YAML parsing path with raw toggle enabled
+    const rawYaml = stringify(fixture.data);
+    const parsed = parseStructuredYaml(rawYaml);
+    assert.equal(parsed.ok, true, `${family} raw YAML should parse cleanly`);
+    const htmlFromYaml = renderToStaticMarkup(
+      createElement(StructuredYamlView, {rawYaml, showRawToggle: true}),
+    );
+    assert.match(htmlFromYaml, new RegExp(`data-artifact-family="${family}"`));
+    assert.match(htmlFromYaml, /Raw YAML/);
+    assertNoJsonLeak(htmlFromYaml, `${family} (from rawYaml)`);
+  }
+});
+
+test('StructuredYamlView safely handles unknown/partial YAML, cycles, malformed YAML, and XSS strings', () => {
+  const unknownYaml = stringify({
+    custom_title: 'Unknown Document',
+    nested_config: {mode: 'strict', retries: 3, targets: [{name: 'alpha', enabled: true}]},
+    malicious: '<script>alert("xss")</script>',
+  });
+  const unknownHtml = renderToStaticMarkup(createElement(StructuredYamlView, {rawYaml: unknownYaml}));
+  assert.match(unknownHtml, /data-artifact-family="unknown"/);
+  assert.match(unknownHtml, /Unknown Document/);
+  assert.match(unknownHtml, /alpha/);
+  assert.doesNotMatch(unknownHtml, /<script>/);
+  assert.match(unknownHtml, /&lt;script&gt;/);
+  assertNoJsonLeak(unknownHtml, 'unknown YAML');
+
+  // Circular reference safety
+  const cyclic: Record<string, unknown> = {title: 'Cyclic'};
+  cyclic.self = cyclic;
+  const cyclicHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: cyclic}));
+  assert.match(cyclicHtml, /Circular reference omitted/);
+  assertNoJsonLeak(cyclicHtml, 'cyclic object');
+
+  // Malformed YAML shows alert + original source safely without throwing
+  const malformedHtml = renderToStaticMarkup(
+    createElement(StructuredYamlView, {rawYaml: 'id: first\nid: duplicate\n  bad: [unclosed'}),
+  );
+  assert.match(malformedHtml, /role="alert"/);
+  assert.match(malformedHtml, /structured-yaml-raw/);
+});
+
+test('SpecLifecycleBanner renders all lifecycle stages, blocking open questions, divergence, counts, and callbacks', () => {
+  const baseSummary: SpecLifecycleSummary = {
+    specificationId: 'spec-20261121-002',
+    specificationPath: '.work-bundle/orchestration/spec/active/spec-20261121-002.spec.yaml',
+    title: 'WorkBundle GUI Refactor',
+    family: 'specification',
+    specStatus: 'verified',
+    specLifecycle: 'active',
+    stage: 'executing',
+    planId: 'plan-20261121-001',
+    planStatus: 'verified',
+    activePhaseId: 'phase-focused-ui',
+    activePhaseTitle: 'Focused UI Readers',
+    activeTaskId: 'task-gui-spec-and-yaml-readers',
+    activeTaskTitle: 'Human-first Spec/YAML HTML readers',
+    blockedTaskIds: ['task-blocked-1'],
+    reviewTaskIds: ['task-review-1'],
+    stageCounts: {total: 10, planned: 3, inProgress: 2, completed: 1, blocked: 1, accepted: 3},
+    blockingOpenQuestions: 2,
+    bindings: [
+      {
+        taskId: 'task-gui-spec-and-yaml-readers',
+        executionId: 'exec-001',
+        repositoryId: 'work-bundle-gui',
+        ownershipState: 'active',
+        currentOwner: 'gui-components',
+        checkoutPresence: 'present',
+        lifecycleStatus: 'active',
+      },
+    ],
+    activeOwner: 'gui-components',
+    amendmentDivergence: true,
+    lastUpdated: '2026-11-21',
+    source: 'execution-status',
+  };
+
+  const stages: LifecycleStage[] = ['drafting', 'settled', 'executing', 'reviewing', 'accepted', 'blocked', 'archived'];
+  for (const stage of stages) {
+    const summary: SpecLifecycleSummary = {...baseSummary, stage};
+    const steps = resolveLifecycleSteps(summary);
+    assert.equal(steps.length, 5);
+    const html = renderToStaticMarkup(createElement(SpecLifecycleBanner, {summary}));
+    assert.match(html, new RegExp(`data-lifecycle-stage="${stage}"`));
+    assertNoJsonLeak(html, `SpecLifecycleBanner (${stage})`);
+  }
+
+  const segments = buildStageCountSegments(baseSummary.stageCounts);
+  assert.equal(segments.reduce((acc, s) => acc + s.value, 0), baseSummary.stageCounts.total);
+
+  let openedPlan = '';
+  let openedTask = '';
+  let toggledRaw = false;
+  const element = SpecLifecycleBanner({
+    summary: baseSummary,
+    onOpenPlan: s => {
+      openedPlan = s.planId ?? '';
+    },
+    onOpenTask: id => {
+      openedTask = id;
+    },
+    onToggleRaw: () => {
+      toggledRaw = true;
+    },
+  });
+  const html = renderToStaticMarkup(element);
+  assert.match(html, /2 blocking open questions/);
+  assert.match(html, /Amendment divergence/);
+  assert.match(html, /Focused UI Readers/);
+  assert.match(html, /Human-first Spec\/YAML HTML readers/);
+  assert.match(html, /Owner: gui-components/);
+  assert.match(html, /Open plan/);
+  assert.match(html, /Open active task/);
+  assert.match(html, /Raw YAML/);
+
+  // Invoke action buttons directly to confirm callback wiring
+  const buttons: any[] = [];
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (node.type === 'button') buttons.push(node);
+    walk(node.props?.children);
+  };
+  walk(element);
+  for (const btn of buttons) {
+    btn.props.onClick?.();
+  }
+  assert.equal(openedPlan, 'plan-20261121-001');
+  assert.equal(openedTask, 'task-gui-spec-and-yaml-readers');
+  assert.equal(toggledRaw, true);
+});
+
+test('LiveWorkersPanel renders unavailable states and available worker cards with collapsed-by-default CoT/tool details', () => {
+  const unavailableStates: Array<Exclude<LiveExecutionSnapshot['state'], 'available'>> = [
+    'grant-disabled',
+    'adapter-unavailable',
+    'not-found',
+  ];
+  for (const state of unavailableStates) {
+    const snap: LiveExecutionSnapshot = {
+      state,
+      reason: state.toUpperCase(),
+      adapterId: null,
+      workspaceId: 'wb-1',
+      capturedAt: '2026-11-21T13:55:00Z',
+      workers: [],
+      redactedCount: 0,
+      truncated: false,
+      diagnostics: [],
+    };
+    const html = renderToStaticMarkup(createElement(LiveWorkersPanel, {snapshot: snap}));
+    assert.match(html, new RegExp(`data-live-state="${state}"`));
+    if (state === 'grant-disabled') {
+      assert.match(html, /--grant-live-trace/);
+    }
+  }
+
+  const availableSnapshot: LiveExecutionSnapshot = {
+    state: 'available',
+    reason: 'OK',
+    adapterId: 'antigravity',
+    workspaceId: 'wb-1',
+    taskId: 'task-gui-spec-and-yaml-readers',
+    capturedAt: '2026-11-21T13:55:00Z',
+    swarmTitle: 'Wave 2 GUI Execution',
+    swarmId: 'swarm-1',
+    redactedCount: 2,
+    truncated: true,
+    diagnostics: [],
+    workers: [
+      {
+        id: 'w-done',
+        name: 'gui-backend',
+        kind: 'swarm-worker',
+        role: 'backend',
+        status: 'done',
+        conversationId: 'conv-1',
+        latestOutput: 'Completed Wave 1 contracts.',
+        steps: [],
+        truncatedTranscript: false,
+        diagnostics: [],
+      },
+      {
+        id: 'w-active',
+        name: 'gui-components',
+        kind: 'swarm-worker',
+        role: 'frontend',
+        status: 'running',
+        model: 'gemini-3',
+        conversationId: 'conv-2',
+        matchedTaskId: 'task-gui-spec-and-yaml-readers',
+        taskSummary: 'Building Wave 2a components',
+        latestOutput: 'Writing StructuredYamlView.tsx [REDACTED]',
+        latestThinking: 'Checking all 10 artifact schemas carefully.',
+        latestActivityAt: '2026-11-21T13:54:00Z',
+        truncatedTranscript: true,
+        diagnostics: [],
+        steps: [
+          {
+            stepIndex: 12,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            output: 'Created component file.',
+            thinking: 'Step-level private reasoning trace.',
+            toolCalls: [{name: 'write_file', argsSummary: 'src/components/StructuredYamlView.tsx'}],
+          },
+        ],
+      },
+    ],
+  };
+
+  const groups = partitionWorkers(availableSnapshot.workers, 'task-gui-spec-and-yaml-readers');
+  assert.equal(groups.active.length, 1);
+  assert.equal(groups.active[0]!.name, 'gui-components');
+  assert.equal(groups.completed.length, 1);
+  assert.equal(groups.completed[0]!.name, 'gui-backend');
+
+  const html = renderToStaticMarkup(
+    createElement(LiveWorkersPanel, {snapshot: availableSnapshot, taskId: 'task-gui-spec-and-yaml-readers'}),
+  );
+  assert.match(html, /Wave 2 GUI Execution/);
+  assert.match(html, /Bound to task/);
+  assert.match(html, /2 redacted/);
+  assert.match(html, /Writing StructuredYamlView\.tsx \[REDACTED\]/);
+  assert.match(html, /Checking all 10 artifact schemas carefully\./);
+  assert.match(html, /write_file/);
+
+  // Every <details> element (CoT thinking, tool calls, step list) MUST be collapsed by default (no `open` attribute)
+  const detailsTags = html.match(/<details\b[^>]*>/g) ?? [];
+  assert.ok(detailsTags.length >= 3, 'Expected details elements for latest CoT, step log, step CoT, and tool calls');
+  for (const tag of detailsTags) {
+    assert.doesNotMatch(tag, /\bopen\b/, `Details element must be collapsed by default: ${tag}`);
+  }
+  assertNoJsonLeak(html, 'LiveWorkersPanel available');
+});

@@ -1,4 +1,4 @@
-import {useLiveRefresh} from '../refresh.tsx';
+import {useLiveRefresh,useWorkspaceInvalidation} from '../refresh.tsx';
 import {useEffect,useRef,useState} from 'react';
 import type {Observation,SprintEntry,SprintHistoryPage,SprintHistoryQuery,SprintPolicy,Workspace,PlanningLink} from '../../shared/contracts.ts';
 import {api} from '../api.ts';
@@ -18,16 +18,35 @@ export default function SprintTimeline({workspace,recordKey,stageId,sprintId,con
  const [scope,setScope]=useState<'context'|'workspace'|'activity'>('context');const [activity,setActivity]=useState('');const [activityDraft,setActivityDraft]=useState('');
  const [policy,setPolicy]=useState<Observation<SprintPolicy>|null>(null);const [page,setPage]=useState<SprintHistoryPage|null>(null);const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [policyError,setPolicyError]=useState('');
  const reader=useRef<SprintHistoryReader|null>(null);const live=useLiveRefresh();const liveRef=useRef(live);liveRef.current=live;
- useEffect(()=>{reader.current?.setActive(live&&!document.hidden&&(scope!=='activity'||!!activity))},[live,scope,activity]);
+ const scopeReady=scope!=='activity'||!!activity;
+ const scopeReadyRef=useRef(scopeReady);scopeReadyRef.current=scopeReady;
+ useEffect(()=>{reader.current?.setActive(live&&!document.hidden&&scopeReady)},[live,scopeReady]);
  const query=timelineQuery(scope,{recordKey,stageId,sprintId},activity);
  const queryKey=JSON.stringify(query);
  useEffect(()=>{
   setPage(null);setError('');setPolicy(null);setPolicyError('');
-  const observer=new SprintHistoryReader({policy:signal=>api.sprintPolicy(workspace.id,signal),history:(cursor,signal)=>api.sprintEntries(workspace.id,{...query,...(cursor?{cursor}:{})},signal),onPolicy:setPolicy,onPolicyError:setPolicyError,onPage:(next,append)=>setPage(old=>append?mergeSprintHistory(old,next,true):mergeSprintHistory(old,next)),onError:setError,onBusy:setBusy,schedule:work=>setTimeout(work,10000),cancel:timer=>clearTimeout(timer as ReturnType<typeof setTimeout>)});
+  const observer=new SprintHistoryReader({
+   policy:signal=>api.sprintPolicy(workspace.id,signal),
+   history:(cursor,signal)=>api.sprintEntries(workspace.id,{...query,...(cursor?{cursor}:{})},signal),
+   onPolicy:setPolicy,
+   onPolicyError:setPolicyError,
+   onPage:(next,append)=>setPage(old=>append?mergeSprintHistory(old,next,true):mergeSprintHistory(old,next)),
+   onError:setError,
+   onBusy:setBusy,
+   schedule:()=>null,
+   cancel:()=>{},
+  });
   reader.current=observer;
-  const visibility=()=>observer.setActive(liveRef.current&&!document.hidden&&(scope!=='activity'||!!activity));visibility();document.addEventListener('visibilitychange',visibility);
+  const visibility=()=>observer.setActive(liveRef.current&&!document.hidden&&scopeReadyRef.current);
+  visibility();document.addEventListener('visibilitychange',visibility);
   return ()=>{document.removeEventListener('visibilitychange',visibility);observer.dispose();reader.current=null};
  },[workspace.id,queryKey]);
+ useWorkspaceInvalidation(workspace.id,()=>{
+  const observer=reader.current;
+  if(!observer||!liveRef.current||document.hidden||!scopeReadyRef.current)return;
+  observer.setActive(false);
+  observer.setActive(true);
+ },{enabled:scopeReady});
  const open=(link:PlanningLink)=>{if(link.recordKey)window.location.hash=planningRecordFragment(link)};
  return <section className="hud-panel sprint-history" aria-label="Contextual authored timeline"><header className="panel-head"><h2><History size={15} aria-hidden="true"/>Authored updates</h2></header><div className="history-controls"><label>Context<select value={scope} onChange={e=>setScope(e.target.value as typeof scope)}>{recordKey?<option value="context">{contextLabel??(stageId?'Selected stage':'Selected artifact')}</option>:<option value="context">{contextLabel??(sprintId?'Selected sprint group':'Workspace')}</option>}<option value="workspace">Workspace-wide history</option><option value="activity">Caller activity key</option></select></label>{scope==='activity'&&<form onSubmit={e=>{e.preventDefault();setActivity(activityDraft)}}><label>Exact activity key<input value={activityDraft} maxLength={256} onChange={e=>setActivityDraft(e.target.value)} required/></label><button>Use activity</button></form>}<button disabled={busy||scope==='activity'&&!activity} onClick={()=>void reader.current?.read()}>Read retained history</button>{busy&&<button onClick={()=>reader.current?.cancel()}>Cancel</button>}<span role="status">{busy?'Reading history…':''}</span></div>{policyError&&<p className="warning">{policyError}</p>}{policy?.state==='unavailable'&&<p className="warning">Optional history policy unavailable: {policy.reason}</p>}{policy?.state==='available'&&!policy.data.enabled&&<p className="warning">Automatic history reads are disabled by {policy.data.global.enabled?'workspace':'global'} policy.</p>}{policy?.data.diagnostics?.map((d,i)=><p key={i} className="warning">{d.code}: {d.message}</p>)}<div className="history-content" aria-busy={busy}>{error&&<p role="alert" className="warning">{error} <button disabled={busy} onClick={()=>void reader.current?.read()}>Retry fresh history</button></p>}{page?<SprintHistoryContent page={page} onOpen={open}/>:<p className="empty">{busy?'Reading retained observations…':'No history has been read for this context.'}</p>}</div><footer className="history-footer panel-foot"><span>Oldest first</span><button disabled={busy||!page?.next_cursor} onClick={()=>void reader.current?.read(page?.next_cursor??undefined)}>Load later entries</button></footer></section>
 }

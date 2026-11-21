@@ -11,52 +11,160 @@ import {Clip} from '../viz/Clip.tsx';
 import {SemanticFlow} from './SemanticFlow.tsx';
 import {SemanticFlowDetail} from './SemanticFlowDetail.tsx';
 
+export interface FlowProjectionSnapshot {
+ projection:FlowProjection;
+ epoch:string;
+}
+
+export function sameFlowProjection(a:FlowProjection|null,b:FlowProjection):boolean {
+ if(!a)return false;
+ if(a===b)return true;
+ if(a.generation!==b.generation)return false;
+ if(
+  a.scope.workspace_id!==b.scope.workspace_id
+  ||a.scope.source_id!==b.scope.source_id
+  ||a.scope.view!==b.scope.view
+  ||a.scope.operation!==b.scope.operation
+  ||a.scope.node_id!==b.scope.node_id
+ )return false;
+ if(a.next_cursor!==b.next_cursor)return false;
+ if(a.nodes.length!==b.nodes.length||a.relations.length!==b.relations.length)return false;
+ return JSON.stringify(a)===JSON.stringify(b);
+}
+
+/**
+ * Reconciles a refreshed flow graph against the currently displayed graph and detail
+ * without pre-wiping state on snapshot.revision changes. Only flags a generation conflict
+ * when the companion detail was read in the SAME refresh epoch.
+ */
+export function reconcileFlowGraph(
+ previous:FlowProjectionSnapshot|null,
+ incoming:FlowProjection,
+ epoch:string,
+ currentDetail:{projection?:FlowProjection;epoch:string}|null,
+ currentNodeId:string,
+):{action:'keep'|'update'|'conflict';projection:FlowProjection|null;clearTasks:boolean} {
+ const selected=currentDetail?.projection;
+ if(
+  !incoming.diagnostic
+  &&selected
+  &&currentDetail.epoch===epoch
+  &&selected.scope.node_id===currentNodeId
+  &&selected.scope.workspace_id===incoming.scope.workspace_id
+  &&selected.scope.source_id===incoming.scope.source_id
+  &&selected.scope.view===incoming.scope.view
+  &&selected.generation!==incoming.generation
+ ){
+  return {action:'conflict',projection:null,clearTasks:true};
+ }
+ if(previous&&sameFlowProjection(previous.projection,incoming)){
+  return {action:'keep',projection:previous.projection,clearTasks:false};
+ }
+ const generationChanged=!!previous&&previous.projection.generation!==incoming.generation;
+ return {action:'update',projection:incoming,clearTasks:generationChanged};
+}
+
+export function isDetailGenerationConflict(
+ incoming:FlowProjection,
+ epoch:string,
+ currentGraph:FlowProjectionSnapshot|null,
+):boolean {
+ if(!currentGraph||currentGraph.epoch!==epoch)return false;
+ const visible=currentGraph.projection;
+ return visible.scope.workspace_id===incoming.scope.workspace_id
+  &&visible.scope.source_id===incoming.scope.source_id
+  &&visible.scope.view===incoming.scope.view
+  &&visible.generation!==incoming.generation;
+}
+
 interface Props {workspaceId:string;selection:Selection;navigate:(patch:Partial<Selection>)=>void;onRead:(target:ViewerTarget)=>void;refresh?:string;specification?:Artifact;embedded?:boolean;read?:(query:FlowQuery,signal:AbortSignal)=>Promise<Observation<FlowData>>}
 export default function SemanticFlowController({workspaceId,selection:s,navigate,onRead,refresh='',specification,embedded=false,read=api.flow}:Props){
  const view:FlowView=specification?s.flowView:'model',sourceId=specification?.id??s.modelId;
  const scopeKey=JSON.stringify([workspaceId,sourceId,view]);
+ const refreshEpoch=JSON.stringify([scopeKey,refresh,s.flowParentId]);
  const [models,setModels]=useState<NonNullable<FlowData['models']>>([]),[catalogState,setCatalogState]=useState<'loading'|'ready'|'unavailable'>('loading');
  const [graph,setGraph]=useState<FlowProjection|null>(null),[detailData,setDetailData]=useState<FlowData|null>(null),[taskPage,setTaskPage]=useState<FlowProjection|null>(null);
  const [busy,setBusy]=useState(false),[detailBusy,setDetailBusy]=useState(false),[taskBusy,setTaskBusy]=useState(false),[following,setFollowing]=useState(false);
  const [error,setError]=useState(''),[detailError,setDetailError]=useState(''),[taskError,setTaskError]=useState(''),[retry,setRetry]=useState(0),[highlight,setHighlight]=useState<{scope:string;nodeId:string;outputId:string}>();
  const [catalogSlot]=useState(()=>new FlowReadSlot()),[graphSlot]=useState(()=>new FlowReadSlot()),[detailSlot]=useState(()=>new FlowReadSlot()),[taskSlot]=useState(()=>new FlowReadSlot()),[followSlot]=useState(()=>new FlowReadSlot());
- const graphRef=useRef(graph);graphRef.current=graph;
- const detailRef=useRef(detailData);detailRef.current=detailData;
+ const graphSnapshotRef=useRef<FlowProjectionSnapshot|null>(null);
+ const detailSnapshotRef=useRef<{data:FlowData;epoch:string}|null>(null);
  const currentScope=useRef(scopeKey),currentNode=useRef(s.nodeId);currentScope.current=scopeKey;currentNode.current=s.nodeId;
  const query=(operation:FlowQuery['operation'],nodeId?:string):FlowQuery=>({workspaceId,sourceKind:specification?'specification':'semantic-model',...(sourceId?{sourceId}:{}),view,operation,...(nodeId?{nodeId}:{})});
- useEffect(()=>{graphRef.current=null;detailRef.current=null;setGraph(null);setDetailData(null);setError('');setDetailError('');return ()=>{graphSlot.cancel();detailSlot.cancel();taskSlot.cancel();followSlot.cancel()};},[scopeKey,refresh,retry]);
- useEffect(()=>{taskSlot.cancel();setTaskPage(null);setTaskError('');setTaskBusy(false);},[scopeKey,s.nodeId,refresh,retry]);
+
+ // Only wipe graph/detail when switching semantic scope (workspace, source, or flow view) — never on revision ticks.
+ useEffect(()=>{
+  graphSnapshotRef.current=null;detailSnapshotRef.current=null;
+  setGraph(null);setDetailData(null);setTaskPage(null);setError('');setDetailError('');setTaskError('');setTaskBusy(false);setHighlight(undefined);
+  return ()=>{graphSlot.cancel();detailSlot.cancel();taskSlot.cancel();followSlot.cancel();};
+ },[scopeKey]);
+
+ useEffect(()=>{taskSlot.cancel();setTaskPage(null);setTaskError('');setTaskBusy(false);},[scopeKey,s.nodeId]);
  useEffect(()=>{setHighlight(h=>h?.scope===scopeKey&&h.nodeId===s.nodeId?h:undefined);},[scopeKey,s.nodeId]);
- useEffect(()=>{setHighlight(undefined);},[refresh,retry]);
+
  useEffect(()=>{
   if(specification){setCatalogState('ready');return;}
-  const request=catalogSlot.begin();setCatalogState('loading');
-  read({workspaceId,sourceKind:'semantic-model',view:'model',operation:'list'},request.signal).then(result=>{if(!request.current())return;setModels(result.data.models??[]);setCatalogState(result.state==='unavailable'?'unavailable':'ready');}).catch(()=>{if(request.current())setCatalogState('unavailable')});return ()=>catalogSlot.cancel();
+  const request=catalogSlot.begin();
+  setCatalogState(prev=>prev==='ready'?'ready':'loading');
+  read({workspaceId,sourceKind:'semantic-model',view:'model',operation:'list'},request.signal).then(result=>{
+   if(!request.current())return;
+   setModels(result.data.models??[]);
+   setCatalogState(result.state==='unavailable'?'unavailable':'ready');
+  }).catch(()=>{if(request.current())setCatalogState('unavailable')});
+  return ()=>catalogSlot.cancel();
  },[workspaceId,!!specification,refresh,retry,read]);
+
  useEffect(()=>{
   if(!specification&&!sourceId){setBusy(false);return;}
+  const epoch=refreshEpoch+'\0'+retry;
   const request=graphSlot.begin();setBusy(true);setError('');
   read(query(s.flowParentId?'children':'roots',s.flowParentId||undefined),request.signal).then(result=>{
-   if(!request.current())return;const p=result.data.projection;if(!p)throw Error();
-   const selected=detailRef.current?.projection;
-   if(!p.diagnostic&&selected&&selected.scope.node_id===currentNode.current&&selected.scope.workspace_id===p.scope.workspace_id&&selected.scope.source_id===p.scope.source_id&&selected.scope.view===p.scope.view&&selected.generation!==p.generation){setGraph(null);setDetailData(null);setTaskPage(null);detailSlot.cancel();taskSlot.cancel();setDetailBusy(false);setTaskBusy(false);setError('The flow has changed. Reload to read its current version.');return;}
-   setGraph(p);if(p.diagnostic)setError(flowDiagnosticMessage(p));
+   if(!request.current())return;
+   const p=result.data.projection;if(!p)throw Error();
+   const decision=reconcileFlowGraph(
+    graphSnapshotRef.current,
+    p,
+    epoch,
+    detailSnapshotRef.current?{projection:detailSnapshotRef.current.data.projection,epoch:detailSnapshotRef.current.epoch}:null,
+    currentNode.current,
+   );
+   if(decision.action==='conflict'){
+    graphSnapshotRef.current=null;detailSnapshotRef.current=null;
+    setGraph(null);setDetailData(null);setTaskPage(null);
+    detailSlot.cancel();taskSlot.cancel();setDetailBusy(false);setTaskBusy(false);
+    setError('The flow has changed. Reload to read its current version.');
+    return;
+   }
+   if(decision.clearTasks){taskSlot.cancel();setTaskPage(null);setTaskError('');setTaskBusy(false);}
+   if(decision.projection){
+    graphSnapshotRef.current={projection:decision.projection,epoch};
+    if(decision.action==='update')setGraph(decision.projection);
+   }
+   if(p.diagnostic)setError(flowDiagnosticMessage(p));
   }).catch(()=>{if(request.current())setError('The flow could not be read. Reload this view.')}).finally(()=>{if(request.current())setBusy(false)});
   return ()=>graphSlot.cancel();
  },[scopeKey,s.flowParentId,refresh,retry,read]);
+
  useEffect(()=>{
   followSlot.cancel();setFollowing(false);
-  if(!s.nodeId||!sourceId){detailSlot.cancel();setDetailData(null);setDetailError('');setDetailBusy(false);return;}
+  if(!s.nodeId||!sourceId){detailSlot.cancel();detailSnapshotRef.current=null;setDetailData(null);setDetailError('');setDetailBusy(false);return;}
+  const epoch=refreshEpoch+'\0'+retry;
   const request=detailSlot.begin();setDetailBusy(true);setDetailError('');
   read(query('detail',s.nodeId),request.signal).then(result=>{
-   if(!request.current())return;const p=result.data.projection;if(!p)throw Error();
-   if(p.diagnostic){setDetailData(null);setDetailError(flowDiagnosticMessage(p));return;}
+   if(!request.current())return;
+   const p=result.data.projection;if(!p)throw Error();
+   if(p.diagnostic){detailSnapshotRef.current=null;setDetailData(null);setDetailError(flowDiagnosticMessage(p));return;}
    if(!p.selected_detail)throw Error();
-   const visible=graphRef.current;if(visible&&visible.scope.workspace_id===p.scope.workspace_id&&visible.scope.source_id===p.scope.source_id&&visible.scope.view===p.scope.view&&visible.generation!==p.generation){graphSlot.cancel();setGraph(null);setBusy(false);setError('The flow has changed. Reload to read its current version.');}
-   setDetailData(result.data);
-  }).catch(()=>{if(request.current()){setDetailData(null);setDetailError('Selected node details are unavailable.')}}).finally(()=>{if(request.current())setDetailBusy(false)});
+   if(isDetailGenerationConflict(p,epoch,graphSnapshotRef.current)){
+    graphSlot.cancel();graphSnapshotRef.current=null;setGraph(null);setBusy(false);
+    setError('The flow has changed. Reload to read its current version.');
+   }
+   detailSnapshotRef.current={data:result.data,epoch};
+   setDetailData(prev=>prev&&JSON.stringify(prev)===JSON.stringify(result.data)?prev:result.data);
+  }).catch(()=>{if(request.current()){detailSnapshotRef.current=null;setDetailData(null);setDetailError('Selected node details are unavailable.')}}).finally(()=>{if(request.current())setDetailBusy(false)});
   return ()=>detailSlot.cancel();
- },[scopeKey,s.nodeId,refresh,retry,read]);
+ },[scopeKey,s.nodeId,s.flowParentId,refresh,retry,read]);
+
  useEffect(()=>()=>catalogSlot.cancel(),[]);
  const choose=(id:string)=>{setHighlight(undefined);navigate({nodeId:id});};
  const browse=(id:string)=>navigate({flowParentId:id,nodeId:''});
@@ -76,9 +184,11 @@ export default function SemanticFlowController({workspaceId,selection:s,navigate
   if(!graph?.next_cursor)return;const request=graphSlot.begin();setBusy(true);setError('');
   try{
    const result=await read({...query(graph.scope.operation,graph.scope.node_id),cursor:graph.next_cursor},request.signal);if(!request.current())return;const p=result.data.projection;if(!p)throw Error();
-   if(p.diagnostic){setError(flowDiagnosticMessage(p));if(flowGenerationInvalid(p)){setGraph(null);setDetailData(null);setTaskPage(null);taskSlot.cancel();detailSlot.cancel();setTaskBusy(false);setDetailBusy(false);}return;}
-   setGraph(mergeFlowPage(graph,p));
-  }catch{if(request.current()){setGraph(null);setError('The flow changed or its next page is unavailable. Reload this view.');}}finally{if(request.current())setBusy(false)}
+   if(p.diagnostic){setError(flowDiagnosticMessage(p));if(flowGenerationInvalid(p)){graphSnapshotRef.current=null;detailSnapshotRef.current=null;setGraph(null);setDetailData(null);setTaskPage(null);taskSlot.cancel();detailSlot.cancel();setTaskBusy(false);setDetailBusy(false);}return;}
+   const merged=mergeFlowPage(graph,p);
+   graphSnapshotRef.current={projection:merged,epoch:graphSnapshotRef.current?.epoch??refreshEpoch};
+   setGraph(merged);
+  }catch{if(request.current()){graphSnapshotRef.current=null;setGraph(null);setError('The flow changed or its next page is unavailable. Reload this view.');}}finally{if(request.current())setBusy(false)}
  };
  const loadTasks=async(mode:'direct'|'descendant',more=false)=>{
   const request=taskSlot.begin();setTaskBusy(true);setTaskError('');
@@ -93,14 +203,16 @@ export default function SemanticFlowController({workspaceId,selection:s,navigate
  const activeTasks=taskPage?.scope.node_id===s.nodeId&&taskPage.scope.source_id===sourceId&&taskPage.scope.workspace_id===workspaceId&&taskPage.scope.view===view?taskPage:null;
  const activeGraph=graph&&graph.scope.workspace_id===workspaceId&&graph.scope.source_id===sourceId&&graph.scope.view===view&&graph.scope.node_id===(s.flowParentId||undefined)?graph:null;
  const parentLabel=s.flowParentId?(activeDetail?.selected_detail?.id===s.flowParentId?activeDetail.selected_detail.title:s.flowParentId):'';
- return <section className={'semantic-flow-view'+(embedded?' is-embedded':'')} aria-label={specification?'Specification flows':'Workspace business flow'}>
+ const focused=!embedded;
+ const showInspector=!!(s.nodeId||detailError||activeDetail);
+ return <section className={'semantic-flow-view'+(embedded?' is-embedded':' is-focused')} aria-label={specification?'Specification flows':'Workspace business flow'}>
   <header className="flow-heading">{!embedded&&<h1>Business flow</h1>}{specification?<div className="segmented" aria-label="Specification flow view"><button aria-pressed={view==='business'} onClick={()=>changeView('business')}>Business target</button><button aria-pressed={view==='implementation'} onClick={()=>changeView('implementation')}>Implementation approach</button></div>:<label>Authored model<select aria-label="Authored semantic model" value={s.modelId} disabled={catalogState==='loading'} onChange={e=>navigate({modelId:e.target.value,nodeId:'',flowParentId:''})}><option value="">Select a model</option>{models.map(m=><option key={m.id} value={m.id}>{m.title}</option>)}</select></label>}<button className="icon-button" aria-label="Reload flow" title="Reload flow" onClick={()=>setRetry(r=>r+1)}><RefreshCw size={16}/></button></header>
   {!specification&&!sourceId?<div className="flow-empty hud-panel"><h2>{catalogState==='loading'?'Loading authored models…':catalogState==='unavailable'?'Authored models are unavailable':models.length?'Choose an authored model':'No authored model is declared'}</h2>{catalogState==='ready'&&models.length>0&&<ul className="flow-model-list">{models.map(m=><li key={m.id}><button onClick={()=>navigate({modelId:m.id,nodeId:'',flowParentId:''})}><span className="grow"><strong>{m.title}</strong>{m.summary&&<span>{m.summary}</span>}</span><ChevronRight size={18}/></button></li>)}</ul>}</div>:<>
    <nav className="flow-breadcrumbs" aria-label="Flow level"><button type="button" onClick={()=>navigate({flowParentId:'',nodeId:''})}>All {view==='model'?'responsibilities':'targets'}</button>{s.flowParentId&&<><ChevronRight size={14} aria-hidden="true"/><span className="flow-crumb-current">{parentLabel}</span><button type="button" className="link-button" onClick={()=>choose(s.flowParentId)}>Inspect</button></>}</nav>
    {activeGraph&&<div className="flow-basis"><span className={'badge tone-'+(activeGraph.basis.availability==='unavailable'?'amber':'cyan')}>{view==='model'?'Authored understanding':view==='business'?'Expected behavior':'Proposed approach'}</span><Clip text={activeGraph.basis.summary} className="flow-basis-summary"/><details className="flow-basis-details"><summary>Basis &amp; revisions</summary><div className="flow-basis-body"><p>{activeGraph.basis.summary}</p><small className="mono">{activeGraph.basis.availability}{activeGraph.basis.revision?' · '+activeGraph.basis.revision:''}</small></div></details></div>}
    {error&&<p className="flow-message warning" role="alert">{error}</p>}
-   <div className="flow-workbench"><div className="flow-graph-region" aria-busy={busy}>{activeGraph&&!activeGraph.diagnostic?<SemanticFlow projection={activeGraph} selectedId={s.nodeId} busy={busy} onSelect={choose} onBrowse={browse}/>:<div className={'flow-loading'+(busy?' skeleton':'')} role="status">{busy?'Loading flow…':'Flow unavailable'}</div>}{activeGraph?.next_cursor&&!activeGraph.diagnostic&&<div className="panel-foot"><button disabled={busy} onClick={()=>void more()}>Load more</button><small className="muted">Current window: {activeGraph.nodes.length} nodes · {activeGraph.relations.length} relations</small></div>}{!s.nodeId&&activeGraph?.nodes.length?<p className="flow-selection-hint muted">Click any node in the graph to inspect its responsibility, inputs/outputs, and evidence.</p>:null}</div>
-    {(s.nodeId||detailError||activeDetail)&&<div className="flow-detail-region" aria-busy={detailBusy}>{detailError&&<p className="flow-message warning" role="alert">{detailError}</p>}{activeDetail?<SemanticFlowDetail projection={activeDetail} references={detailData?.references??[]} taskPage={activeTasks} taskBusy={taskBusy} taskError={taskError} onTasks={(mode,more)=>void loadTasks(mode,more)} onTask={id=>void follow({linkId:id,linkMode:activeTasks?.task_links?.mode??'direct'})} busy={following||detailBusy} highlight={highlight} onFollow={id=>void follow({referenceId:id})} onBrowse={browse} onSelect={choose} onView={changeView} onEntity={entity} onClose={()=>choose('')}/>:s.nodeId&&detailBusy?<div className="flow-detail-placeholder skeleton" role="status">Loading node details…</div>:null}</div>}
+   <div className={'flow-workbench'+(focused&&showInspector?' has-inspector':'')}><div className="flow-graph-region" aria-busy={busy}>{activeGraph&&!activeGraph.diagnostic?<SemanticFlow projection={activeGraph} selectedId={s.nodeId} busy={busy} focused={focused} onSelect={choose} onBrowse={browse}/>:<div className={'flow-loading'+(busy?' skeleton':'')} role="status">{busy?'Loading flow…':'Flow unavailable'}</div>}{activeGraph?.next_cursor&&!activeGraph.diagnostic&&<div className="panel-foot"><button disabled={busy} onClick={()=>void more()}>Load more</button><small className="muted">Current window: {activeGraph.nodes.length} nodes · {activeGraph.relations.length} relations</small></div>}{!s.nodeId&&activeGraph?.nodes.length?<p className="flow-selection-hint muted">Click any node in the graph to inspect its responsibility, inputs/outputs, and evidence.</p>:null}</div>
+    {showInspector&&<aside className={'flow-detail-region'+(focused?' flow-inspector-drawer':'')} aria-label="Selected node inspector" aria-busy={detailBusy}>{detailError&&<p className="flow-message warning" role="alert">{detailError}</p>}{activeDetail?<SemanticFlowDetail projection={activeDetail} references={detailData?.references??[]} taskPage={activeTasks} taskBusy={taskBusy} taskError={taskError} onTasks={(mode,more)=>void loadTasks(mode,more)} onTask={id=>void follow({linkId:id,linkMode:activeTasks?.task_links?.mode??'direct'})} busy={following||detailBusy} highlight={highlight} onFollow={id=>void follow({referenceId:id})} onBrowse={browse} onSelect={choose} onView={changeView} onEntity={entity} onClose={()=>choose('')}/>:s.nodeId&&detailBusy?<div className="flow-detail-placeholder skeleton" role="status">Loading node details…</div>:null}</aside>}
    </div>
   </>}
  </section>;

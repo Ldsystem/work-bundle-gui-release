@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {FlowReadSlot,mergeFlowPage,flowDiagnosticMessage} from '../src/semanticFlowState.ts';
-import {fitGraphZoom,flowGraphViewKey,initialGraphZoom} from '../src/components/flows/SemanticFlow.tsx';
+import {fitGraphZoom,flowGraphViewKey,initialGraphZoom,SemanticFlow} from '../src/components/flows/SemanticFlow.tsx';
+import {reconcileFlowGraph,sameFlowProjection,isDetailGenerationConflict} from '../src/components/flows/SemanticFlowController.tsx';
 import {SemanticFlowDetail} from '../src/components/flows/SemanticFlowDetail.tsx';
 import {flowReferences} from '../server/semantic-flows.ts';
 import {readSelection,selectionHash,initialSelection} from '../src/state.ts';
@@ -89,4 +90,43 @@ test('explicit Fit graph fits wide graphs without clamping while initial scale s
  assert.equal(flowGraphViewKey(merged),flowGraphViewKey(first));
  const childLevel={...first,scope:{...first.scope,node_id:'entity-validator'}};
  assert.notEqual(flowGraphViewKey(childLevel),flowGraphViewKey(first));
+});
+
+test('revision-keyed flow reconciliation preserves unchanged graph reference, avoids cross-epoch false conflicts, and flags genuine same-epoch conflicts',()=>{
+ const base=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
+ const copy=structuredClone(base);
+ assert.equal(sameFlowProjection(base,copy),true);
+
+ // Same generation/content on new snapshot.revision keeps previous reference intact (no blanking or re-layout)
+ const kept=reconcileFlowGraph({projection:base,epoch:'scope|rev-1|0'},copy,'scope|rev-2|0',null,'');
+ assert.equal(kept.action,'keep');
+ assert.equal(kept.projection,base);
+ assert.equal(kept.clearTasks,false);
+
+ // Coordinated revision refresh where flow generation changes (g1 -> g2) while detail from rev-1 is still re-fetching
+ const nextGen={...structuredClone(base),generation:'gen-2'};
+ const detailPrevEpoch={projection:{...structuredClone(base),scope:{...base.scope,node_id:'entity-validator'}},epoch:'scope|rev-1|0'};
+ const updated=reconcileFlowGraph({projection:base,epoch:'scope|rev-1|0'},nextGen,'scope|rev-2|0',detailPrevEpoch,'entity-validator');
+ assert.equal(updated.action,'update');
+ assert.equal(updated.projection,nextGen);
+ assert.equal(updated.clearTasks,true);
+ assert.equal(isDetailGenerationConflict(nextGen,'scope|rev-2|0',{projection:base,epoch:'scope|rev-1|0'}),false);
+
+ // Genuine same-epoch conflict (concurrent edit mid-read) still flags conflict
+ const detailSameEpoch={projection:{...structuredClone(base),scope:{...base.scope,node_id:'entity-validator'}},epoch:'scope|rev-2|0'};
+ const conflict=reconcileFlowGraph({projection:base,epoch:'scope|rev-1|0'},nextGen,'scope|rev-2|0',detailSameEpoch,'entity-validator');
+ assert.equal(conflict.action,'conflict');
+ assert.equal(conflict.projection,null);
+ assert.equal(isDetailGenerationConflict(nextGen,'scope|rev-2|0',{projection:base,epoch:'scope|rev-2|0'}),true);
+});
+
+test('SemanticFlow renders edge-to-edge canvas and floating toolbar in focused mode',()=>{
+ const projection=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
+ const focusedHtml=renderToStaticMarkup(createElement(SemanticFlow,{projection,selectedId:'',busy:false,focused:true,onSelect:()=>{},onBrowse:()=>{}}));
+ assert.match(focusedHtml,/flow-stage hud-panel is-focused/);
+ assert.match(focusedHtml,/flow-stage-tools is-floating/);
+ assert.match(focusedHtml,/flow-canvas is-edge-to-edge/);
+ const embeddedHtml=renderToStaticMarkup(createElement(SemanticFlow,{projection,selectedId:'',busy:false,focused:false,onSelect:()=>{},onBrowse:()=>{}}));
+ assert.doesNotMatch(embeddedHtml,/is-edge-to-edge/);
+ assert.doesNotMatch(embeddedHtml,/is-floating/);
 });
