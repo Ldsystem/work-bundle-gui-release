@@ -16,7 +16,7 @@ import { presentationTargetSchema, type PresentationTarget, type PresentationSel
 import {flowQuerySchema,type FlowData,type FlowQuery} from '../shared/semantic-flows.ts';
 import {SemanticFlowReader} from './semantic-flows.ts';
 import {validFlowTarget} from '../shared/navigation.ts';
-import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations } from '../shared/contracts.ts';
+import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations,PlanExecutionStatusSnapshot } from '../shared/contracts.ts';
 export interface RecordSummary {recordKey:string;workspaceId:string;collection:RecordCollection;id:string;title:string;family?:string;path?:string;sourceScope:string;contentRef?:string;status?:string|null}
 interface Row {summary:RecordSummary;detail:unknown}
 export interface Page<T> {items:T[];nextCursor:string|null}
@@ -58,12 +58,41 @@ export class ObservationFacade {
   return usage;
  }
  async getRepository(input:RepositoryQuery,signal?:AbortSignal){const query=repositoryQuerySchema.safeParse(input);if(!query.success)throw new Error('INVALID_REPOSITORY_QUERY');const {snapshot}=await this.workspace(query.data.workspaceId,true);const context=this.reader.repositoryContext(query.data.workspaceId,snapshot);if(!context)throw new Error('WORKSPACE_UNAVAILABLE');const result=await this.repositories.read(query.data,context,signal);if(signal?.aborted)throw new Error('REPOSITORY_READ_CANCELLED');if(!repositoryDataSchema.safeParse(result.data).success)throw new Error('REPOSITORY_UNAVAILABLE');return result}
- async snapshot(workspaceId?:string):Promise<Snapshot>{const snapshot=await this.reader.snapshot(workspaceId);for(const w of snapshot.workspaces){const admitted=this.admitted(w,snapshot);for(const artifact of w.artifacts)artifact.recordKey=admitted.find(a=>a.path===artifact.path)?.recordKey;w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved)}return snapshot}
+ async getExecutionStatus(workspaceId:string,options:{planId?:string;state?:'active'|'archived'}={},signal?:AbortSignal):Promise<Observation<PlanExecutionStatusSnapshot>>{
+  if(options.planId!==undefined&&(typeof options.planId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(options.planId)))throw new Error('TARGET_UNAVAILABLE');
+  if(options.state!==undefined&&options.state!=='active'&&options.state!=='archived')throw new Error('TARGET_UNAVAILABLE');
+  const {snapshot}=await this.workspace(workspaceId,true),root=this.reader.workspaceRoot(workspaceId,snapshot),toolkit=this.reader.toolkitFor(snapshot);if(!root||!toolkit)throw new Error('WORKSPACE_UNAVAILABLE');
+  const data=await this.reader.readExecutionStatus({toolkit,workspaceRoot:root,configRoot:this.reader.configRoot,workspaceId,...(options.planId?{planId:options.planId}:{}),...(options.state?{state:options.state}:{})},signal);
+  const current=await this.workspace(workspaceId,true);signal?.throwIfAborted();
+  if(this.reader.workspaceRoot(workspaceId,current.snapshot)!==root||this.reader.toolkitFor(current.snapshot)!==toolkit)throw new Error('WORKSPACE_UNAVAILABLE');
+  return this.envelope(data,{workspaceId,source:'core-plan-execution-status'},data.state,data.reason);
+ }
+ private bindLifecycleRecordKeys(w:Workspace,keys:ReadonlyMap<string,string|undefined>):void{
+  if(w.specLifecycles){
+   for(const s of w.specLifecycles){
+    const specKey=keys.get(s.specificationPath);if(specKey)s.specificationRecordKey=specKey;
+    if(s.planPath){const planKey=keys.get(s.planPath);if(planKey)s.planRecordKey=planKey;}
+    if(s.activeTaskPath){const taskKey=keys.get(s.activeTaskPath);if(taskKey)s.activeTaskRecordKey=taskKey;}
+   }
+  }
+  if(w.attention){
+   const lifecycleBySpec=new Map((w.specLifecycles??[]).map(s=>[s.specificationPath,s]));
+   for(const item of w.attention.items){
+    const key=keys.get(item.path);if(key)item.recordKey=key;
+    const activeTaskKey=lifecycleBySpec.get(item.path)?.activeTaskRecordKey;if(activeTaskKey)item.activeTaskRecordKey=activeTaskKey;
+   }
+   for(const outcome of w.attention.recentOutcomes){
+    if(outcome.path){const key=keys.get(outcome.path);if(key)outcome.recordKey=key;}
+   }
+  }
+ }
+ async snapshot(workspaceId?:string):Promise<Snapshot>{const snapshot=await this.reader.snapshot(workspaceId);for(const w of snapshot.workspaces){const admitted=this.admitted(w,snapshot),keys=new Map(admitted.map(a=>[a.path,a.recordKey]));for(const artifact of w.artifacts)artifact.recordKey=keys.get(artifact.path);this.bindLifecycleRecordKeys(w,keys);w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved)}return snapshot}
  async observe(input:BrowserObservation):Promise<Snapshot>{
   const query=browserObservationSchema.parse(input);if(query.view==='workspace')this.grant(query.workspaceId);
   const snapshot=await this.reader.snapshot(undefined,query);
   for(const w of snapshot.workspaces)if(w.projection==='detail'||w.projection==='agenda'){
    const admitted=this.admitted(w,snapshot),keys=new Map(admitted.map(a=>[a.path,a.recordKey]));for(const a of w.artifacts)a.recordKey=keys.get(a.path);
+   this.bindLifecycleRecordKeys(w,keys);
    if(w.projection==='detail'||w.projection==='agenda')w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved);
   }
   snapshot.request=query;return snapshot;

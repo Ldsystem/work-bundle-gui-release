@@ -58,3 +58,26 @@ test('same rule identity at another location refuses additive registration',asyn
 test('actual body copy plus failing native index subprocess reports partial effects',async t=>fixture(async(_root,config,source)=>{const original=childProcess.execFile;const rules=join(config,'rules');t.mock.method(childProcess,'execFile',(...args:any[])=>{const argv=args[1] as string[];if(argv.includes('create-rules')&&argv.at(-1)===rules){const callback=args.at(-1);queueMicrotask(()=>callback(Object.assign(new Error('index command failed'),{code:1}),'',''));return {};}return (original as any)(...args);});const result=await install(config,source);assert.deepEqual(result,{ok:false,rule_effect:'installed',index_effect:'failed',reason:'RULE_NATIVE_FAILED',path:join(rules,`${id}.md`)});assert.equal(await readFile(join(rules,`${id}.md`),'utf8'),body());assert.equal(await exists(join(rules,'index.yaml')),false);t.mock.restoreAll();}));
 
 test('CLI rule mode rejects mixed or duplicate arguments as factual JSON and keeps skill copy behavior',async()=>fixture(async(root,config,_source)=>{const script=resolve('scripts/install-skill.ts');for(const args of [['--install-rule','--registry',join(root,'skills')],['--install-rule','--mode','copy'],['--install-rule','--replace-rule','wrong-id'],['--install-rule','--install-rule'],['--config-root',config]]){try{await promisify(childProcess.execFile)(process.execPath,['--import','tsx',script,...args]);assert.fail('CLI unexpectedly passed');}catch(error:any){assert.equal(error.code,1);if(args.includes('--install-rule'))assert.deepEqual(JSON.parse(error.stdout),{ok:false,rule_effect:'unchanged',index_effect:'unchanged',reason:'INVALID_RULE_INSTALL'});}}const skillSource=join(root,'skill-source');await mkdir(skillSource);await writeFile(join(skillSource,'SKILL.md'),'---\nname: work-bundle-gui\ndescription: Inspect registered observations.\n---\nRead only.');const path=await installer.installSkill(join(root,'skills'),'copy',skillSource);assert.equal(await readFile(join(path,'SKILL.md'),'utf8'),await readFile(join(skillSource,'SKILL.md'),'utf8'));await assert.rejects(()=>installer.installSkill(join(root,'skills'),'copy',skillSource),/SKILL_DESTINATION_EXISTS/);const linked=await installer.installSkill(join(root,'links'),'link',skillSource);assert.equal((await lstat(linked)).isSymbolicLink(),true);assert.equal(await realpath(linked),skillSource);assert.deepEqual(await readdir(config),['bootstrap.yaml']);}));
+
+test('shipped presentation rule stays within 450 words, mirrors index.yaml, and installs cleanly',async()=>fixture(async(_root,config,_source)=>{
+ const shippedRoot=resolve('rules');
+ const rawRule=await readFile(join(shippedRoot,`${id}.md`),'utf8');
+ const rawIndex=await readFile(join(shippedRoot,'index.yaml'),'utf8');
+ const words=rawRule.trim().split(/\s+/).filter(Boolean).length;
+ assert.ok(words<=450,`expected <=450 words, got ${words}`);
+ const frontMatter=rawRule.match(/^---\r?\n([\s\S]+?)\r?\n---\r?\n/)?.[1];
+ assert.ok(frontMatter,'shipped rule front matter');
+ const metadata=parse(frontMatter);
+ assert.equal(metadata.id,id);
+ assert.equal(metadata.enforcement,'must');
+ assert.equal(metadata.load,'conditional');
+ assert.deepEqual(metadata.requires,[]);
+ assert.ok(Array.isArray(metadata.applies_when)&&metadata.applies_when.some((entry:string)=>/milestone/i.test(entry)),'applies_when includes milestone trigger');
+ assert.deepEqual(parse(rawIndex),{rules:[{...metadata,path:`${id}.md`}]},'rules/index.yaml mirrors front matter');
+ await native('validate-rules',shippedRoot);
+ const result=await install(config,shippedRoot);
+ assert.equal(result.ok,true,JSON.stringify(result));
+ assert.equal(result.rule_effect,'installed');
+ assert.equal(result.index_effect,'registered');
+ await native('validate-rules',join(config,'rules'));
+}));

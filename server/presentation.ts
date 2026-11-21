@@ -13,6 +13,8 @@ import type { ObservationFacade } from './facade.ts';
 import type { Auth } from './auth.ts';
 import {InteractionBroker} from './interaction.ts';
 import {interactionRequestSchema,type InteractionRequest} from '../shared/interaction.ts';
+import { workspaceIdSchema } from '../shared/navigation.ts';
+import { WorkspaceWatcher } from './workspace-watcher.ts';
 
 export const PUBLISH_PATH='/api/presentation/publish';
 export const INTERACTION_PATH='/api/presentation/interaction';
@@ -31,26 +33,69 @@ function readLocator(root:string,origin:string,instanceId:string):{origin:string
 function writeLocator(root:string,origin:string,capability:string,instanceId:string){const path=locator(root,origin);privateDirectory(root,true,[basename(path)]);const temporary=join(root,'.presentation-'+randomBytes(12).toString('hex')+'.tmp');try{try{const current=lstatSync(path);if(current.isSymbolicLink()||!current.isFile()||current.nlink!==1||(process.platform!=='win32'&&current.uid!==process.getuid?.()))throw new Error('PUBLISHER_UNAVAILABLE')}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error}const fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);try{writeFileSync(fd,JSON.stringify({origin,instance_id:instanceId,capability}))}finally{closeSync(fd)}renameSync(temporary,path);return path}finally{try{unlinkSync(temporary)}catch{}}}
 
 /** The capability never enters browser state, URLs, logs, or returned observations. */
-export function attachPresentation(server:HttpServer,auth:Auth,facade:ObservationFacade,stateRoot:string,instanceId='fixture-instance'){
+export function attachPresentation(server:HttpServer,auth:Auth,facade:ObservationFacade,stateRoot:string,instanceId='fixture-instance',options:{watchDebounceMs?:number}={}){
  const capability=randomBytes(32).toString('hex');let publishedOrigin:string|undefined,capabilityPath:string|undefined;let disposed=false;
  const tokens=new Map<string,string>();const summaries=new Map<string,PresentationClient|null>();
+ const clientWatchGen=new Map<string,number>();const clientStateWorkspace=new Map<string,string|null>();const clientExplicitWorkspaces=new Map<string,Set<string>>();
  const interaction=new InteractionBroker(instanceId);
  const io=new Server(server,{transports:['websocket'],maxHttpBufferSize:16384,serveClient:false,allowRequest:(req,done)=>done(null,socketRequestAllowed(req,auth))});
  const connectionAuthenticated=({clientId}:{clientId:string})=>!!auth.username(tokens.get(clientId))&&!!io.sockets.sockets.get(clientId)?.connected;
+ const watcher=new WorkspaceWatcher({
+  debounceMs:options.watchDebounceMs??250,
+  onInvalidate(event,subscriberIds){
+   if(disposed)return;
+   for(const clientId of subscriberIds){
+    if(!connectionAuthenticated({clientId})){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true);continue;}
+    io.sockets.sockets.get(clientId)?.emit('workspace:invalidated',event);
+   }
+  },
+ });
+ async function admitWorkspaceRoot(workspaceId:string):Promise<string|undefined>{
+  if(!workspaceIdSchema.safeParse(workspaceId).success)return undefined;
+  try{
+   const snapshot=await facade.reader.snapshot(workspaceId,'registry');
+   if(!snapshot.workspaces.some(w=>w.id===workspaceId&&w.available))return undefined;
+   return facade.reader.workspaceRoot(workspaceId,snapshot);
+  }catch{return undefined;}
+ }
+ function syncClientWatch(clientId:string):void{
+  if(disposed||!connectionAuthenticated({clientId})){watcher.unsubscribeClient(clientId);return;}
+  const ids=new Set<string>();
+  const stateWs=clientStateWorkspace.get(clientId);if(stateWs)ids.add(stateWs);
+  for(const id of clientExplicitWorkspaces.get(clientId)??[])if(ids.size<32)ids.add(id);
+  const gen=(clientWatchGen.get(clientId)??0)+1;clientWatchGen.set(clientId,gen);
+  if(ids.size===0){watcher.setClientWorkspaces(clientId,[]);return;}
+  void Promise.all([...ids].map(async workspaceId=>({workspaceId,workspaceRoot:await admitWorkspaceRoot(workspaceId)}))).then(resolved=>{
+   if(disposed||clientWatchGen.get(clientId)!==gen||!connectionAuthenticated({clientId}))return;
+   watcher.setClientWorkspaces(clientId,resolved.filter((entry):entry is {workspaceId:string;workspaceRoot:string}=>typeof entry.workspaceRoot==='string'));
+  });
+ }
+ const parseWatchIds=(value:unknown):string[]|null=>{
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const obj=value as Record<string,unknown>;const keys=Object.keys(obj);
+  if(keys.length===1&&keys[0]==='workspaceId'){return workspaceIdSchema.safeParse(obj.workspaceId).success?[obj.workspaceId as string]:null;}
+  if(keys.length===1&&keys[0]==='workspaceIds'&&Array.isArray(obj.workspaceIds)&&obj.workspaceIds.length<=32){
+   const valid=obj.workspaceIds.every(id=>workspaceIdSchema.safeParse(id).success);
+   return valid?[...new Set(obj.workspaceIds as string[])]:null;
+  }
+  return null;
+ };
  const bridge=new LivePageBridge<PresentationClient|null>({authenticateConnection:connectionAuthenticated,eligible:page=>!!page.summary&&connectionAuthenticated(page)});
  io.use((socket,next)=>socketRequestAllowed(socket.request,auth)?next():next(new Error('AUTH_REQUIRED')));
- io.on('connection',socket=>{const clientId=socket.id;tokens.set(clientId,sessionToken(socket.request)!);summaries.set(clientId,null);
-  socket.on('presentation:state',(value:unknown)=>{if(!auth.username(tokens.get(clientId))){socket.disconnect(true);return}if(value===null){summaries.set(clientId,null);bridge.update(clientId,null);return}const parsed=presentationClientSchema.omit({clientId:true}).safeParse(value);if(parsed.success){const summary={clientId,...parsed.data};summaries.set(clientId,summary);bridge.update(clientId,summary)}});
-  socket.on('disconnect',()=>{interaction.disconnect(clientId);tokens.delete(clientId);summaries.delete(clientId);void bridge.disconnect(clientId)});
+ io.on('connection',socket=>{const clientId=socket.id;tokens.set(clientId,sessionToken(socket.request)!);summaries.set(clientId,null);clientStateWorkspace.set(clientId,null);clientExplicitWorkspaces.set(clientId,new Set());
+  socket.on('presentation:state',(value:unknown)=>{if(!auth.username(tokens.get(clientId))){watcher.unsubscribeClient(clientId);socket.disconnect(true);return}if(value===null){summaries.set(clientId,null);clientStateWorkspace.set(clientId,null);syncClientWatch(clientId);bridge.update(clientId,null);return}const parsed=presentationClientSchema.omit({clientId:true}).safeParse(value);if(parsed.success){const summary={clientId,...parsed.data};summaries.set(clientId,summary);clientStateWorkspace.set(clientId,parsed.data.workspaceId??null);syncClientWatch(clientId);bridge.update(clientId,summary)}});
+  socket.on('workspace:subscribe',(value:unknown)=>{if(!auth.username(tokens.get(clientId))){watcher.unsubscribeClient(clientId);socket.disconnect(true);return}const ids=parseWatchIds(value);if(!ids)return;const current=clientExplicitWorkspaces.get(clientId)??new Set<string>();for(const id of ids)if(current.size<32)current.add(id);clientExplicitWorkspaces.set(clientId,current);syncClientWatch(clientId);});
+  socket.on('workspace:unsubscribe',(value:unknown)=>{if(!auth.username(tokens.get(clientId))){watcher.unsubscribeClient(clientId);socket.disconnect(true);return}if(value===undefined||value===null||(typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===0)){clientExplicitWorkspaces.set(clientId,new Set());syncClientWatch(clientId);return;}const ids=parseWatchIds(value);if(!ids)return;const current=clientExplicitWorkspaces.get(clientId);if(current)for(const id of ids)current.delete(id);syncClientWatch(clientId);});
+  socket.on('disconnect',()=>{clientWatchGen.delete(clientId);clientStateWorkspace.delete(clientId);clientExplicitWorkspaces.delete(clientId);watcher.unsubscribeClient(clientId);interaction.disconnect(clientId);tokens.delete(clientId);summaries.delete(clientId);void bridge.disconnect(clientId)});
   let document:ReturnType<InteractionBroker['registerDocument']>;
-  try{document=interaction.registerDocument(clientId,()=>connectionAuthenticated({clientId}),state=>socket.emit('interaction:state',state),requestRef=>socket.emit('interaction:request',{requestRef}));}catch{socket.disconnect(true);return;}
+  try{document=interaction.registerDocument(clientId,()=>connectionAuthenticated({clientId}),state=>socket.emit('interaction:state',state),requestRef=>socket.emit('interaction:request',{requestRef}));}catch{watcher.unsubscribeClient(clientId);socket.disconnect(true);return;}
   socket.on('interaction:prepare',(value:unknown,ack:unknown)=>{if(typeof ack!=='function')return;try{const v=value as Record<string,unknown>;if(!v||Object.keys(v).sort().join(',')!=='context,requestRef'||typeof v.context!=='string'||typeof v.requestRef!=='string')throw Error();ack(interaction.preparePage(clientId,v.context,v.requestRef));}catch{ack({status:'unavailable',reason:'ATTACHMENT_UNAVAILABLE'})}});
   socket.on('interaction:approve',(value:unknown,ack:unknown)=>{if(typeof ack!=='function')return;try{const v=value as Record<string,unknown>;if(!v||Object.keys(v).sort().join(',')!=='approved,challenge,context,requestRef'||typeof v.context!=='string'||typeof v.requestRef!=='string'||typeof v.challenge!=='string'||typeof v.approved!=='boolean')throw Error();interaction.approve(clientId,v.context,v.requestRef,v.challenge,v.approved);ack({status:'confirmed'});}catch{ack({status:'unavailable',reason:'ATTACHMENT_UNAVAILABLE'})}});
   socket.on('interaction:detach',(value:unknown,ack:unknown)=>{if(typeof ack!=='function')return;try{const v=value as Record<string,unknown>;if(!v||Object.keys(v).join(',')!=='context'||typeof v.context!=='string')throw Error();ack(interaction.detachPage(clientId,v.context));}catch{ack({status:'unavailable',reason:'PAGE_UNAVAILABLE'})}});
   const transport=new SocketMcpTransport(socket,{authorizeMessage:()=>!!auth.username(tokens.get(clientId))});
-  socket.emit('presentation:ready',{clientId});socket.emit('interaction:document',document);void bridge.connect({clientId,summary:null,transport}).then(()=>{bridge.update(clientId,summaries.get(clientId)??null);interaction.ready(clientId);}).catch(()=>socket.disconnect(true));
+  socket.emit('presentation:ready',{clientId});socket.emit('interaction:document',document);void bridge.connect({clientId,summary:null,transport}).then(()=>{bridge.update(clientId,summaries.get(clientId)??null);interaction.ready(clientId);}).catch(()=>{watcher.unsubscribeClient(clientId);socket.disconnect(true)});
  });
- const expire=setInterval(()=>{for(const [clientId,token] of tokens)if(!auth.username(token))io.sockets.sockets.get(clientId)?.disconnect(true);interaction.sweep();},250);expire.unref();
+ const expire=setInterval(()=>{for(const [clientId,token] of tokens)if(!auth.username(token)){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true);}interaction.sweep();},250);expire.unref();
  server.once('listening',()=>{const address=server.address();if(!address||typeof address==='string')return;publishedOrigin='http://127.0.0.1:'+address.port;try{capabilityPath=writeLocator(stateRoot,publishedOrigin,capability,instanceId)}catch{server.emit('error',new Error('PUBLISHER_UNAVAILABLE'))}});
  function authorized(req:IncomingMessage){const value=req.headers.authorization;if(typeof value!=='string'||!/^Bearer [a-f0-9]{64}$/.test(value))return false;return timingSafeEqual(Buffer.from(value.slice(7),'hex'),Buffer.from(capability,'hex'))}
  async function present(input:PresentationInput,deadline=Date.now()+5000,signal?:AbortSignal,ownerCredential=''):Promise<Observation<PresentationData>>{
@@ -86,9 +131,9 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
    case 'capabilities':{const target=interaction.target(credential,request.pageHandle);await admit(target.workspaceId);signal?.throwIfAborted();if(!target.current())throw Error('PAGE_HANDLE_UNAVAILABLE');return {status:'available',pageHandle:request.pageHandle,workspaceId:target.workspaceId,operations:[{name:'present',tool:'wb_gui_present',description:'Present an admitted workspace view or exact record/content/repository target.',inputSchema:presentationInputSchemaForDiscovery()}]};}
   }
  }
- function logout(token:string|undefined){for(const [clientId,current] of tokens)if(current===token)io.sockets.sockets.get(clientId)?.disconnect(true)}
- async function close(){if(disposed)return;disposed=true;clearInterval(expire);interaction.close();await bridge.dispose();await new Promise<void>(resolve=>io.close(()=>resolve()));if(capabilityPath&&publishedOrigin)try{if(readLocator(stateRoot,publishedOrigin,instanceId).capability===capability)unlinkSync(capabilityPath)}catch{}}
- return {authorized,present,interact,logout,close};
+ function logout(token:string|undefined){for(const [clientId,current] of tokens)if(current===token){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true)}}
+ async function close(){if(disposed)return;disposed=true;clearInterval(expire);watcher.close();interaction.close();await bridge.dispose();await new Promise<void>(resolve=>io.close(()=>resolve()));if(capabilityPath&&publishedOrigin)try{if(readLocator(stateRoot,publishedOrigin,instanceId).capability===capability)unlinkSync(capabilityPath)}catch{}}
+ return {authorized,present,interact,logout,close,watcher};
 }
 
 export function createPresentationPublisher(stateRoot:string,origin:string,instanceId='fixture-instance',ownerCredential?:()=>string|undefined){const expected='http://127.0.0.1:'+new URL(localOrigin(origin)).port;return async(input:PresentationInput,destination:Observation<PresentDestination>,deadline=Date.now()+5000,signal?:AbortSignal):Promise<Observation<PresentationData>>=>{

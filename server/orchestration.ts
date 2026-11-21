@@ -9,7 +9,8 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { utcTimestamp } from './credentials.ts';
 import { safeRead, frontmatter, ContentStore, safeDirectory } from './safe-read.ts';
-import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference } from '../shared/contracts.ts';
+import { countBlockingOpenQuestions, emptyStageCounts, formatBindingSummary, type PlanIndexSummaryHint } from './execution-status.ts';
+import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference, PlanExecutionStatusSnapshot, StageCounts, TaskAcceptanceStatus, TaskAcceptedResultSummary, TaskExecutionBinding, TaskReviewSummary, TaskValidationEntry, WorkspaceRecentOutcome } from '../shared/contracts.ts';
 interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};read_variants?:Pick<Family,'schema'|'representation'|'locator'>[];identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]};index?:{path?:string}}
 export interface Catalog {catalog_id:string;families:Family[]}
 export async function loadCatalog(toolkit:string):Promise<{catalog:Catalog;path:string}> {const owner=await safeRead(toolkit,'scripts/orchestration/documents.py');const path=owner.match(/"(references\/assets\/orchestration\/contract\/artifact-family-catalog-v\d+\.yaml)"/)?.[1];if(!path)throw new Error('CATALOG_UNAVAILABLE');return {catalog:parse(await safeRead(toolkit,path)),path};}
@@ -57,18 +58,20 @@ export function buildRelationships(artifacts:Artifact[],catalog:Catalog):{relati
 }
 export interface SourceMember { id:string; root:string; prefix:string }
 export interface GraphReadOptions {catalogOnly?:boolean;includeTaskPlans?:boolean;expandFiles?:boolean}
-export async function readOrchestration(root:string,toolkit:string,loaded:{catalog:Catalog;path:string},store:ContentStore,members:SourceMember[]=[],workspaceId?:string,options:GraphReadOptions={}):Promise<{artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];diagnostics:Diagnostic[]}> {
- const artifacts:Artifact[]=[],diagnostics:Diagnostic[]=[];const base=dirname(loaded.path);
+export async function readOrchestration(root:string,toolkit:string,loaded:{catalog:Catalog;path:string},store:ContentStore,members:SourceMember[]=[],workspaceId?:string,options:GraphReadOptions={}):Promise<{artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];diagnostics:Diagnostic[];blockingQuestions:Map<string,number>}> {
+ const artifacts:Artifact[]=[],diagnostics:Diagnostic[]=[],rawBlocking=new Map<string,number>();const base=dirname(loaded.path);
  for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root'&&(!options.catalogOnly||['specification','outline-specification'].includes(f.name)||options.includeTaskPlans&&f.name==='task-plan'))){for(const variant of [{schema:f.schema,representation:f.representation,locator:f.locator},...f.read_variants??[]]){let validate;try{validate=await contractValidator(toolkit,base+'/'+variant.schema.path)}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
  const prefix=variant.locator.template.split('{')[0].replace(/\/$/,'');const candidates=await filesWithin(root,prefix);const escaped=variant.locator.template.split(/(\{[a-z_]+\})/).map(part=>part.startsWith('{')?'(?<'+part.slice(1,-1)+'>[^/]+)':part.replace(/[.*+?^$()|[\]\\]/g,'\\$&')).join('');const pattern=new RegExp('^'+escaped+'$');
  for(const path of candidates.slice(0,5000)){const match=pattern.exec(path);if(!match)continue;try{const raw=await safeRead(root,path);const data=variant.representation==='yaml'?parse(raw):frontmatter(raw).data;if(!data||!validate(data)||!match.groups||data[f.identity.field]!==match.groups.id||!f.lifecycle.states.includes(match.groups.state??'current'))throw new Error();for(const b of f.relationships.bindings){if(match.groups[b.name]&&data[b.field]!==match.groups[b.name])throw new Error()}
  if(['agenda','sprint','semantic-model'].includes(f.name)){if(!workspaceId||data.workspace_id!==workspaceId||data.last_updated<data.date_created||f.name==='sprint'&&data.start_date&&data.end_date&&data.end_date<data.start_date)throw new Error()}
  const ref=options.catalogOnly?undefined:store.register(root,path,'artifact',String(data.title??data.name??data.id));const references:Reference[]=[];
+ if(f.name==='specification'||f.name==='outline-specification')rawBlocking.set(path,countBlockingOpenQuestions(data));
  data.__digest=createHash('sha256').update(raw).digest('hex');const projected=options.catalogOnly?Object.fromEntries(['id','date_created','last_updated','purpose','component','version','repository_ids'].filter(k=>data[k]!==undefined).map(k=>[k,data[k]])):data;artifacts.push({id:data.id,family:f.name,artifactType:data.artifact_type,title:String(data.title??data.name??data.goal??data.id),schemaVersion:data.schema_version,status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:match.groups.state??'current',path,contentRef:ref,data:projected,references});}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path})}}
  }}
  // Never choose one lifecycle location for duplicate family IDs within a binding namespace.
  const duplicates=new Set<string>();const key=(a:Artifact)=>[a.family,a.id,...(loaded.catalog.families.find(f=>f.name===a.family)?.locator.variables??[]).filter(v=>!['id','state'].includes(v)).map(v=>a.data[(loaded.catalog.families.find(f=>f.name===a.family)?.relationships.bindings??[]).find(b=>b.name===v)?.field??v])].join(':');const seen=new Set<string>();for(const a of artifacts){if(seen.has(key(a)))duplicates.add(key(a));seen.add(key(a))}const unique=artifacts.filter(a=>!duplicates.has(key(a)));for(const a of artifacts.filter(a=>duplicates.has(key(a))))diagnostics.push({code:'ARTIFACT_DUPLICATE',message:'Duplicate artifact identity',source:a.path});
- if(options.catalogOnly)return {artifacts:unique,relationships:[],unresolved:[],diagnostics};
+ const blockingQuestions=new Map<string,number>();for(const a of unique){const q=rawBlocking.get(a.path);if(q!==undefined)blockingQuestions.set(a.path,q);}
+ if(options.catalogOnly)return {artifacts:unique,relationships:[],unresolved:[],diagnostics,blockingQuestions};
  for(const artifact of options.expandFiles===false?[]:unique){
   const paths:{path:string;kind?:string}[]=[];
   for(const value of artifact.data.source_knowledge as unknown[]??[]){const p=typeof value==='string'?value:(value as Record<string,unknown>)?.path;if(typeof p==='string')paths.push({path:p,kind:'note'})}
@@ -92,7 +95,7 @@ export async function readOrchestration(root:string,toolkit:string,loaded:{catal
  }
  const graph=buildRelationships(unique,loaded.catalog);
  if(workspaceId){const presentation=taskPlanPresentation(unique,loaded.catalog,workspaceId,store,members,options.expandFiles!==false);graph.relationships.push(...presentation.relationships);graph.unresolved.push(...presentation.unresolved);}
- return {artifacts:unique,...graph,diagnostics};
+ return {artifacts:unique,...graph,diagnostics,blockingQuestions};
 }
 
 /** Index metadata is a derived ordering hint only. It never registers content,
@@ -111,20 +114,85 @@ function validCalendarDay(value:unknown):string|null{
  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===day?day:null;
 }
 
+/** Fold derived plan/task/result index rows onto their declared specification ID without opening task files. */
+export async function readPlanIndexSummary(root:string,catalog:Catalog):Promise<{spans:Map<string,{start:string;end:string}>;planHints:Map<string,PlanIndexSummaryHint>;recentOutcomes:WorkspaceRecentOutcome[]}>{
+ const spans=new Map<string,{start:string;end:string}>(),planToSpec=new Map<string,string>();
+ const planMeta=new Map<string,{sourceSpecId:string;planStatus:string|null;lastUpdated:string|null;tasks:Map<string,{status:string|null}>;results:Map<string,{state:string;stamp:string}>;reviews:Map<string,{verdict:string;stamp:string}>;accepted:Set<string>;hasReviews:boolean;finalAccepted:boolean}>();
+ const recentOutcomes:WorkspaceRecentOutcome[]=[];
+ const record=(specId:string,value:unknown)=>{const day=validCalendarDay(value);if(!day)return;const prev=spans.get(specId);if(!prev)spans.set(specId,{start:day,end:day});else{if(day<prev.start)prev.start=day;if(day>prev.end)prev.end=day;}};
+ const readLines=async(name:string):Promise<Record<string,unknown>[]>=>{
+  const indexPath=catalog.families.find(f=>f.name===name)?.index?.path;if(!indexPath)return [];
+  try{const text=await safeRead(root,indexPath);const rows:Record<string,unknown>[]=[];for(const line of text.split('\n').filter(Boolean)){const parsed=JSON.parse(line);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))rows.push(parsed as Record<string,unknown>);}return rows;}catch{return [];}
+ };
+ for(const row of await readLines('root-plan')){
+  if(typeof row.id==='string'&&typeof row.source_spec_id==='string'&&row.source_spec_id){
+   planToSpec.set(row.id,row.source_spec_id);
+   record(row.source_spec_id,row.date_created);record(row.source_spec_id,row.last_updated);
+   const lastUpdated=typeof row.last_updated==='string'?row.last_updated:typeof row.date_created==='string'?row.date_created:null;
+   planMeta.set(row.id,{sourceSpecId:row.source_spec_id,planStatus:typeof row.status==='string'?row.status:null,lastUpdated,tasks:new Map(),results:new Map(),reviews:new Map(),accepted:new Set(),hasReviews:false,finalAccepted:false});
+  }
+ }
+ if(!planToSpec.size)return {spans,planHints:new Map(),recentOutcomes};
+ const [phases,tasks,results,reviews,accepted,finals]=await Promise.all(['phase','task','executor-result','implementation-review','accepted-task-result','final-workflow-review'].map(readLines));
+ const updatePlanStamp=(meta:{lastUpdated:string|null},row:Record<string,unknown>)=>{for(const key of ['accepted_at','last_updated','date_created']){const v=row[key];if(typeof v==='string'&&(!meta.lastUpdated||v>meta.lastUpdated))meta.lastUpdated=v;}};
+ for(const row of phases){const specId=typeof row.plan_id==='string'?planToSpec.get(row.plan_id):undefined;if(!specId)continue;for(const key of ['date_created','last_updated'])record(specId,row[key]);}
+ for(const row of tasks){
+  const planId=typeof row.plan_id==='string'?row.plan_id:undefined;const specId=planId?planToSpec.get(planId):undefined;if(!specId||!planId)continue;
+  for(const key of ['date_created','last_updated'])record(specId,row[key]);
+  const meta=planMeta.get(planId);if(meta&&typeof row.id==='string'){meta.tasks.set(row.id,{status:typeof row.status==='string'?row.status:null});updatePlanStamp(meta,row);}
+ }
+ for(const row of results){
+  const planId=typeof row.plan_id==='string'?row.plan_id:undefined;const meta=planId?planMeta.get(planId):undefined;if(!meta)continue;
+  const taskId=typeof row.task_id==='string'?row.task_id:undefined;const state=typeof row.result_state==='string'?row.result_state:'';
+  const stamp=String(row.last_updated??row.date_created??'');
+  if(taskId){const prev=meta.results.get(taskId);if(!prev||stamp>=prev.stamp)meta.results.set(taskId,{state,stamp});}
+  updatePlanStamp(meta,row);
+ }
+ for(const row of reviews){
+  const planId=typeof row.plan_id==='string'?row.plan_id:undefined;const meta=planId?planMeta.get(planId):undefined;
+  const stamp=typeof row.last_updated==='string'?row.last_updated:typeof row.date_created==='string'?row.date_created:null;
+  if(meta){meta.hasReviews=true;const taskId=typeof row.task_id==='string'?row.task_id:undefined;const verdict=typeof row.verdict==='string'?row.verdict:'';if(taskId){const prev=meta.reviews.get(taskId);if(!prev||(stamp??'')>=prev.stamp)meta.reviews.set(taskId,{verdict,stamp:stamp??''});}updatePlanStamp(meta,row);}
+  if(typeof row.id==='string')recentOutcomes.push({id:row.id,family:'implementation-review',title:row.id,planId:planId??null,taskId:typeof row.task_id==='string'?row.task_id:null,verdictOrStatus:typeof row.verdict==='string'?row.verdict:null,recordedAt:stamp});
+ }
+ for(const row of accepted){
+  const planId=typeof row.plan_id==='string'?row.plan_id:undefined;const specId=planId?planToSpec.get(planId):undefined;
+  const stamp=typeof row.accepted_at==='string'?row.accepted_at:typeof row.last_updated==='string'?row.last_updated:typeof row.date_created==='string'?row.date_created:null;
+  if(specId)for(const key of ['date_created','last_updated','started_at','accepted_at'])record(specId,row[key]);
+  const meta=planId?planMeta.get(planId):undefined;
+  if(meta&&typeof row.task_id==='string'){meta.accepted.add(row.task_id);updatePlanStamp(meta,row);}
+  if(typeof row.id==='string')recentOutcomes.push({id:row.id,family:'accepted-task-result',title:row.id,planId:planId??null,taskId:typeof row.task_id==='string'?row.task_id:null,verdictOrStatus:'accepted',recordedAt:stamp});
+ }
+ for(const row of finals){
+  const planId=typeof row.plan_id==='string'?row.plan_id:undefined;const specId=planId?planToSpec.get(planId):undefined;
+  const stamp=typeof row.last_updated==='string'?row.last_updated:typeof row.date_created==='string'?row.date_created:null;
+  if(specId)for(const key of ['date_created','last_updated'])record(specId,row[key]);
+  const meta=planId?planMeta.get(planId):undefined;
+  if(meta){if(row.verdict==='accept')meta.finalAccepted=true;updatePlanStamp(meta,row);}
+  if(typeof row.id==='string')recentOutcomes.push({id:row.id,family:'final-workflow-review',title:row.id,planId:planId??null,taskId:null,verdictOrStatus:typeof row.verdict==='string'?row.verdict:null,recordedAt:stamp});
+ }
+ const planHints=new Map<string,PlanIndexSummaryHint>();
+ for(const [planId,meta] of planMeta){
+  const counts:StageCounts={total:meta.tasks.size,planned:0,inProgress:0,completed:0,blocked:0,accepted:0};
+  for(const [taskId,info] of meta.tasks){
+   if(meta.accepted.has(taskId)){counts.accepted++;continue;}
+   const resState=meta.results.get(taskId)?.state??'';
+   const revVerdict=meta.reviews.get(taskId)?.verdict??'';
+   if(resState==='blocked'||revVerdict==='repair'||revVerdict==='blocked')counts.blocked++;
+   else if(resState==='completed'||resState==='implemented')counts.completed++;
+   else if(resState==='partial'||info.status==='in_progress')counts.inProgress++;
+   else counts.planned++;
+  }
+  const hint:PlanIndexSummaryHint={planId,sourceSpecId:meta.sourceSpecId,planStatus:meta.planStatus,lastUpdated:meta.lastUpdated,stageCounts:counts,hasReviews:meta.hasReviews,finalAccepted:meta.finalAccepted};
+  const existing=planHints.get(meta.sourceSpecId);
+  if(!existing||(hint.lastUpdated??'')>(existing.lastUpdated??'')||((hint.lastUpdated??'')===(existing.lastUpdated??'')&&hint.planId>existing.planId)){planHints.set(meta.sourceSpecId,hint);}
+ }
+ recentOutcomes.sort((a,b)=>(b.recordedAt??'').localeCompare(a.recordedAt??'')||a.id.localeCompare(b.id));
+ return {spans,planHints,recentOutcomes:recentOutcomes.slice(0,8)};
+}
+
 /** Fold derived plan/task/result index dates onto their declared specification ID without opening task files. */
 export async function readPlanSpanIndex(root:string,catalog:Catalog):Promise<Map<string,{start:string;end:string}>>{
- const spans=new Map<string,{start:string;end:string}>(),planToSpec=new Map<string,string>();
- const record=(specId:string,value:unknown)=>{const day=validCalendarDay(value);if(!day)return;const prev=spans.get(specId);if(!prev)spans.set(specId,{start:day,end:day});else{if(day<prev.start)prev.start=day;if(day>prev.end)prev.end=day;}};
- const rootPlanIndex=catalog.families.find(f=>f.name==='root-plan')?.index?.path;
- if(rootPlanIndex){
-  try{const text=await safeRead(root,rootPlanIndex);for(const line of text.split('\n').filter(Boolean)){const row=JSON.parse(line);if(typeof row?.id==='string'&&typeof row?.source_spec_id==='string'&&row.source_spec_id){planToSpec.set(row.id,row.source_spec_id);record(row.source_spec_id,row.date_created);record(row.source_spec_id,row.last_updated);}}}catch{}
- }
- if(!planToSpec.size)return spans;
- for(const name of ['phase','task','accepted-task-result','final-workflow-review']){
-  const indexPath=catalog.families.find(f=>f.name===name)?.index?.path;if(!indexPath)continue;
-  try{const text=await safeRead(root,indexPath);for(const line of text.split('\n').filter(Boolean)){const row=JSON.parse(line);const specId=typeof row?.plan_id==='string'?planToSpec.get(row.plan_id):undefined;if(!specId)continue;for(const key of ['date_created','last_updated','started_at','accepted_at'])record(specId,row[key]);}}catch{}
- }
- return spans;
+ return (await readPlanIndexSummary(root,catalog)).spans;
 }
 
 export function buildActivityRoots(artifacts:readonly Artifact[],planSpans?:ReadonlyMap<string,{start:string;end:string}>):ActivityRoot[]{
@@ -167,30 +235,154 @@ export function aggregateTaskTiming(taskId:string,planId:string,intervals:Execut
   basis:bound.length?'Union of explicitly task-bound, timezone-qualified complete execution intervals; overlapping intervals counted once. Incomplete intervals excluded.':'No task-bound execution timing recorded; creation/update dates are metadata.',
   intervals:bound,timestamps,sources:[...new Set([...bound.map(i=>i.source),...metadata.map(i=>i.source)])]};
 }
-export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]):TimelinePlan[] {
+function stringList(value:unknown):string[] {
+ if(!Array.isArray(value))return [];
+ const out:string[]=[];
+ for(const item of value){
+  if(typeof item==='string'&&item.trim())out.push(item.trim());
+  else if(item&&typeof item==='object'&&!Array.isArray(item)){
+   const row=item as Record<string,unknown>;
+   const text=typeof row.summary==='string'?row.summary:typeof row.description==='string'?row.description:typeof row.text==='string'?row.text:typeof row.statement==='string'?row.statement:typeof row.title==='string'?row.title:undefined;
+   if(text&&text.trim())out.push(text.trim());
+  }
+ }
+ return out;
+}
+function validationEntries(value:unknown):TaskValidationEntry[] {
+ if(!Array.isArray(value))return [];
+ const out:TaskValidationEntry[]=[];
+ for(const item of value){
+  if(typeof item==='string'&&item.trim()){out.push({summary:item.trim()});continue;}
+  if(!item||typeof item!=='object'||Array.isArray(item))continue;
+  const row=item as Record<string,unknown>;
+  const id=typeof row.id==='string'?row.id:undefined;
+  const kind=typeof row.kind==='string'?row.kind:undefined;
+  const mechanism=typeof row.mechanism==='string'?row.mechanism:row.process&&typeof row.process==='object'&&Array.isArray((row.process as Record<string,unknown>).argv)?((row.process as Record<string,unknown>).argv as unknown[]).filter((v):v is string=>typeof v==='string').join(' '):undefined;
+  const expected=typeof row.expected==='string'?row.expected:undefined;
+  const summary=expected??mechanism??(typeof row.capability_reason==='string'?row.capability_reason:undefined)??id??kind??'Validation check';
+  out.push({...(id?{id}:{}),...(kind?{kind}:{}),...(mechanism?{mechanism}:{}),...(expected?{expected}:{}),summary});
+ }
+ return out;
+}
+function latestArtifact(items:readonly Artifact[]):Artifact|undefined {
+ if(!items.length)return undefined;
+ const stamp=(a:Artifact)=>String(a.data.accepted_at??a.data.last_updated??a.data.date_created??'');
+ return [...items].sort((a,b)=>stamp(b).localeCompare(stamp(a))||b.path.localeCompare(a.path))[0];
+}
+function reviewSummaryOf(review:Artifact):TaskReviewSummary {
+ const findings=Array.isArray(review.data.findings)?review.data.findings:[];
+ const verdict=typeof review.data.verdict==='string'?review.data.verdict:review.status;
+ const explicit=typeof review.data.summary==='string'&&review.data.summary.trim()?review.data.summary.trim():typeof review.data.rationale==='string'&&review.data.rationale.trim()?review.data.rationale.trim():null;
+ const summary=explicit??(verdict?`${verdict}${findings.length?` (${findings.length} finding${findings.length===1?'':'s'})`:''}`:null);
+ const lastUpdated=typeof review.data.last_updated==='string'?review.data.last_updated:typeof review.data.date_created==='string'?review.data.date_created:null;
+ return {id:review.id,path:review.path,verdict,summary,findingsCount:findings.length,lastUpdated,...(review.contentRef?{contentRef:review.contentRef}:{})};
+}
+function acceptedResultOf(accepted:Artifact):TaskAcceptedResultSummary {
+ return {
+  id:accepted.id,path:accepted.path,
+  startedAt:typeof accepted.data.started_at==='string'?accepted.data.started_at:null,
+  acceptedAt:typeof accepted.data.accepted_at==='string'?accepted.data.accepted_at:null,
+  productSha256:typeof accepted.data.product_sha256==='string'?accepted.data.product_sha256:null,
+  knowledgeAction:typeof accepted.data.knowledge_action==='string'?accepted.data.knowledge_action:null,
+  ...(accepted.contentRef?{contentRef:accepted.contentRef}:{}),
+ };
+}
+function addStageCount(counts:StageCounts,status:TaskAcceptanceStatus):void {
+ counts.total++;
+ if(status==='accepted')counts.accepted++;
+ else if(status==='blocked')counts.blocked++;
+ else if(status==='completed')counts.completed++;
+ else if(status==='in-progress')counts.inProgress++;
+ else counts.planned++;
+}
+export function buildTimelines(artifacts:Artifact[],relationships:Relationship[],executionStatus?:PlanExecutionStatusSnapshot):TimelinePlan[] {
  const byPath=new Map(artifacts.map(a=>[a.path,a]));
  const bySource=new Map<string,Relationship[]>();
+ const taskIdEdgesByTarget=new Map<string,Relationship[]>();
  for(const relationship of relationships){
   const source=relationship.source,edges=bySource.get(source);
   if(edges)edges.push(relationship);else bySource.set(source,[relationship]);
+  if(relationship.field==='task_id'){
+   const byTarget=taskIdEdgesByTarget.get(relationship.target);
+   if(byTarget)byTarget.push(relationship);else taskIdEdgesByTarget.set(relationship.target,[relationship]);
+  }
  }
  const ordered=(items:Artifact[],index:unknown)=>{const rows=Array.isArray(index)?index:[];const order=(a:Artifact)=>Number(rows.find(r=>r?.id===a.id)?.order??a.data.order??0);return items.sort((a,b)=>order(a)-order(b)||a.path.localeCompare(b.path));};
  const parentFields:Record<string,string[]>={'specification':['source_spec_id','specification_id'],'root-plan':['plan_id'],'phase':['phase_id'],'task':['task_id']};
  const parent=(a:Artifact,family:string)=>(bySource.get(a.path)??[]).filter(r=>parentFields[family]?.includes(r.field)).map(r=>byPath.get(r.target)).find(p=>p?.family===family);
+ const boundByTask=new Map<string,Artifact[]>();
+ for(const a of artifacts){
+  const taskParent=parent(a,'task');
+  if(taskParent&&taskParent.path!==a.path){
+   const list=boundByTask.get(taskParent.path);
+   if(list)list.push(a);else boundByTask.set(taskParent.path,[a]);
+  }
+ }
+ const bindingsByPlanTask=new Map<string,TaskExecutionBinding>();
+ if(executionStatus?.state==='available'){
+  for(const planStatus of executionStatus.plans){
+   for(const binding of planStatus.bindings){
+    const key=planStatus.planId+'\0'+binding.taskId;
+    if(!bindingsByPlanTask.has(key))bindingsByPlanTask.set(key,binding);
+   }
+  }
+ }
  const item=(a:Artifact):TaskItem=>({id:a.id,label:a.title,type:a.family,sourceScope:'workspace',path:a.path,availability:a.contentRef?'available':'unavailable',contentRef:a.contentRef,...(!a.contentRef?{reason:'Artifact content unavailable or excluded'}:{})});
  return artifacts.filter(a=>a.family==='root-plan').flatMap(plan=>{const specification=parent(plan,'specification');if(!specification)return [];
-  const phases=ordered(artifacts.filter(a=>a.family==='phase'&&parent(a,'root-plan')?.path===plan.path),plan.data.phase_index).map(phase=>({id:phase.id,path:phase.path,title:phase.title,status:phase.status,order:Number(phase.data.order),
-   tasks:ordered(artifacts.filter(a=>a.family==='task'&&parent(a,'phase')?.path===phase.path&&parent(a,'root-plan')?.path===plan.path),phase.data.task_index).map(task=>{
+  const planCounts=emptyStageCounts();
+  const phases=ordered(artifacts.filter(a=>a.family==='phase'&&parent(a,'root-plan')?.path===plan.path),plan.data.phase_index).map(phase=>{
+   const phaseCounts=emptyStageCounts();
+   const tasks=ordered(artifacts.filter(a=>a.family==='task'&&parent(a,'phase')?.path===phase.path&&parent(a,'root-plan')?.path===plan.path),phase.data.task_index).map(task=>{
     const categories:TaskCategory[]=[{kind:'artifacts',items:[]},{kind:'knowledge',items:[]},{kind:'project-files',items:[]}];
-    for(const a of artifacts){if(a.path===task.path)continue;const bound=parent(a,'task');if(bound?.path===task.path&&a.data.plan_id===plan.id)categories[0].items.push(item(a));}
+    const taskBound=(boundByTask.get(task.path)??[]).filter(a=>a.data.plan_id===plan.id);
+    for(const a of taskBound)categories[0].items.push(item(a));
     for(const ref of task.references){const category=ref.kind==='note'?categories[1]:ref.kind==='project-file'?categories[2]:categories[0];const sourceScope=(ref as Reference&{sourceScope?:string}).sourceScope??'workspace';
      category.items.push({id:ref.label,label:ref.label,type:ref.kind,sourceScope,path:ref.label,availability:ref.contentRef?'available':'unavailable',contentRef:ref.contentRef,...(!ref.contentRef?{reason:ref.reason??'Declared reference unavailable or excluded'}:{})});
     }
     for(const category of categories){const seen=new Set<string>();category.items=category.items.filter(i=>{const key=i.type+'\0'+i.path;if(seen.has(key))return false;seen.add(key);return true});}
     const metadata=[recordedTimestamp(task.data.date_created,'date_created','Task creation date',task.path),recordedTimestamp(task.data.last_updated,'last_updated','Task metadata update date',task.path)].filter((t):t is RecordedTimestamp=>t!==null);
-    return {...(Array.isArray(task.data.repository_ids)?{repositoryIds:task.data.repository_ids as string[]}:{}),id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose:String(task.data.goal??(task.data.truth_basis as Record<string,unknown>|undefined)?.purpose??''),status:task.status,order:Number(task.data.order),timing:aggregateTaskTiming(task.id,plan.id,[],metadata),elapsedEstimate:taskElapsedEstimate(task,artifacts,relationships),categories};
-   })}));
-  return [{id:plan.id,path:plan.path,specificationId:specification.id,title:plan.title,status:plan.status,ordering:'canonical' as const,phases}];
+    const taskAcceptedArtifacts=taskBound.filter(a=>a.family==='accepted-task-result');
+    const taskReviewArtifacts=taskBound.filter(a=>a.family==='implementation-review');
+    const taskResultArtifacts=taskBound.filter(a=>a.family==='executor-result');
+    const latestAccepted=latestArtifact(taskAcceptedArtifacts);
+    const latestReview=latestArtifact(taskReviewArtifacts);
+    const latestResult=latestArtifact(taskResultArtifacts);
+    const reviews=[...taskReviewArtifacts].sort((a,b)=>String(b.data.last_updated??b.data.date_created??'').localeCompare(String(a.data.last_updated??a.data.date_created??''))||b.path.localeCompare(a.path)).map(reviewSummaryOf);
+    const latestReviewSummary=latestReview?reviewSummaryOf(latestReview):null;
+    const acceptedResult=latestAccepted?acceptedResultOf(latestAccepted):null;
+    const executionBinding=bindingsByPlanTask.get(plan.id+'\0'+task.id)??null;
+    const bindingSummary=formatBindingSummary(executionBinding);
+    const resState=typeof latestResult?.data.result_state==='string'?latestResult.data.result_state:'';
+    const revVerdict=latestReviewSummary?.verdict??'';
+    const ownState=executionBinding?.ownershipState??'';
+    let acceptanceStatus:TaskAcceptanceStatus='pending';
+    if(acceptedResult)acceptanceStatus='accepted';
+    else if(resState==='blocked'||revVerdict==='repair'||revVerdict==='blocked')acceptanceStatus='blocked';
+    else if(resState==='completed'||resState==='implemented')acceptanceStatus='completed';
+    else if(['active','repair_owned','rereview_owned','releasable'].includes(ownState)||resState==='partial'||task.status==='in_progress')acceptanceStatus='in-progress';
+    addStageCount(phaseCounts,acceptanceStatus);
+    addStageCount(planCounts,acceptanceStatus);
+    const purpose=String(task.data.goal??(task.data.truth_basis as Record<string,unknown>|undefined)?.purpose??'');
+    const steps=stringList(task.data.steps);
+    const acceptance=stringList(task.data.completion_criteria);
+    const validation=validationEntries(task.data.validation);
+    const dependsOn=stringList(task.data.depends_on);
+    const targetFiles=stringList(task.data.target_files);
+    const sourceFiles=stringList(task.data.source_files);
+    return {
+     ...(Array.isArray(task.data.repository_ids)?{repositoryIds:task.data.repository_ids as string[]}:{}),
+     id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose,objective:purpose,status:task.status,order:Number(task.data.order),
+     steps,acceptance,completionCriteria:acceptance,validation,dependsOn,targetFiles,sourceFiles,
+     reviewStatus:latestReviewSummary?.verdict??null,reviewSummary:latestReviewSummary?.summary??null,reviews,
+     acceptanceStatus,acceptedResult,executionBinding,bindingSummary,
+     timing:aggregateTaskTiming(task.id,plan.id,[],metadata),
+     elapsedEstimate:taskElapsedEstimate(task,taskAcceptedArtifacts,taskIdEdgesByTarget.get(task.path)??[]),
+     categories,
+    };
+   });
+   return {id:phase.id,path:phase.path,title:phase.title,status:phase.status,order:Number(phase.data.order),stageCounts:phaseCounts,tasks};
+  });
+  return [{id:plan.id,path:plan.path,specificationId:specification.id,title:plan.title,status:plan.status,ordering:'canonical' as const,stageCounts:planCounts,phases}];
  });
 }
 

@@ -59,3 +59,44 @@ test('workspace overview admits the same lightweight roots as the catalog withou
   for(const operation of ['overview','specifications'] as const){const current=await selected(operation);assert.deepEqual(current.artifacts,[]);assert.ok(current.diagnostics.some(d=>d.code==='ARTIFACT_DUPLICATE'));}
  }finally{await f.clean();}
 });
+
+test('dashboard summary derives O(summary) lifecycles and attention with zero task opens and zero execution-status calls; overview/detail scope executionStatus to selected workspace only',async()=>{
+ const f=await fixture();try{
+  await f.yaml(join(f.a,'.work-bundle/orchestration/plan/active/plan-one/phase-one/task-one.task.yaml'),task('task-one','plan-one','phase-one',1,['deferred-source.ts']));
+  await f.write(join(f.a,'.work-bundle/orchestration/plan/root-plan-index.jsonl'),JSON.stringify({artifact_type:'root-plan',id:'plan-one',source_spec_id:'spec-one',status:'verified',date_created:'2026-10-01',last_updated:'2026-10-03'})+'\n');
+  await f.write(join(f.a,'.work-bundle/orchestration/plan/task-index.jsonl'),JSON.stringify({artifact_type:'task',id:'task-one',plan_id:'plan-one',phase_id:'phase-one',status:'in_progress',order:1,date_created:'2026-10-01',last_updated:'2026-10-03'})+'\n');
+  const statusCalls:string[]=[];
+  const facade=new ObservationFacade({
+   configRoot:f.config,ttlMs:0,
+   executionStatus:async(ctx)=>{
+    statusCalls.push(ctx.workspaceId);
+    return {state:'available',observedAt:'2026-11-21T00:00:00Z',plans:[],diagnostics:[]};
+   },
+  });
+  const original=fs.openSync;const paths:string[]=[];
+  fs.openSync=((...args:any[])=>{paths.push(String(args[0]));return (original as any)(...args)}) as typeof fs.openSync;
+  syncBuiltinESMExports();
+  try{
+   const dash=await facade.observe({view:'dashboard'});
+   assert.deepEqual(statusCalls,[],'dashboard summary must never invoke execution-status subprocess');
+   assert.equal(paths.filter(p=>p.endsWith('task-one.task.yaml')).length,0,'dashboard summary must never open task files');
+   const wa=dash.workspaces.find(w=>w.id==='wb-a')!;
+   assert.equal(wa.executionStatus,undefined);
+   assert.equal(wa.specLifecycles?.[0].specificationId,'spec-one');
+   assert.equal(wa.specLifecycles?.[0].stage,'executing');
+   assert.equal(wa.specLifecycles?.[0].stageCounts.inProgress,1);
+   assert.equal(wa.attention?.basis,'summary');
+   assert.equal(wa.attention?.executingCount,1);
+   assert.equal(wa.attention?.inFlightCount,1);
+  }finally{fs.openSync=original;syncBuiltinESMExports();}
+
+  const overview=await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'overview'});
+  assert.deepEqual(statusCalls,['wb-a'],'overview queries executionStatus ONLY for selected workspace');
+  assert.equal(overview.workspaces.find(w=>w.id==='wb-a')?.executionStatus?.state,'available');
+  assert.equal(overview.workspaces.find(w=>w.id==='wb-b')?.executionStatus,undefined);
+
+  const detail=await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'specifications',detail:true});
+  assert.deepEqual(statusCalls,['wb-a','wb-a'],'detail queries executionStatus ONLY for selected workspace');
+  assert.ok(detail.workspaces.find(w=>w.id==='wb-a')?.specLifecycles?.[0].specificationRecordKey);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});

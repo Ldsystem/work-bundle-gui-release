@@ -152,3 +152,90 @@ test('a lost detach response remains unknown and is reconciled through owned-pag
   assert.equal((await f.owner.call({operation:'pages'})).pages.length,0);assert.equal(page.socket.connected,true);
  }finally{await f.close();}
 });
+
+import { stringify as stringifyYaml } from 'yaml';
+import { specification } from './fixtures.ts';
+import { resolve as resolvePath } from 'node:path';
+test('workspace:invalidated broadcasts debounced notifications ONLY to authenticated subscribed sockets and cleans up watchers on disconnect/logout/expiry',async()=>{
+ const root=privateFixtureDirectory('wb-watch-present-');
+ const config=join(root,'config'),stateRoot=join(root,'private'),ws=join(root,'ws-a');
+ let now=100;
+ const write=(p:string,text:string)=>{mkdirSync(join(p,'..'),{recursive:true});writeFileSync(p,text);};
+ const toolkit=process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolvePath('../work-bundle-main');
+ write(join(ws,'.work-bundle/project.yaml'),stringifyYaml({metadata_version:4,workspace:{id:'wb-a',slug:'wb-a',mode:'single-repository'},source_repositories:[]}));
+ write(join(ws,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringifyYaml(specification('spec-one'))+'---\n# Spec\n');
+ mkdirSync(join(ws,'.work-bundle/runtime/execution/plan-1/task-1'),{recursive:true});
+ write(join(config,'bootstrap.yaml'),stringifyYaml({work_bundle_root:toolkit,project_registry:'$work_bundle_config_root/registry/projects.yaml'}));
+ write(join(config,'registry/projects.yaml'),stringifyYaml({projects:[],device_bindings:{'wb-a':{workspace_root:ws}}}));
+ const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:config,presentationStateRoot:stateRoot,clock:()=>now,ttlMs:0});
+ await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));
+ const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
+ app.auth.create('test','synthetic-long-password');
+ const tokenA=app.auth.login('test','synthetic-long-password')!;
+ const tokenB=app.auth.login('test','synthetic-long-password')!;
+ const sockets:Array<ReturnType<typeof io>>=[];
+ try{
+  // 1. Unauthenticated socket is refused and receives zero invalidation events
+  const unauthEvents:unknown[]=[];
+  const unauth=io(origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:origin}});
+  sockets.push(unauth);
+  unauth.on('workspace:invalidated',e=>unauthEvents.push(e));
+  const unauthErr=new Promise<Error>(resolve=>unauth.once('connect_error',resolve));
+  unauth.connect();
+  assert.ok(await unauthErr);
+
+  // 2. Authenticated socket A subscribes via presentation:state, socket B subscribes via workspace:subscribe
+  const eventsA:Array<{workspaceId:string;revision:string}>=[];
+  const eventsB:Array<{workspaceId:string;revision:string}>=[];
+  const sockA=io(origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:origin,Cookie:'wb_session='+tokenA}});
+  const sockB=io(origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:origin,Cookie:'wb_session='+tokenB}});
+  sockets.push(sockA,sockB);
+  sockA.on('workspace:invalidated',e=>eventsA.push(e));
+  sockB.on('workspace:invalidated',e=>eventsB.push(e));
+  const readyA=new Promise<void>(r=>sockA.once('presentation:ready',()=>r()));
+  const readyB=new Promise<void>(r=>sockB.once('presentation:ready',()=>r()));
+  sockA.connect();sockB.connect();
+  await Promise.all([readyA,readyB]);
+
+  sockA.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'specifications'});
+  sockB.emit('workspace:subscribe',{workspaceId:'wb-a'});
+  // Allow async fresh registry admission to attach watchers
+  await new Promise(r=>setTimeout(r,120));
+
+  // Burst edits under orchestration coalesce into debounced invalidation for both authenticated sockets
+  write(join(ws,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringifyYaml({...specification('spec-one'),title:'Updated 1'})+'---\n# Spec\n');
+  write(join(ws,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringifyYaml({...specification('spec-one'),title:'Updated 2'})+'---\n# Spec\n');
+  await new Promise(r=>setTimeout(r,450));
+  assert.equal(eventsA.length,1,'authenticated socket A receives debounced invalidation');
+  assert.equal(eventsB.length,1,'authenticated socket B receives debounced invalidation');
+  assert.equal(eventsA[0].workspaceId,'wb-a');
+  assert.match(eventsA[0].revision,/^[a-f0-9]{24}$/);
+  assert.equal(eventsB[0].revision,eventsA[0].revision);
+  assert.equal(unauthEvents.length,0,'unauthenticated socket must never receive workspace:invalidated');
+
+  // Execution binding change also triggers invalidation
+  write(join(ws,'.work-bundle/runtime/execution/plan-1/task-1/execution-binding.json'),JSON.stringify({state:'active'}));
+  await new Promise(r=>setTimeout(r,450));
+  assert.equal(eventsA.length,2);
+  assert.notEqual(eventsA[1].revision,eventsA[0].revision);
+
+  // 3. Logout of tokenA revokes socket A immediately; subsequent file change reaches only socket B
+  const logoutRes=await fetch(origin+'/api/auth/logout',{method:'POST',headers:{Cookie:'wb_session='+tokenA}});
+  assert.equal(logoutRes.status,200);
+  write(join(ws,'.work-bundle/project.yaml'),stringifyYaml({metadata_version:4,workspace:{id:'wb-a',slug:'wb-a-renamed',mode:'single-repository'},source_repositories:[]}));
+  await new Promise(r=>setTimeout(r,450));
+  assert.equal(eventsA.length,2,'logged-out socket must receive zero further invalidations');
+  assert.equal(eventsB.length,3,'remaining authenticated socket still receives invalidations');
+
+  // 4. Session expiry blocks socket B even before sweep fires
+  now+=9*60*60*1000;
+  write(join(ws,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringifyYaml({...specification('spec-one'),title:'After Expiry'})+'---\n# Spec\n');
+  await new Promise(r=>setTimeout(r,450));
+  assert.equal(eventsB.length,3,'expired-session socket must receive zero further invalidations');
+  assert.equal(unauthEvents.length,0);
+ }finally{
+  for(const s of sockets)s.disconnect();
+  await app.close();
+  rmSync(root,{recursive:true,force:true});
+ }
+});

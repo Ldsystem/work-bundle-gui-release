@@ -1,9 +1,9 @@
 ---
 id: work-bundle-gui-presentation
 applies_when:
-  - user asks to show or navigate a WorkBundle workspace overview or artifact as a view, or to visualize that content
-  - user explicitly requests a visual presentation through WorkBundle GUI
+  - user asks to show, navigate, or visualize a WorkBundle workspace overview or artifact in WorkBundle GUI
   - agent prepares a user-facing visual presentation of WorkBundle workspace state or artifacts
+  - agent reaches an orchestration milestone (settled specification, verified or updated plan, or major task/review milestone) while WorkBundle GUI presentation capabilities are available
 enforcement: must
 load: conditional
 requires: []
@@ -13,33 +13,31 @@ requires: []
 
 ## Purpose
 
-Use available WorkBundle GUI capabilities to present the exact workspace or artifact requested by the user. This contract applies to visual presentation; ordinary textual answers, source implementation, and headless workflows do not require GUI use.
+Present resolved WorkBundle workspaces and artifacts through available WorkBundle GUI capabilities on explicit visual requests and orchestration milestones. Ordinary textual answers, source implementation, and headless CLI workflows remain independent and never require GUI use.
 
 ## Must
 
-- Discover available WorkBundle GUI MCP capabilities and its companion skill when preparing a matching visual presentation. Use the companion for procedures and supported operations.
-- Resolve the exact registered workspace and requested artifact or view before navigating or presenting it. Confirm ambiguous destinations before acting.
-- When a live route can present the requested content, prefer that actual view over statistics alone or a URL alone. Verify the opened view corresponds to the resolved destination before claiming presentation.
-- Present repository observations through discovered MCP repository/presentation capabilities when requested. Keep exact repository/item/commit/path selectors, independent Git facts, unknown coverage and historical task associations; open history/content only for explicit selection.
-- Present authored workspace business flows independently of specifications, and keep specification business targets separate from implementation approaches. Preserve stable semantic identities, directed conditions, evidence basis, proposed meaning and unloaded coverage. Follow exact admitted task/product references intentionally; a diagram or task link does not establish fulfillment or acceptance.
-- Present agenda entries, optional sprint grouping and contextual authored timelines through the existing read-only view when requested. Preserve exact links, independent canonical acceptance, and honest retained-history/policy observations; core CLI owns writing and settings. A ready request can proceed directly through normal execution without agenda capture.
-- Treat a confirmed live page update as sufficient delivery; no duplicate chat page, Canvas, export or embedded screenshot is required.
-- Respect separate authorization for reading, starting services, presenting views, and granting workspace access. Use ordinary sign-in for account access; never read, expose, or transfer workspace credential values.
-- If the capability, route, access, or service is unavailable, report that bounded limitation and offer an ordinary non-GUI result or explicitly authorized setup. Continue independent authorized work.
+- Discover available WorkBundle GUI MCP capabilities and its companion skill before acting; rely on the companion skill for procedures and supported parameters.
+- Proactively present the affected artifact after specification settlement, plan verification or update, and major task or review milestones when GUI presentation capabilities and grants are available.
+- Resolve the exact registered workspace, artifact, and optional section anchor before presenting. Confirm ambiguous destinations before acting.
+- Prefer zero-friction presentation surfaces when available: SEP-1865 MCP App aux-pane or auto-connecting `/p/:channelId` channels (`channelMode: "auto"`). Use manual `wbgui1.*` pairing only as ordinary-tab fallback.
+- Verify the opened or updated live view matches the resolved destination before claiming presentation. Treat a confirmed live update as sufficient delivery without duplicating pages or screenshots in chat.
+- Preserve strict read-only semantics: keep exact repository/artifact selectors, independent Git and canonical acceptance facts, separate business versus implementation flows, and honest unloaded coverage.
+- Respect separate authorization grants (`read`, `start`, `present`, `auto-present`, `live-trace`) and ordinary sign-in; never read, expose, or transfer workspace credentials.
+- If GUI capabilities, routes, grants, or services are unavailable, report the bounded limitation and continue independent core WorkBundle work without blocking.
 
 ## Must Not
 
-- Do not force startup, installation, login, or workspace grants for every artifact mention or ordinary textual answer.
-- Do not invent tool availability, registration, destinations, or successful presentation. This rule does not register MCP servers or change available tools.
-- Do not impose a semantic acceptance or workflow gate on unrelated work, bypass authorization, or blindly retry or replay a presentation after unknown delivery.
-- Do not duplicate the companion's procedural tutorial in this rule or treat skill discovery as authorization for setup or access changes.
+- Do not block core WorkBundle Main operations or force startup, installation, login, or grants for ordinary answers or headless workflows.
+- Do not invent manual copy-paste pairing steps when MCP App aux-pane or `/p/:channelId` auto-channel presentation is available.
+- Do not fabricate tool availability, destinations, or presentation success, bypass authorization, or blindly retry after unknown delivery.
+- Do not impose semantic acceptance or workflow gates from a visual link, or duplicate companion skill tutorials here.
 
 ## Validation
 
-- Confirm the request or planned output has the visual presentation intent named by an activation condition.
-- Confirm capability discovery, exact registered destination resolution, applicable action grants, and evidence of the actual presented view.
-- If presentation cannot complete, state the observed limitation and the available authorized fallback without claiming success.
+- Confirm an activation condition (visual request or orchestration milestone) and discovered GUI capability.
+- Confirm exact registered destination resolution, applicable grants, and verified live presentation or bounded fallback.
 
 ## On Violation
 
-Stop the affected GUI action, correct the destination, evidence, or authorization gap, and resume only within established grants. Report a bounded limitation when correction needs unavailable capability or user action.
+Stop the affected GUI action, correct the destination, evidence, or grant gap, and resume only within established grants. Report a bounded limitation when unavailable.

@@ -1,0 +1,573 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, writeFile, rm, symlink, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { stringify } from 'yaml';
+import {
+  PLAN_EXECUTION_STATUS_SCHEMA,
+  buildSpecLifecycles,
+  buildWorkspaceAttention,
+  countBlockingOpenQuestions,
+  readPlanExecutionStatus,
+  readPlanExecutionStatusWith,
+  validatePlanExecutionStatus,
+} from '../server/execution-status.ts';
+import { buildRelationships, buildTimelines } from '../server/orchestration.ts';
+import { ObservationFacade } from '../server/facade.ts';
+import { WorkspaceWatcher } from '../server/workspace-watcher.ts';
+import { artifact, createTaskPlanIntegrationFixture, familyCatalog, plan, phase, specification, task } from './fixtures.ts';
+import type { PlanExecutionStatusSnapshot } from '../shared/contracts.ts';
+
+function toolkitRoot(): string {
+  return process.env.WB_GUI_TEST_TOOLKIT_ROOT ?? resolve('../work-bundle-main');
+}
+
+test('readPlanExecutionStatus degrades cleanly without spawning uv when schema is absent in toolkit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-exec-status-absent-'));
+  try {
+    let spawned = 0;
+    const status = await readPlanExecutionStatusWith(
+      { toolkit: root, workspaceRoot: root, configRoot: root, workspaceId: 'wb-a' },
+      undefined,
+      () => {
+        spawned++;
+        throw new Error('must not spawn when schema absent');
+      },
+    );
+    assert.equal(status.state, 'unavailable');
+    assert.equal(status.reason, 'PLAN_EXECUTION_STATUS_UNSUPPORTED');
+    assert.deepEqual(status.plans, []);
+    assert.equal(spawned, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('validatePlanExecutionStatus enforces closed schema, workspace identity, unique plan IDs, and stage_counts sum', async () => {
+  const toolkit = toolkitRoot();
+  const hasSchema = existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA));
+  if (!hasSchema) return;
+
+  const valid = {
+    schema_version: 1,
+    workspace_id: 'wb-a',
+    observed_at: '2026-11-21T10:00:00Z',
+    plans: [
+      {
+        plan_id: 'plan-1',
+        state: 'active',
+        plan_status: 'verified',
+        source_spec_id: 'spec-1',
+        spec_status: 'verified',
+        spec_state: 'active',
+        lifecycle_stage: 'executing',
+        blocking_open_questions: 0,
+        stage_counts: { total: 3, planned: 1, in_progress: 1, completed: 0, blocked: 0, accepted: 1 },
+        active_phase_id: 'phase-1',
+        active_task_id: 'task-2',
+        bindings: [
+          {
+            task_id: 'task-2',
+            execution_id: 'exec-1',
+            repository_id: 'repo-a',
+            ownership_state: 'active',
+            current_owner: 'worker-1',
+            checkout_presence: 'present',
+            lifecycle_status: 'active',
+          },
+        ],
+        amendment_divergence: false,
+      },
+    ],
+    diagnostics: [],
+  };
+
+  const ctx = { toolkit, workspaceRoot: toolkit, configRoot: toolkit, workspaceId: 'wb-a' };
+  const parsed = await validatePlanExecutionStatus(valid, ctx);
+  assert.equal(parsed.state, 'available');
+  assert.equal(parsed.plans.length, 1);
+  assert.equal(parsed.plans[0].stageCounts.inProgress, 1);
+  assert.equal(parsed.plans[0].bindings[0].currentOwner, 'worker-1');
+
+  // Wrong workspace_id rejected
+  await assert.rejects(() => validatePlanExecutionStatus({ ...valid, workspace_id: 'wb-other' }, ctx));
+  // Duplicate plan_id rejected
+  await assert.rejects(() =>
+    validatePlanExecutionStatus({ ...valid, plans: [valid.plans[0], valid.plans[0]] }, ctx),
+  );
+  // Inconsistent stage_counts sum rejected
+  await assert.rejects(() =>
+    validatePlanExecutionStatus(
+      {
+        ...valid,
+        plans: [{ ...valid.plans[0], stage_counts: { ...valid.plans[0].stage_counts, total: 9 } }],
+      },
+      ctx,
+    ),
+  );
+  // Extra top-level property rejected (closed schema)
+  await assert.rejects(() => validatePlanExecutionStatus({ ...valid, extra: true }, ctx));
+});
+
+test('readPlanExecutionStatus runs real orch.py plan-execution-status and preserves stable snapshot revision', async () => {
+  const toolkit = toolkitRoot();
+  if (!existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA))) return;
+
+  const f = await createTaskPlanIntegrationFixture();
+  const execCheckout = join(f.root, 'checkout');
+  try {
+    await mkdir(execCheckout, { recursive: true });
+    await f.write(
+      join(f.workspace, '.work-bundle/orchestration/spec/active/spec-live.spec.md'),
+      '---\n' + stringify(specification('spec-live')) + '---\n# Live Spec\n',
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-live.plan.yaml'),
+      plan('plan-live', 'spec-live'),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-live/phase-1.phase.yaml'),
+      phase('phase-1', 'plan-live', 1, ['task-1', 'task-2']),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-live/phase-1/task-1.task.yaml'),
+      task('task-1', 'plan-live', 'phase-1', 1),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-live/phase-1/task-2.task.yaml'),
+      task('task-2', 'plan-live', 'phase-1', 2),
+    );
+    await f.write(
+      join(f.workspace, '.work-bundle/runtime/execution/plan-live/task-1/execution-binding.json'),
+      JSON.stringify({
+        workspace_id: f.workspaceId,
+        plan_id: 'plan-live',
+        task_id: 'task-1',
+        execution_id: 'exec-live-1',
+        repository_id: f.repositoryId,
+        execution_path: execCheckout,
+        ownership: {
+          binding_id: 'exec-live-1',
+          target_kind: 'isolated_worktree',
+          state: 'active',
+          original_owner: 'gui-backend',
+          current_owner: 'gui-backend',
+          reason: 'executing task-1',
+          repair_owner: null,
+          rereview_owner: null,
+          releasable: false,
+          history: [
+            {
+              transition_id: 'tr-1',
+              from: 'active',
+              to: 'active',
+              owner: 'gui-backend',
+              reason: 'initial',
+              timestamp: '2026-11-21T10:00:00Z',
+            },
+          ],
+        },
+      }),
+    );
+
+    const status = await readPlanExecutionStatus({
+      toolkit: f.toolkit,
+      workspaceRoot: f.workspace,
+      configRoot: f.config,
+      workspaceId: f.workspaceId,
+    });
+    assert.equal(status.state, 'available');
+    assert.equal(status.plans.length, 1);
+    const p = status.plans[0];
+    assert.equal(p.planId, 'plan-live');
+    assert.equal(p.sourceSpecId, 'spec-live');
+    assert.equal(p.lifecycleStage, 'executing');
+    assert.deepEqual(p.stageCounts, {
+      total: 2,
+      planned: 1,
+      inProgress: 1,
+      completed: 0,
+      blocked: 0,
+      accepted: 0,
+    });
+    assert.equal(p.activePhaseId, 'phase-1');
+    assert.equal(p.activeTaskId, 'task-1');
+    assert.equal(p.bindings.length, 1);
+    assert.equal(p.bindings[0].currentOwner, 'gui-backend');
+    assert.equal(p.bindings[0].checkoutPresence, 'present');
+
+    // Facade selected-workspace detail joins bindings, populates recordKeys, and keeps revision stable across reads
+    const facade = new ObservationFacade({ configRoot: f.config, ttlMs: 0 });
+    const first = await facade.observe({
+      view: 'workspace',
+      workspaceId: f.workspaceId,
+      operation: 'specifications',
+      detail: true,
+    });
+    await new Promise(r => setTimeout(r, 15));
+    const second = await facade.observe({
+      view: 'workspace',
+      workspaceId: f.workspaceId,
+      operation: 'specifications',
+      detail: true,
+    });
+    assert.equal(first.revision, second.revision, 'unchanged workspace revision must not churn on observedAt');
+    const ws = first.workspaces.find(w => w.id === f.workspaceId)!;
+    assert.equal(ws.executionStatus?.state, 'available');
+    assert.equal(ws.specLifecycles?.[0].stage, 'executing');
+    assert.equal(ws.specLifecycles?.[0].activeOwner, 'gui-backend');
+    assert.ok(ws.specLifecycles?.[0].activeTaskRecordKey);
+    assert.equal(ws.timelines[0].phases[0].tasks[0].executionBinding?.executionId, 'exec-live-1');
+    assert.match(ws.timelines[0].phases[0].tasks[0].bindingSummary ?? '', /gui-backend/);
+    assert.equal(ws.timelines[0].phases[0].tasks[0].acceptanceStatus, 'in-progress');
+    assert.equal(ws.timelines[0].stageCounts?.inProgress, 1);
+
+    const direct = await facade.getExecutionStatus(f.workspaceId, { planId: 'plan-live' });
+    assert.equal(direct.state, 'available');
+    assert.equal(direct.data.plans[0].planId, 'plan-live');
+  } finally {
+    await f.clean();
+  }
+});
+
+test('buildSpecLifecycles and buildWorkspaceAttention derive all lifecycle stages, urgency ordering, and counts', () => {
+  assert.equal(
+    countBlockingOpenQuestions({
+      context: {
+        questions: [
+          { id: 'OQ-1', blocking: true },
+          { id: 'OQ-2', blocking: false },
+          { id: 'OQ-3', resolved: true },
+          'Unstructured open question',
+        ],
+      },
+    }),
+    2,
+  );
+
+  const specBlocked = {
+    ...artifact('specification', 'spec-blocked', {
+      status: 'draft',
+      last_updated: '2026-11-20',
+      context: { questions: [{ id: 'OQ-1', blocking: true }] },
+    }),
+    status: 'draft',
+  };
+  const specReview = {
+    ...artifact('specification', 'spec-review', { status: 'verified', last_updated: '2026-11-21' }),
+    status: 'verified',
+  };
+  const planReview = {
+    ...artifact('root-plan', 'plan-review', { source_spec_id: 'spec-review', status: 'verified' }),
+    status: 'verified',
+  };
+  const phaseReview = artifact('phase', 'phase-1', { plan_id: 'plan-review', order: 1 });
+  const taskReview = artifact('task', 'task-1', {
+    plan_id: 'plan-review',
+    phase_id: 'phase-1',
+    order: 1,
+    __digest: 'new-digest',
+  });
+  const resReview = artifact('executor-result', 'result-1', {
+    plan_id: 'plan-review',
+    task_id: 'task-1',
+    result_state: 'completed',
+    last_updated: '2026-11-21',
+  });
+  const implReview = artifact('implementation-review', 'review-1', {
+    plan_id: 'plan-review',
+    task_id: 'task-1',
+    verdict: 'accept',
+    last_updated: '2026-11-21',
+  });
+
+  const specAccepted = {
+    ...artifact('specification', 'spec-accepted', { status: 'verified', last_updated: '2026-11-19' }),
+    status: 'verified',
+  };
+  const planAccepted = {
+    ...artifact('root-plan', 'plan-accepted', { source_spec_id: 'spec-accepted', status: 'verified' }),
+    status: 'verified',
+  };
+  const phaseAccepted = artifact('phase', 'phase-a', { plan_id: 'plan-accepted', order: 1 });
+  const taskAccepted = artifact('task', 'task-a', {
+    plan_id: 'plan-accepted',
+    phase_id: 'phase-a',
+    order: 1,
+    __digest: 'amended-digest',
+  });
+  const accAccepted = artifact('accepted-task-result', 'accepted-a', {
+    plan_id: 'plan-accepted',
+    task_id: 'task-a',
+    authority_identity: { id: 'task-a', sha256: 'original-digest' },
+    accepted_at: '2026-11-19T12:00:00Z',
+  });
+
+  const specArchived = {
+    ...artifact('specification', 'spec-archived', { status: 'verified', last_updated: '2026-10-01' }),
+    status: 'verified',
+    lifecycle: 'archived',
+  };
+  const specDraft = {
+    ...artifact('specification', 'spec-draft', { status: 'draft', last_updated: '2026-11-18' }),
+    status: 'draft',
+  };
+  const tpActive = {
+    ...artifact('task-plan', 'tp-active', { status: 'active', last_updated: '2026-11-21' }),
+    status: 'active',
+  };
+  const tpCompleted = {
+    ...artifact('task-plan', 'tp-done', { status: 'completed', last_updated: '2026-11-20' }),
+    status: 'completed',
+  };
+
+  const artifacts = [
+    specBlocked,
+    specReview,
+    planReview,
+    phaseReview,
+    taskReview,
+    resReview,
+    implReview,
+    specAccepted,
+    planAccepted,
+    phaseAccepted,
+    taskAccepted,
+    accAccepted,
+    specArchived,
+    specDraft,
+    tpActive,
+    tpCompleted,
+  ];
+
+  const lifecycles = buildSpecLifecycles(artifacts);
+  const byId = new Map(lifecycles.map(s => [s.specificationId, s]));
+  assert.equal(byId.get('spec-blocked')?.stage, 'blocked');
+  assert.equal(byId.get('spec-blocked')?.blockingOpenQuestions, 1);
+  assert.equal(byId.get('spec-review')?.stage, 'reviewing');
+  assert.deepEqual(byId.get('spec-review')?.reviewTaskIds, ['task-1']);
+  assert.equal(byId.get('spec-accepted')?.stage, 'accepted');
+  assert.equal(byId.get('spec-accepted')?.amendmentDivergence, true);
+  assert.equal(byId.get('spec-archived')?.stage, 'archived');
+  assert.equal(byId.get('spec-draft')?.stage, 'drafting');
+
+  const attention = buildWorkspaceAttention({
+    lifecycles,
+    taskPlans: [tpActive, tpCompleted],
+    recentOutcomes: [
+      {
+        id: 'accepted-a',
+        family: 'accepted-task-result',
+        title: 'accepted-a',
+        verdictOrStatus: 'accepted',
+        recordedAt: '2026-11-19T12:00:00Z',
+      },
+    ],
+    basis: 'detail',
+  });
+  assert.equal(attention.blockedCount, 1);
+  assert.equal(attention.reviewingCount, 1);
+  assert.equal(attention.executingCount, 1);
+  assert.equal(attention.activeTaskPlans, 1);
+  assert.equal(attention.blockingOpenQuestions, 1);
+  assert.deepEqual(
+    attention.items.map(i => i.id),
+    ['spec-blocked', 'spec-review', 'tp-active', 'spec-draft'],
+  );
+  assert.equal(attention.recentOutcomes.length, 1);
+});
+
+test('buildTimelines populates rich TimelineTask metadata, reviews, acceptance, bindings, and rollups', () => {
+  const spec = artifact('specification', 'spec-1');
+  const p = artifact('root-plan', 'plan-1', { source_spec_id: 'spec-1', phase_index: [{ id: 'phase-1', order: 1 }] });
+  const ph = artifact('phase', 'phase-1', {
+    plan_id: 'plan-1',
+    order: 1,
+    task_index: [
+      { id: 'task-1', order: 1 },
+      { id: 'task-2', order: 2 },
+    ],
+  });
+  const t1 = artifact('task', 'task-1', {
+    plan_id: 'plan-1',
+    phase_id: 'phase-1',
+    order: 1,
+    truth_basis: { purpose: 'Deliver contracts' },
+    steps: ['Define types', 'Add tests'],
+    completion_criteria: ['Typecheck passes', 'Tests pass'],
+    validation: [{ id: 'VAL-1', kind: 'process', expected: 'Exit 0', process: { argv: ['pnpm', 'run', 'test:server'] } }],
+    depends_on: [],
+    target_files: ['shared/contracts.ts'],
+    source_files: ['server/orchestration.ts'],
+  });
+  const t2 = artifact('task', 'task-2', {
+    plan_id: 'plan-1',
+    phase_id: 'phase-1',
+    order: 2,
+    goal: 'Wire watcher',
+    depends_on: ['task-1'],
+    target_files: ['server/workspace-watcher.ts'],
+  });
+  const rev = {
+    ...artifact('implementation-review', 'review-1', {
+      plan_id: 'plan-1',
+      task_id: 'task-1',
+      verdict: 'accept',
+      summary: 'Clean contracts',
+      findings: [],
+      last_updated: '2026-11-21',
+    }),
+    contentRef: 'a'.repeat(32),
+  };
+  const acc = {
+    ...artifact('accepted-task-result', 'accepted-1', {
+      plan_id: 'plan-1',
+      task_id: 'task-1',
+      executor_result: { id: 'result-1', sha256: 'd'.repeat(64) },
+      implementation_review: { id: 'review-1', sha256: 'e'.repeat(64) },
+      started_at: '2026-11-21T10:00:00Z',
+      accepted_at: '2026-11-21T10:05:00Z',
+      product_sha256: 'b'.repeat(64),
+      knowledge_action: 'none',
+    }),
+    schemaVersion: 3,
+    contentRef: 'c'.repeat(32),
+  };
+  const rows = [spec, p, ph, t1, t2, rev, acc];
+  const graph = buildRelationships(rows, familyCatalog);
+  graph.relationships.push(
+    { source: rev.path, target: t1.path, field: 'task_id' },
+    { source: acc.path, target: t1.path, field: 'task_id' },
+  );
+
+  const execStatus: PlanExecutionStatusSnapshot = {
+    state: 'available',
+    observedAt: '2026-11-21T10:06:00Z',
+    plans: [
+      {
+        planId: 'plan-1',
+        state: 'active',
+        planStatus: 'verified',
+        sourceSpecId: 'spec-1',
+        specStatus: 'verified',
+        specState: 'active',
+        lifecycleStage: 'executing',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 2, planned: 0, inProgress: 1, completed: 0, blocked: 0, accepted: 1 },
+        activePhaseId: 'phase-1',
+        activeTaskId: 'task-2',
+        bindings: [
+          {
+            taskId: 'task-2',
+            executionId: 'exec-2',
+            repositoryId: 'work-bundle-gui',
+            ownershipState: 'active',
+            currentOwner: 'gui-backend',
+            checkoutPresence: 'present',
+            lifecycleStatus: 'active',
+          },
+        ],
+        amendmentDivergence: false,
+      },
+    ],
+    diagnostics: [],
+  };
+
+  const timelines = buildTimelines(rows, graph.relationships, execStatus);
+  assert.equal(timelines.length, 1);
+  assert.deepEqual(timelines[0].stageCounts, {
+    total: 2,
+    planned: 0,
+    inProgress: 1,
+    completed: 0,
+    blocked: 0,
+    accepted: 1,
+  });
+  const [first, second] = timelines[0].phases[0].tasks;
+  assert.equal(first.objective, 'Deliver contracts');
+  assert.deepEqual(first.steps, ['Define types', 'Add tests']);
+  assert.deepEqual(first.acceptance, ['Typecheck passes', 'Tests pass']);
+  assert.equal(first.validation?.[0].id, 'VAL-1');
+  assert.equal(first.validation?.[0].mechanism, 'pnpm run test:server');
+  assert.deepEqual(first.targetFiles, ['shared/contracts.ts']);
+  assert.equal(first.reviewStatus, 'accept');
+  assert.equal(first.reviewSummary, 'Clean contracts');
+  assert.equal(first.reviews?.length, 1);
+  assert.equal(first.acceptanceStatus, 'accepted');
+  assert.equal(first.acceptedResult?.id, 'accepted-1');
+
+  assert.equal(second.objective, 'Wire watcher');
+  assert.deepEqual(second.dependsOn, ['task-1']);
+  assert.equal(second.acceptanceStatus, 'in-progress');
+  assert.equal(second.executionBinding?.executionId, 'exec-2');
+  assert.match(second.bindingSummary ?? '', /active · work-bundle-gui · gui-backend/);
+});
+
+test('WorkspaceWatcher debounces burst edits, ref-counts subscribers, rejects symlinks, and ignores credentials', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'wb-watcher-unit-')));
+  const ws = join(root, 'ws');
+  const linked = join(root, 'linked');
+  try {
+    await mkdir(join(ws, '.work-bundle/orchestration/spec/active'), { recursive: true });
+    await mkdir(join(ws, '.work-bundle/runtime/execution/plan-1/task-1'), { recursive: true });
+    await mkdir(join(ws, 'credentials'), { recursive: true });
+    await writeFile(join(ws, '.work-bundle/project.yaml'), 'metadata_version: 4\n');
+    await symlink(ws, linked);
+
+    const events: Array<{ workspaceId: string; revision: string; subscribers: readonly string[] }> = [];
+    const watcher = new WorkspaceWatcher({
+      debounceMs: 180,
+      onInvalidate(event, subscribers) {
+        events.push({ ...event, subscribers });
+      },
+    });
+    try {
+      // Symlinked workspace root must be rejected
+      assert.equal(watcher.subscribe('client-1', 'wb-link', linked), false);
+      assert.equal(watcher.activeWatcherCount(), 0);
+
+      assert.equal(watcher.subscribe('client-1', 'wb-a', ws), true);
+      assert.equal(watcher.subscribe('client-2', 'wb-a', ws), true);
+      assert.ok(watcher.activeWatcherCount() >= 2);
+      // Allow OS FSEvents stream to register before writing
+      await new Promise(r => setTimeout(r, 150));
+
+      // Burst writes under orchestration debounce into a single notification
+      await writeFile(join(ws, '.work-bundle/orchestration/spec/active/a.yaml'), 'v: 1\n');
+      await writeFile(join(ws, '.work-bundle/orchestration/spec/active/a.yaml'), 'v: 2\n');
+      await writeFile(join(ws, '.work-bundle/orchestration/spec/active/b.yaml'), 'v: 3\n');
+
+      await new Promise(r => setTimeout(r, 450));
+      assert.equal(events.length, 1, 'burst writes should coalesce into one debounced invalidation');
+      assert.equal(events[0].workspaceId, 'wb-a');
+      assert.match(events[0].revision, /^[a-f0-9]{24}$/);
+      assert.deepEqual([...events[0].subscribers].sort(), ['client-1', 'client-2']);
+      assert.ok(!events[0].revision.includes(ws), 'revision must be opaque and never leak paths');
+
+      // Execution binding change also invalidates
+      await writeFile(join(ws, '.work-bundle/runtime/execution/plan-1/task-1/execution-binding.json'), '{"ok":true}');
+      await new Promise(r => setTimeout(r, 450));
+      assert.equal(events.length, 2);
+      assert.notEqual(events[1].revision, events[0].revision);
+
+      // Credentials write outside watched subtrees produces zero events
+      await writeFile(join(ws, 'credentials/credentials.yaml'), 'SYNTHETIC_SECRET');
+      await new Promise(r => setTimeout(r, 300));
+      assert.equal(events.length, 2);
+
+      // Ref-counting: removing client-1 keeps watcher alive; removing client-2 disposes all watchers
+      watcher.unsubscribeClient('client-1');
+      assert.ok(watcher.activeWatcherCount() >= 2);
+      watcher.unsubscribeClient('client-2');
+      assert.equal(watcher.activeWatcherCount(), 0);
+      assert.deepEqual(watcher.watchedWorkspaceIds(), []);
+    } finally {
+      watcher.close();
+      assert.equal(watcher.activeWatcherCount(), 0);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

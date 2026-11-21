@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { parse } from 'yaml';
 import { safeRead, safeDirectory, ContentStore } from './safe-read.ts';
-import { loadCatalog, readOrchestration, buildTimelines, buildActivityRoots, indexedActivity, readPlanSpanIndex, type SourceMember, type Catalog } from './orchestration.ts';
+import { loadCatalog, readOrchestration, buildTimelines, buildActivityRoots, indexedActivity, readPlanIndexSummary, type SourceMember, type Catalog } from './orchestration.ts';
+import { buildSpecLifecycles, buildWorkspaceAttention, extractRecentOutcomesFromArtifacts, readPlanExecutionStatus, type PlanExecutionStatusContext, type PlanExecutionStatusReader } from './execution-status.ts';
 import {activityTimestamp,projectionFor,type BrowserObservation} from '../shared/observation.ts';
 import { readRules, readNotes, readDefects, markDuplicateRules } from './indexes.ts';
 import { readCredentials } from './credentials.ts';
@@ -20,6 +21,7 @@ export interface ReaderOptions {
  deviceBoundOnly?:boolean;
  repository?:RepositoryServiceOptions;
  semantic?:{read?:FlowCoreRead};
+ executionStatus?:PlanExecutionStatusReader;
 }
 function registryIdentities(raw:any,id?:string):Set<string>{return new Set([id,raw?.id,raw?.workspace_id,raw?.slug,raw?.name,...(Array.isArray(raw?.aliases)?raw.aliases:[])].filter((value):value is string=>typeof value==='string'&&value.length>0))}
 function screenedMetadata(value:unknown,remote=false):unknown {
@@ -57,10 +59,11 @@ async function repository(id:string,path:unknown):Promise<Repository>{if(typeof 
 export class SnapshotReader {
  readonly store:ContentStore;readonly configRoot:string;private allowed?:Set<string>;private roots=new Map<string,string>();// scope roots are internal only
  private deviceBoundOnly:boolean;private contexts=new WeakMap<Snapshot,{store:ContentStore;roots:Map<string,string>;catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>}>();
- private ttlMs:number;private cache?:{at:number;value:Snapshot};private pending?:Promise<Snapshot>;
+ private ttlMs:number;private cache?:{at:number;value:Snapshot};private pending?:Promise<Snapshot>;private executionStatusReader:PlanExecutionStatusReader;
  /** Global invocation rows are readable only by an unrestricted browser reader. */
  get globalInvocations():boolean{return !(this.allowed||this.deviceBoundOnly)}
- constructor(options:ReaderOptions={}){this.deviceBoundOnly=options.deviceBoundOnly??false;this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.store=options.store??new ContentStore();this.configRoot=options.configRoot??join(homedir(),'.work-bundle');this.ttlMs=options.ttlMs??3000}
+ constructor(options:ReaderOptions={}){this.deviceBoundOnly=options.deviceBoundOnly??false;this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.store=options.store??new ContentStore();this.configRoot=options.configRoot??join(homedir(),'.work-bundle');this.ttlMs=options.ttlMs??3000;this.executionStatusReader=options.executionStatus??readPlanExecutionStatus}
+ readExecutionStatus(context:PlanExecutionStatusContext,signal?:AbortSignal){return this.executionStatusReader(context,signal)}
  async snapshot(workspaceId?:string,request?:BrowserObservation|'registry'):Promise<Snapshot>{
   if(this.deviceBoundOnly||workspaceId!==undefined||request!==undefined){
    // Scoped admission stays fresh without rebuilding unrelated workspace data.
@@ -83,18 +86,26 @@ export class SnapshotReader {
  if(kind==='registry'){roots.set(id,c.root);workspaces.push({...unavailable(id,String(raw.workspace.slug??c.slug),''),available:true,reason:undefined,projection:kind,metadata:metadataProjection(raw)});continue;}
  const members:SourceMember[]=raw.source_repositories.flatMap((repo:any)=>{const local=localRoot(repo);return typeof local==='string'?[{id:String(repo.id),root:local,prefix:repo.workspace_binding?.type==='member'?String(repo.workspace_binding.name):''}]:[]});
  const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=kind==='detail'||kind==='overview'||kind==='credentials';
- const [graph,notes,localRules,repositories,credentials,ordering,planSpans]=await Promise.all([
- graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,includeTaskPlans:summary||kind==='specifications',expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[]}),
+ const selectedWorkspace=request!==undefined&&request!=='registry'&&request.view==='workspace'&&request.workspaceId===id;
+ const loadExecutionStatus=selectedWorkspace&&(kind==='overview'||kind==='detail');
+ const [graph,notes,localRules,repositories,credentials,ordering,planIndex,executionStatus]=await Promise.all([
+ graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,includeTaskPlans:summary||kind==='specifications',expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[],blockingQuestions:new Map<string,number>()}),
  notesLoaded?readNotes(c.root,store,kind!=='knowledge'&&kind!=='detail'):Promise.resolve({notes:[],diagnostics:[],available:false}),
  rulesLoaded?readScope(c.root,'.work-bundle/rules/index.yaml','workspace',id):Promise.resolve({rules:[],available:false,diagnostics:[]}),
  summary||kind==='detail'?Promise.all(raw.source_repositories.map((repo:any)=>repository(String(repo.id),localRoot(repo)))):Promise.resolve([]),
  credentialsLoaded?readCredentials(c.root,id):Promise.resolve({state:'unavailable' as const,reason:'Credential index not loaded for this view',entries:[]}),
  summary?indexedActivity(c.root,loaded.catalog):Promise.resolve({date:undefined,incomplete:false}),
- graphLoaded?readPlanSpanIndex(c.root,loaded.catalog):Promise.resolve(new Map<string,{start:string;end:string}>())]);
+ graphLoaded?readPlanIndexSummary(c.root,loaded.catalog):Promise.resolve({spans:new Map<string,{start:string;end:string}>(),planHints:new Map(),recentOutcomes:[]}),
+ loadExecutionStatus?this.executionStatusReader({toolkit,workspaceRoot:c.root,configRoot:this.configRoot,workspaceId:id}):Promise.resolve(undefined)]);
  let indexedActivityAt=ordering.date;
  if(summary)for(const note of notes.notes)for(const key of ['created_at','updated_at']){const date=note.metadata[key];if(typeof date==='string'&&Number.isFinite(activityTimestamp(date))&&(!indexedActivityAt||activityTimestamp(date)>activityTimestamp(indexedActivityAt)))indexedActivityAt=date;}
- const visible=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...localRules.rules]);const specifications=graph.artifacts.filter(a=>['specification','outline-specification'].includes(a.family));const activityRoots=graphLoaded?buildActivityRoots(graph.artifacts,planSpans):undefined;const specCount={active:specifications.filter(a=>a.lifecycle==='active'&&a.status!=='superseded').length,archived:specifications.filter(a=>a.lifecycle==='archived').length,superseded:specifications.filter(a=>a.lifecycle!=='archived'&&a.status==='superseded').length,total:specifications.length};const dated=specifications.filter(a=>typeof a.data.last_updated==='string').sort((a,b)=>String(b.data.last_updated).localeCompare(String(a.data.last_updated))||a.id.localeCompare(b.id));const commits=repositories.flatMap(r=>r.latestCommit?[r.latestCommit]:[]).filter(r=>Number.isFinite(Date.parse(r.date))).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const activity=new Map<string,number>();for(const s of specifications)if(typeof s.data.date_created==='string')activity.set(s.data.date_created,(activity.get(s.data.date_created)??0)+1);
- roots.set(id,c.root);workspaces.push({id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,...(activityRoots?{activityRoots}:{}),artifacts:kind==='summary'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships):[],notes:summary?[]:notes.notes,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]});}catch{workspaces.push(unavailable(c.id,c.slug,'Workspace metadata unavailable, unsupported, or inconsistent with device binding'))}}
+ const visible=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...localRules.rules]);const specifications=graph.artifacts.filter(a=>['specification','outline-specification'].includes(a.family));const activityRoots=graphLoaded?buildActivityRoots(graph.artifacts,planIndex.spans):undefined;
+ const specLifecycles=graphLoaded?buildSpecLifecycles(graph.artifacts,graph.relationships,{executionStatus,blockingQuestionsByPath:graph.blockingQuestions,planIndexHints:kind==='detail'?undefined:planIndex.planHints}):undefined;
+ const attentionBasis=kind==='detail'?'detail':kind==='overview'?'overview':'summary';
+ const recentOutcomes=kind==='detail'?extractRecentOutcomesFromArtifacts(graph.artifacts):planIndex.recentOutcomes;
+ const attention=graphLoaded&&specLifecycles?buildWorkspaceAttention({lifecycles:specLifecycles,taskPlans:graph.artifacts.filter(a=>a.family==='task-plan'),recentOutcomes,basis:attentionBasis}):undefined;
+ const specCount={active:specifications.filter(a=>a.lifecycle==='active'&&a.status!=='superseded').length,archived:specifications.filter(a=>a.lifecycle==='archived').length,superseded:specifications.filter(a=>a.lifecycle!=='archived'&&a.status==='superseded').length,total:specifications.length};const dated=specifications.filter(a=>typeof a.data.last_updated==='string').sort((a,b)=>String(b.data.last_updated).localeCompare(String(a.data.last_updated))||a.id.localeCompare(b.id));const commits=repositories.flatMap(r=>r.latestCommit?[r.latestCommit]:[]).filter(r=>Number.isFinite(Date.parse(r.date))).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const activity=new Map<string,number>();for(const s of specifications)if(typeof s.data.date_created==='string')activity.set(s.data.date_created,(activity.get(s.data.date_created)??0)+1);
+ roots.set(id,c.root);workspaces.push({id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,...(activityRoots?{activityRoots}:{}),...(specLifecycles?{specLifecycles}:{}),...(attention?{attention}:{}),...(executionStatus?{executionStatus}:{}),artifacts:kind==='summary'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships,executionStatus):[],notes:summary?[]:notes.notes,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]});}catch{workspaces.push(unavailable(c.id,c.slug,'Workspace metadata unavailable, unsupported, or inconsistent with device binding'))}}
  const rules=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...workspaces.flatMap(w=>w.rules.filter(r=>r.scope==='workspace'))]);return this.finish({workspaces:workspaceId===undefined?workspaces:workspaces.filter(w=>w.id===workspaceId),rules,defects:defects.defects,invocations,contracts:{catalog:loaded.catalog.catalog_id,families:loaded.catalog.families.filter(f=>f.anchor==='workspace_root').map(f=>({family:f.name,schema:f.schema.id}))},diagnostics},roots,bindingRoots);
  }
  toolkitFor(snapshot:Snapshot):string|undefined{return this.contexts.get(snapshot)?.toolkit}
@@ -104,7 +115,9 @@ export class SnapshotReader {
  workspaceRoot(id:string,snapshot?:Snapshot):string|undefined{return (snapshot?this.contexts.get(snapshot)?.roots:this.roots)?.get(id)}
  private finish(data:Omit<Snapshot,'revision'|'capturedAt'>,roots:ReadonlyMap<string,string>,bindingRoots:readonly [string,string|null][]):Snapshot{
   // Include unavailable binding identities too, without admitting or exposing their locators.
-  const revision=createHash('sha256').update(JSON.stringify([data,[...roots],bindingRoots])).digest('hex').slice(0,24);
+  // Exclude wall-clock executionStatus.observedAt so unchanged workspaces keep a stable revision.
+  const stable={...data,workspaces:data.workspaces.map(w=>w.executionStatus?{...w,executionStatus:{...w.executionStatus,observedAt:undefined}}:w)};
+  const revision=createHash('sha256').update(JSON.stringify([stable,[...roots],bindingRoots])).digest('hex').slice(0,24);
   return {...data,revision,capturedAt:new Date().toISOString()};
  }
 }

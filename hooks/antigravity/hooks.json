@@ -1,0 +1,24 @@
+{
+  "work-bundle-gui-presentation": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./remind-presentation.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./remind-presentation.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

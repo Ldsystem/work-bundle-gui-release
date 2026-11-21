@@ -23,7 +23,8 @@
     "account:source": "tsx server/account.ts",
     "build:package": "tsx scripts/build-package.ts",
     "install:skill": "node lib/scripts/install-skill.js",
-    "test:package": "tsx --test tests/package.test.ts tests/skill-installer.test.ts",
+    "test:package": "tsx --test tests/package.test.ts tests/skill-installer.test.ts tests/rule-installer.test.ts",
+    "test:runtime": "tsx --test tests/runtime.test.ts tests/runtime-consumers.test.ts",
     "test:interaction": "tsx --test tests/interaction.test.ts tests/presentation.test.ts tests/mcp-tools.test.ts tests/mcp-grant.test.ts"
   },
   "dependencies": {
