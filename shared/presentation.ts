@@ -1,19 +1,23 @@
 import * as z from 'zod/v4';
-import { contentRefSchema,recordKeySchema,selectionSchema,workspaceIdSchema,workspaceViewSchema,repositorySelectionFields,validRepositoryTarget,flowSelectionFields,validFlowTarget } from './navigation.ts';
+import { contentRefSchema,recordKeySchema,selectionSchema,sectionAnchorSchema,workspaceIdSchema,workspaceViewSchema,repositorySelectionFields,validRepositoryTarget,flowSelectionFields,validFlowTarget } from './navigation.ts';
 
 const error='INVALID_ARGUMENTS';
 export const presentationClientIdSchema=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[A-Za-z0-9_-]+$/,{error});
-export const presentationTargetSchema=z.strictObject({recordKey:recordKeySchema.optional(),contentRef:contentRefSchema.optional(),...repositorySelectionFields,...flowSelectionFields},{error})
+export const channelModeSchema=z.enum(['auto','pageHandle'],{error});
+export type ChannelMode=z.output<typeof channelModeSchema>;
+export const presentationTargetSchema=z.strictObject({recordKey:recordKeySchema.optional(),contentRef:contentRefSchema.optional(),section:sectionAnchorSchema.optional(),...repositorySelectionFields,...flowSelectionFields},{error})
  .refine(target=>(target.recordKey===undefined||target.contentRef===undefined)&&validRepositoryTarget(target),{error});
 export const presentationInputSchema=z.strictObject({
  workspaceId:workspaceIdSchema,
  view:workspaceViewSchema,
  recordKey:recordKeySchema.optional(),
  contentRef:contentRefSchema.optional(),
+ section:sectionAnchorSchema.optional(),
  ...repositorySelectionFields,
  ...flowSelectionFields,
+ channelMode:channelModeSchema.optional(),
  pageHandle:z.string({error}).regex(/^[a-f0-9]{32}$/,{error}).optional(),
-},{error}).refine(input=>(input.recordKey===undefined||input.contentRef===undefined)&&validRepositoryTarget(input)&&validFlowTarget({...input,workspaceView:input.view})&&(!input.repositoryId||input.view==='repository')&&(input.view!=='repository'||!input.recordKey&&!input.contentRef)&&(input.view!=='flows'||!input.recordKey&&!input.contentRef),{error});
+},{error}).refine(input=>(input.recordKey===undefined||input.contentRef===undefined)&&!(input.channelMode==='auto'&&input.pageHandle!==undefined)&&validRepositoryTarget(input)&&validFlowTarget({...input,workspaceView:input.view})&&(!input.repositoryId||input.view==='repository')&&(input.view!=='repository'||!input.recordKey&&!input.contentRef)&&(input.view!=='flows'||!input.recordKey&&!input.contentRef),{error});
 export type PresentationInput=z.output<typeof presentationInputSchema>;
 export type PresentationTarget=z.output<typeof presentationTargetSchema>;
 export const presentationSelectionSchema=selectionSchema.safeExtend({workspaceView:workspaceViewSchema});

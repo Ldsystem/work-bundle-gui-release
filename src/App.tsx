@@ -21,7 +21,7 @@ import { useTheme } from './theme.ts';
 import type { PresentationSelection, PresentationDelivery } from '../shared/presentation.ts';
 import { connectPresentationPage, LatestNavigation, resolvePresentation, type NavigationRequest, type ResolvedPresentation } from './presentation.ts';
 import {InteractionStatus} from './components/InteractionStatus.tsx';
-import type {InteractionState} from '../shared/interaction.ts';
+import {parseChannelPath,type InteractionState} from '../shared/interaction.ts';
 const SemanticFlowController=lazy(()=>import('./components/flows/SemanticFlowController.tsx'));
 const KnowledgeScene=lazy(()=>import('./components/KnowledgeScene.tsx'));
 const operationMeta:Record<(typeof QUICK_OPERATIONS)[number],{label:string;icon:typeof FileText}>={flows:{label:'Business flow',icon:Network},overview:{label:'Overview',icon:LayoutDashboard},specifications:{label:'Specifications',icon:FileText},knowledge:{label:'Knowledge base',icon:BookOpen},agenda:{label:'Agenda',icon:ListTodo},rules:{label:'Visible Rules',icon:ShieldCheck},credentials:{label:'Credentials',icon:KeyRound}};
@@ -64,7 +64,7 @@ function Clock(){const [now,setNow]=useState(new Date());useEffect(()=>{const ti
 function Workspace({workspace,selection,navigate,onRead,refresh}:{workspace:WorkspaceData|undefined;selection:Selection;navigate:(p:Partial<Selection>)=>void;onRead:(t:ViewerTarget)=>void;refresh:string}){
  if(!workspace)return <div className="hud-panel panel-state"><p>Select a registered workspace.</p></div>;
  if(!workspace.available)return <div className="hud-panel panel-state"><h1>{workspace.slug}</h1><p className="warning">Unavailable · {workspace.reason??'Workspace unavailable.'}</p></div>;
- switch(selection.operation){case 'flows':return <Suspense fallback={<div className="flow-loading skeleton">Loading business flow…</div>}><SemanticFlowController workspaceId={workspace.id} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh}/></Suspense>;case 'repository':return <RepositoryController key={workspace.id} workspaceId={workspace.id} repositoryIds={repositoryOptions(workspace)} selection={selection} navigate={navigate} refresh={refresh}/>;case 'agenda':return <AgendaView key={workspace.id} workspace={workspace} selection={selection} navigate={navigate} onRead={onRead}/>;case 'specifications':return <SpecificationExplorer workspace={workspace} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh}/>;case 'knowledge':return <Suspense fallback={<div className="scene-loading skeleton">Loading knowledge scene…</div>}><KnowledgeScene key={workspace.id} notes={workspace.notes} noteId={selection.noteId} mode={selection.knowledgeView} focusedTag={selection.knowledgeTag} diagnostics={workspace.diagnostics} navigate={patch=>navigate(patch)}/></Suspense>;case 'rules':return <RulesView workspace={workspace} onRead={onRead}/>;case 'credentials':return <CredentialsView workspace={workspace}/>;default:return <Overview workspace={workspace} navigate={navigate} refresh={refresh}/>;}
+ switch(selection.operation){case 'flows':return <Suspense fallback={<div className="flow-loading skeleton">Loading business flow…</div>}><SemanticFlowController workspaceId={workspace.id} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh}/></Suspense>;case 'repository':return <RepositoryController key={workspace.id} workspaceId={workspace.id} repositoryIds={repositoryOptions(workspace)} selection={selection} navigate={navigate} refresh={refresh}/>;case 'agenda':return <AgendaView key={workspace.id} workspace={workspace} selection={selection} navigate={navigate} onRead={onRead}/>;case 'specifications':return <SpecificationExplorer workspace={workspace} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh} section={selection.section||undefined}/>;case 'knowledge':return <Suspense fallback={<div className="scene-loading skeleton">Loading knowledge scene…</div>}><KnowledgeScene key={workspace.id} notes={workspace.notes} noteId={selection.noteId} mode={selection.knowledgeView} focusedTag={selection.knowledgeTag} diagnostics={workspace.diagnostics} navigate={patch=>navigate(patch)}/></Suspense>;case 'rules':return <RulesView workspace={workspace} onRead={onRead}/>;case 'credentials':return <CredentialsView workspace={workspace}/>;default:return <Overview workspace={workspace} navigate={navigate} refresh={refresh}/>;}
 }
 function Brand(){return <div className="brand"><span className="brand-mark" aria-hidden="true"><Terminal size={20}/></span><span>WorkBundle</span></div>;}
 function ThemeToggle(){const {scheme,toggle}=useTheme();const label=scheme==='dark'?'Switch to light theme':'Switch to dark theme';return <button className="icon-button" aria-label={label} title={label} onClick={toggle}>{scheme==='dark'?<Sun size={16} aria-hidden="true"/>:<Moon size={16} aria-hidden="true"/>}</button>;}
@@ -181,11 +181,14 @@ export default function App(){
  },[navigation,commitPresentation]);
  useEffect(()=>{
   if(!session?.authenticated)return;let disposed=false;
+  const pathname=typeof window!=='undefined'?window.location.pathname:'/';
+  const channelId=parseChannelPath(pathname);
   void connectPresentationPage({
    summary:()=>({workspaceId:selectionRef.current.workspaceId,workspaceView:selectionRef.current.operation}),
    apply:applyPresentation,
    state:setInteractionState,
    cancel:()=>{navigation.cancel('PAGE_UNAVAILABLE');setLinkBusy(false);},
+   ...(channelId?{channelId,routePath:pathname}:{}),
    onWorkspaceInvalidated:event=>{
     invalidationBus.emit(event);
     if(liveRef.current&&!document.hidden&&selectionRef.current.view==='dashboard'){

@@ -4,17 +4,21 @@ import { parse } from 'yaml';
 import { safeRead } from './safe-read.ts';
 
 export function parseLaunchGrant(args:readonly string[]):void{
- let consent=false,present=false,start=false;
+ let consent=false,present=false,autoPresent=false,start=false;
  for(let i=0;i<args.length;i++){
   if(args[i]==='--grant-local-read'&&!consent){consent=true;continue}
   if(args[i]==='--grant-local-present'&&!present){present=true;continue}
+  if(args[i]==='--grant-local-auto-present'&&!autoPresent){autoPresent=true;continue}
   if(args[i]==='--grant-local-start'&&!start){start=true;continue}
   throw new Error('INVALID_GRANT');
  }
  if(!consent)throw new Error('GRANT_REQUIRED');
+ if(autoPresent&&!present)throw new Error('INVALID_GRANT');
 }
 /** Presentation is a separate, additive effect grant; reading never implies it. */
 export function hasPresentationGrant(args:readonly string[]):boolean {parseLaunchGrant(args);return args.includes('--grant-local-present')}
+/** Auto-connecting /p/:channelId presentation requires both local-present and local-auto-present grants. */
+export function hasAutoPresentGrant(args:readonly string[]):boolean {parseLaunchGrant(args);return args.includes('--grant-local-auto-present')}
 /** Starting the shared GUI never follows from read or presentation permission. */
 export function hasStartupGrant(args:readonly string[]):boolean {parseLaunchGrant(args);return args.includes('--grant-local-start')}
 /** Bootstrap/registry identity discovery only. No workspace file or reader is opened. */

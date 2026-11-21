@@ -24,11 +24,12 @@ const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,o
 const safeCodes=new Set(['FLOW_UNAVAILABLE','FLOW_READ_CANCELLED','FLOW_REFERENCE_UNAVAILABLE','WORKSPACE_UNAVAILABLE','RECORD_UNAVAILABLE','CONTENT_UNAVAILABLE','CONTENT_EXCLUDED','NOTE_EXCLUDED','CURSOR_UNAVAILABLE','COLLECTION_UNAVAILABLE','FAMILY_UNAVAILABLE','SECTION_UNAVAILABLE','INVALID_BOUND','INVALID_GIT_QUERY','TARGET_UNAVAILABLE','ORIGIN_UNAVAILABLE','HISTORY_UNAVAILABLE','VIEW_UNAVAILABLE','PRESENTATION_GRANT_REQUIRED','RUNTIME_START_GRANT_REQUIRED','RUNTIME_UNAVAILABLE','PRESENTATION_CANCELLED','PRESENTATION_EXPIRED','SPRINT_READ_UNAVAILABLE','SPRINT_READ_CANCELLED','INVALID_RANGE']);
 for(const code of repositoryReasons)safeCodes.add(code);
 safeCodes.add('PAGE_HANDLE_REQUIRED');safeCodes.add('INTERACTION_UNAVAILABLE');
+safeCodes.add('CHANNEL_NOT_OPEN');safeCodes.add('CHANNEL_REVOKED');safeCodes.add('AUTO_PRESENT_GRANT_REQUIRED');
 export interface RuntimeToolClient {
  discover(options?:{deadline?:number;signal?:AbortSignal}):Promise<{ok:true;handle:RuntimeHandle}|{ok:false;reason:string}>;
  ensure():Promise<{ok:true;handle:RuntimeHandle;status:'started'|'reused'}|{ok:false;reason:string}>;
 }
-export interface PresentationToolOptions {granted:boolean;publish?:(input:PresentationInput,destination:Observation<PresentDestination>,deadline:number,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<Observation<PresentationData>>;interact?:(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<unknown>}
+export interface PresentationToolOptions {granted:boolean;autoPresentGranted?:boolean;publish?:(input:PresentationInput,destination:Observation<PresentDestination>,deadline:number,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<Observation<PresentationData>>;interact?:(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,signal:AbortSignal|undefined,handle:RuntimeHandle)=>Promise<unknown>}
 export interface StartupToolOptions {granted:boolean}
 const failureCode=(error:unknown)=>error instanceof Error&&safeCodes.has(error.message)?error.message:'OBSERVATION_UNAVAILABLE';
 class PresentationFailure extends Error {
@@ -57,20 +58,33 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
  async function discover(options:{deadline?:number;signal?:AbortSignal}){const read=()=>runtime.discover(options);const result=options.deadline===undefined?await read():await admitPresentation(read,options.deadline,options.signal);if(!result.ok)throw new Error('RUNTIME_UNAVAILABLE');return result.handle}
  add('wb_gui_deep_link','Link exactly one admitted record/content to the discovered local GUI; browser authentication remains required.',z.strictObject({workspaceId,recordKey:recordKey.optional(),contentRef:contentRef.optional()},{error}).refine(a=>(a.recordKey!==undefined)!==(a.contentRef!==undefined),{error}),async({workspaceId,...target},context)=>{const handle=await discover({signal:context.mcpReq.signal});return facade.deepLink(workspaceId,target,handle.origin)});
  add('wb_gui_ensure_runtime','Start or reuse the shared local GUI; requires the separate local-start launch grant and does not sign in or widen workspace access.',z.strictObject({},{error}),async()=>{if(!startup.granted)throw new Error('RUNTIME_START_GRANT_REQUIRED');const result=await runtime.ensure();return result.ok?{status:result.status,origin:result.handle.origin,pid:result.handle.pid,instance_id:result.handle.instance_id}:{status:'unavailable',reason:result.reason}},{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
- add('wb_gui_present','Present an admitted workspace view on an explicitly approved pageHandle owned by this adapter. Pair first; no implicit page selection. Requires local-present launch grant.',presentationInputSchema,async (input,context)=>{
+ add('wb_gui_present','Present an admitted workspace view on an explicitly approved pageHandle owned by this adapter or an auto-connecting /p/:channelId channel when channelMode is "auto". Requires local-present (and local-auto-present for channelMode:"auto").',presentationInputSchema,async (input,context)=>{
   let publicationAttempted=false;
+  let admittedDestination:Observation<PresentDestination>|undefined;
   try{
    if(!presentation.granted)throw new Error('PRESENTATION_GRANT_REQUIRED');
-   if(!input.pageHandle)throw Error('PAGE_HANDLE_REQUIRED');
+   if(input.channelMode==='auto'){
+    if(!presentation.autoPresentGranted)throw new Error('AUTO_PRESENT_GRANT_REQUIRED');
+    if(input.pageHandle)throw new Error('INVALID_ARGUMENTS');
+   }else{
+    if(!input.pageHandle)throw Error('PAGE_HANDLE_REQUIRED');
+   }
    const deadline=Date.now()+5000,signal=context.mcpReq.signal;
    const handle=await discover({deadline,signal});
-   const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,modelId:input.modelId,nodeId:input.nodeId,flowView:input.flowView,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path},handle.origin,signal),deadline,signal);
+   const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,modelId:input.modelId,nodeId:input.nodeId,flowView:input.flowView,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path,...(input.section!==undefined?{section:input.section}:{})},handle.origin,signal),deadline,signal);
+   admittedDestination=destination;
    if(signal?.aborted)throw new Error('PRESENTATION_CANCELLED');
    if(Date.now()>=deadline)throw new Error('PRESENTATION_EXPIRED');
    if(!presentation.publish)return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PUBLISHER_UNAVAILABLE'}}};
    publicationAttempted=true;
    return await presentation.publish(input,destination,deadline,signal,handle);
-  }catch(error){throw new PresentationFailure(input.workspaceId,{status:publicationAttempted?'unknown':'not_delivered',reason:publicationAttempted?'APPLICATION_UNKNOWN':failureCode(error)},failureCode(error))}
+  }catch(error){
+   const code=failureCode(error);
+   if(code==='CHANNEL_NOT_OPEN'&&admittedDestination){
+    return {...admittedDestination,data:{...admittedDestination.data,delivery:{status:'not_delivered' as const,reason:'CHANNEL_NOT_OPEN'}}};
+   }
+   throw new PresentationFailure(input.workspaceId,{status:publicationAttempted?'unknown':'not_delivered',reason:publicationAttempted?'APPLICATION_UNKNOWN':code},code);
+  }
  },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
  async function interact(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,context:ServerContext){if(!presentation.granted)throw Error('PRESENTATION_GRANT_REQUIRED');const handle=await discover({deadline:Date.now()+5000,signal:context.mcpReq.signal});if(!presentation.interact)throw Error('INTERACTION_UNAVAILABLE');return presentation.interact(input,context.mcpReq.signal,handle);}
  add('wb_gui_prepare_attachment','Prepare an exact copied wbgui1. page reference for this isolated adapter owner. The request automatically reaches that exact authenticated page; genuine page-local approval is required. Shared adapters share one owner. No private proof enters tool I/O.',z.strictObject({workspaceId,reference:publicReferenceInput}),async(args,context)=>interact({operation:'prepare',...args},context),{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});

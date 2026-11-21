@@ -9,7 +9,7 @@ import { BrowserToolDispatcher, LIVE_PAGE_EXPIRY_META } from '../libraries/brows
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { io } from 'socket.io-client';
 import { presentationDeliverySchema, presentationSelectionSchema, type PresentationClient, type PresentationDelivery, type PresentationSelection } from '../shared/presentation.ts';
-import {interactionId,type InteractionState} from '../shared/interaction.ts';
+import {CHANNEL_ROUTE_PREFIX,channelIdSchema,interactionId,type InteractionState} from '../shared/interaction.ts';
 
 /** The admitted record chooses its view; authored reference labels do not. */
 export function planningRecordFragment(link:PlanningLink):string {if(!link.recordKey)throw new Error('TARGET_UNAVAILABLE');return encodeSelection({workspaceId:link.workspaceId,recordKey:link.recordKey})}
@@ -41,8 +41,8 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  const opaque=selectionSchema.parse(input);
  const w=snapshot.workspaces.find(workspace=>workspace.id===opaque.workspaceId);
  if(!w?.available)throw new Error('WORKSPACE_UNAVAILABLE');
- if(opaque.workspaceView==='flows'){if(opaque.modelId){if(!readers.flow)throw Error('TARGET_UNAVAILABLE');const flow=await readers.flow({workspaceId:w.id,sourceKind:'semantic-model',sourceId:opaque.modelId,view:'model',operation:opaque.nodeId?'detail':'roots',...(opaque.nodeId?{nodeId:opaque.nodeId}:{})},signal);if(flow.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'flows',modelId:opaque.modelId??'',nodeId:opaque.nodeId??''},viewer:null};}
- if(opaque.workspaceView==='repository')return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'repository',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''},viewer:null};
+ if(opaque.workspaceView==='flows'){if(opaque.modelId){if(!readers.flow)throw Error('TARGET_UNAVAILABLE');const flow=await readers.flow({workspaceId:w.id,sourceKind:'semantic-model',sourceId:opaque.modelId,view:'model',operation:opaque.nodeId?'detail':'roots',...(opaque.nodeId?{nodeId:opaque.nodeId}:{})},signal);if(flow.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'flows',section:opaque.section??'',modelId:opaque.modelId??'',nodeId:opaque.nodeId??''},viewer:null};}
+ if(opaque.workspaceView==='repository')return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'repository',section:opaque.section??'',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''},viewer:null};
  const keys=[...new Set([opaque.recordKey,opaque.specificationKey,opaque.taskKey].filter((key):key is string=>!!key))];
  const records=await Promise.all(keys.map(async key=>{
   const result=await readers.record(w.id,key,signal);
@@ -56,7 +56,7 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  const recordView=planningRecord?'agenda':record?({artifacts:'specifications',specifications:'specifications',notes:'knowledge',rules:'rules',credentials:'credentials',defects:'overview'} as const)[record.collection]:undefined;
  if(opaque.workspaceView&&((recordView&&recordView!==opaque.workspaceView)||((spec||task)&&opaque.workspaceView!=='specifications')))throw new Error('VIEW_INCOMPATIBLE');
  if(spec&&!['artifacts','specifications'].includes(spec.collection)||task&&task.family!=='task')throw new Error('TARGET_UNAVAILABLE');
- let next:Selection={...initialSelection,view:'workspace',workspaceId:w.id,operation:opaque.workspaceView??'overview',recordKey:opaque.recordKey??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',itemRef:opaque.contentRef??'',nodeId:opaque.nodeId??'',flowView:opaque.flowView??'business'};
+ let next:Selection={...initialSelection,view:'workspace',workspaceId:w.id,operation:opaque.workspaceView??'overview',section:opaque.section??'',recordKey:opaque.recordKey??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',itemRef:opaque.contentRef??'',nodeId:opaque.nodeId??'',flowView:opaque.flowView??'business'};
  if(planningRecord){
   if(!record?.path||!exactArtifact(w.artifacts,record.path,record.family??''))throw new Error('TARGET_UNAVAILABLE');
   next={...next,operation:'agenda',agendaTab:record.family==='sprint'?'sprints':'entries',artifactPath:record.path,artifactFamily:record.family??''};
@@ -146,6 +146,8 @@ export interface PresentationPageOptions {
  state?:(state:InteractionState)=>void;
  onWorkspaceInvalidated?:(event:WorkspaceInvalidationEvent)=>void;
  onReconnect?:()=>void;
+ channelId?:string;
+ routePath?:string;
 }
 export interface PresentationPageConnection {
  update:()=>void;
@@ -158,9 +160,9 @@ export interface PresentationPageConnection {
 /** GUI-specific composition; the reusable dispatcher and transport remain free of
  * workspace policy. A lost connection sends no buffered commands or navigation. */
 export async function connectPresentationPage(options:PresentationPageOptions,socket=io(DEFAULT_SOCKET_OPTIONS)):Promise<PresentationPageConnection> {
- let context='',pending:{requestRef:string;challenge:string}|undefined,controlled=false,disposed=false,preparation=0,connectCount=0;
+ let context='',pending:{requestRef:string;challenge:string}|undefined,controlled=false,disposed=false,preparation=0,connectCount=0,channelRevoked=false;
  const subscribedWorkspaces=new Set<string>();
- const state=(value:InteractionState)=>{if(controlled&&value.status!=='controlled')options.cancel();controlled=value.status==='controlled';if(value.status!=='awaiting-approval'){pending=undefined;preparation++;}options.state?.(value);};
+ const state=(value:InteractionState)=>{if(controlled&&value.status!=='controlled')options.cancel();controlled=value.status==='controlled';if(value.status!=='awaiting-approval'){pending=undefined;preparation++;}if(value.reason==='CHANNEL_REVOKED')channelRevoked=true;options.state?.(value);};
  const prepareInteraction=async(requestRef:string)=>{
   if(disposed||!context||!socket.connected||!interactionId.safeParse(requestRef).success)return {status:'unavailable'};
   const generation=++preparation;
@@ -187,7 +189,26 @@ export async function connectPresentationPage(options:PresentationPageOptions,so
  // The server routes only a public reference over this exact authenticated
  // socket. Private proof stays in this closure; approval remains a human action.
  socket.on('interaction:request',value=>{if(value&&Object.keys(value).join(',')==='requestRef')void prepareInteraction(value.requestRef);});
- socket.on('interaction:document',value=>{if(typeof value?.context==='string'){context=value.context;const {context:_private,...publicState}=value;state(publicState);}});
+ socket.on('interaction:document',value=>{
+  if(typeof value?.context==='string'){
+   context=value.context;
+   const {context:_private,...publicState}=value;
+   state(publicState);
+   const targetChannel=options.channelId;
+   const routePath=options.routePath;
+   if(targetChannel&&!channelRevoked&&!disposed&&socket.connected&&channelIdSchema.safeParse(targetChannel).success&&routePath===CHANNEL_ROUTE_PREFIX+targetChannel){
+    const activeContext=context;
+    void socket.timeout(5000).emitWithAck('interaction:attach-channel',{context:activeContext,channelId:targetChannel,routePath}).then((result:InteractionState)=>{
+     if(disposed||context!==activeContext)return;
+     if(result?.status==='controlled'){state(result);}
+     else if(result?.status==='unavailable'){
+      if(result.reason==='CHANNEL_REVOKED')channelRevoked=true;
+      state({...publicState,status:'available',mode:'channel',channelId:targetChannel,reason:result.reason});
+     }
+    }).catch(()=>{});
+   }
+  }
+ });
  socket.on('interaction:state',state);
  socket.on('workspace:invalidated',value=>{
   if(disposed||!value||typeof value!=='object')return;
@@ -229,7 +250,7 @@ export async function connectPresentationPage(options:PresentationPageOptions,so
    if(socket.connected)socket.emit('workspace:unsubscribe',{workspaceId});
   },
   approve:async(requestRef,approved)=>{if(!pending||pending.requestRef!==requestRef||!context)throw Error('ATTACHMENT_UNAVAILABLE');const proof=pending;const result=await socket.timeout(5000).emitWithAck('interaction:approve',{context,requestRef,challenge:proof.challenge,approved});if(result.status!=='confirmed')throw Error('ATTACHMENT_UNAVAILABLE');if(pending===proof)pending=undefined;},
-  detach:async()=>{options.cancel();const result=await socket.timeout(5000).emitWithAck('interaction:detach',{context});if(result.status!=='detached')throw Error('PAGE_UNAVAILABLE');},
+  detach:async()=>{options.cancel();const result=await socket.timeout(5000).emitWithAck('interaction:detach',{context});if(result.status!=='detached')throw Error('PAGE_UNAVAILABLE');if(options.channelId)channelRevoked=true;},
   dispose:async()=>{
    disposed=true;preparation++;context='';pending=undefined;subscribedWorkspaces.clear();options.cancel();
    socket.off('connect',onConnect);socket.off('disconnect',onDisconnect);socket.off('connect_error',onConnectError);

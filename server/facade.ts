@@ -207,7 +207,8 @@ export class ObservationFacade {
   const parsedTarget=presentationTargetSchema.safeParse(target);if(!parsedTarget.success)throw new Error('TARGET_UNAVAILABLE');
   if(!validFlowTarget({...parsedTarget.data,workspaceView:view}))throw Error('TARGET_UNAVAILABLE');
   const localOrigin=this.localOrigin(origin);if(new URL(localOrigin).hostname==='[::1]')throw new Error('ORIGIN_UNAVAILABLE');
-  const selection:PresentationSelection={workspaceId,workspaceView:view,...parsedTarget.data};
+  const cleanTarget=Object.fromEntries(Object.entries(parsedTarget.data).filter(([,v])=>v!==undefined)) as PresentationTarget;
+  const selection:PresentationSelection={workspaceId,workspaceView:view,...cleanTarget};
   if(view==='flows'){
    if(selection.recordKey||selection.contentRef)throw Error('TARGET_UNAVAILABLE');
    if(selection.modelId){const result=await this.getFlow({workspaceId,sourceKind:'semantic-model',sourceId:selection.modelId,view:'model',operation:selection.nodeId?'detail':'roots',...(selection.nodeId?{nodeId:selection.nodeId}:{})},signal);if(result.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}

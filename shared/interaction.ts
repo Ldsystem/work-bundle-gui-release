@@ -3,7 +3,13 @@ import * as z from 'zod/v4';
 export const REFERENCE_PREFIX='wbgui1.';
 export const REFERENCE_LIMIT=2048;
 export const REFERENCE_BYTES=1536;
+export const CHANNEL_ROUTE_PREFIX='/p/';
 export const interactionId=z.string().regex(/^[a-f0-9]{32}$/);
+export const channelIdSchema=interactionId;
+export function parseChannelPath(pathname:string):string|null {
+ const match=/^\/p\/([a-f0-9]{32})$/.exec(pathname);
+ return match?match[1]:null;
+}
 export const pageReferenceSchema=z.strictObject({
  kind:z.literal('interactive-page-reference'),version:z.literal(1),application:z.literal('work-bundle-gui'),
  runtimeRef:z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),documentRef:interactionId,
@@ -34,6 +40,7 @@ export const publicReferenceInput=z.string().min(1).max(REFERENCE_LIMIT);
 export interface InteractionPrompt {requestRef:string;owner:string;workspaceId:string;expiresAt:number}
 export interface InteractionState {
  status:'unavailable'|'disconnected'|'available'|'awaiting-approval'|'controlled';
+ mode?:'manual'|'channel';channelId?:string;
  reference?:string;documentRef?:string;prompt?:InteractionPrompt;owner?:string;workspaceId?:string;expiresAt?:number;reason?:string;
 }
 export const interactionRequestSchema=z.discriminatedUnion('operation',[

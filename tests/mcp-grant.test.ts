@@ -8,15 +8,21 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseLaunchGrant,validateLaunchGrant,hasPresentationGrant,hasStartupGrant } from '../server/mcp-grant.ts';
+import { parseLaunchGrant,validateLaunchGrant,hasPresentationGrant,hasAutoPresentGrant,hasStartupGrant } from '../server/mcp-grant.ts';
 
 test('launch grants current local reads with no workspace flag; effect grants remain additive',()=>{
- for(const args of [[],['--grant-local-present'],['--grant-local-start']])assert.throws(()=>parseLaunchGrant(args),/GRANT_REQUIRED/);
- for(const args of [['--workspace','wb-a'],['--grant-local-read','--workspace','wb-a'],['--grant-local-read','--workspace'],['--grant-local-read','--root','/tmp'],['--grant-local-read','--grant-local-read'],['--grant-local-read','--grant-local-present','--grant-local-present'],['--grant-local-read','--grant-local-start','--grant-local-start']])assert.throws(()=>parseLaunchGrant(args),/INVALID_GRANT/);
+ for(const args of [[],['--grant-local-present'],['--grant-local-auto-present'],['--grant-local-start']])assert.throws(()=>parseLaunchGrant(args),/GRANT_REQUIRED/);
+ for(const args of [['--workspace','wb-a'],['--grant-local-read','--workspace','wb-a'],['--grant-local-read','--workspace'],['--grant-local-read','--root','/tmp'],['--grant-local-read','--grant-local-read'],['--grant-local-read','--grant-local-present','--grant-local-present'],['--grant-local-read','--grant-local-start','--grant-local-start'],['--grant-local-read','--grant-local-auto-present'],['--grant-local-read','--grant-local-start','--grant-local-auto-present'],['--grant-local-read','--grant-local-present','--grant-local-auto-present','--grant-local-auto-present']])assert.throws(()=>parseLaunchGrant(args),/INVALID_GRANT/);
  assert.doesNotThrow(()=>parseLaunchGrant(['--grant-local-read']));
  assert.doesNotThrow(()=>parseLaunchGrant(['--grant-local-read','--grant-local-start','--grant-local-present']));
+ assert.doesNotThrow(()=>parseLaunchGrant(['--grant-local-read','--grant-local-present','--grant-local-auto-present']));
+ assert.doesNotThrow(()=>parseLaunchGrant(['--grant-local-read','--grant-local-start','--grant-local-present','--grant-local-auto-present']));
  assert.equal(hasPresentationGrant(['--grant-local-read']),false);
  assert.equal(hasPresentationGrant(['--grant-local-read','--grant-local-present']),true);
+ assert.equal(hasAutoPresentGrant(['--grant-local-read']),false);
+ assert.equal(hasAutoPresentGrant(['--grant-local-read','--grant-local-present']),false);
+ assert.equal(hasAutoPresentGrant(['--grant-local-read','--grant-local-present','--grant-local-auto-present']),true);
+ assert.throws(()=>hasAutoPresentGrant(['--grant-local-read','--grant-local-auto-present']),/INVALID_GRANT/);
  assert.equal(hasStartupGrant(['--grant-local-read','--grant-local-present']),false);
  assert.equal(hasStartupGrant(['--grant-local-read','--grant-local-start']),true);
  assert.equal(hasPresentationGrant(['--grant-local-read','--grant-local-start']),false);
@@ -34,7 +40,7 @@ test('launch checks trusted local configuration without freezing IDs or opening 
 
 test('stdio launch failures emit only literal stderr and no protocol stdout',()=>{
  const cwd=fileURLToPath(new URL('../',import.meta.url));
- for(const args of [[],['--grant-local-read','--root','/tmp'],['--grant-local-read','--workspace','wb-unknown'],['--grant-local-read']]){
+ for(const args of [[],['--grant-local-read','--root','/tmp'],['--grant-local-read','--workspace','wb-unknown'],['--grant-local-read','--grant-local-auto-present'],['--grant-local-read']]){
   const child=spawnSync(process.execPath,['--import','tsx','server/mcp.ts',...args],{cwd,env:{PATH:process.env.PATH,WB_GUI_CONFIG_ROOT:'/missing-synthetic-config'},encoding:'utf8',timeout:5000});
   assert.equal(child.status,1);assert.equal(child.stdout,'');assert.match(child.stderr,/^(GRANT_REQUIRED|INVALID_GRANT|CONFIG_UNAVAILABLE)\n$/);
  }

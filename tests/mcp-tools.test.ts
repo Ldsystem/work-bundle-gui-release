@@ -121,3 +121,95 @@ test('semantic MCP exposes bounded lookups and returns typed native refusals as 
   assert.equal(reads.length,3);
  }finally{await c.close()}
 });
+
+test('wb_gui_present channelMode:"auto" requires --grant-local-auto-present, enforces closed section anchors, and preserves admitted /p/:channelId URL on CHANNEL_NOT_OPEN',async()=>{
+ const destinations:any[]=[];
+ const channelId='1234567890abcdef1234567890abcdef';
+ const facade={
+  presentDestination:async(workspaceId:string,view:string,target:any,origin:string)=>{
+   destinations.push({workspaceId,view,target});
+   const selection={workspaceId,workspaceView:view,...(target.section?{section:target.section}:{})};
+   return {state:'available',provenance:{workspaceId,source:'authenticated-local-gui'},data:{url:origin+'/#wb='+encodeURIComponent(JSON.stringify(selection)),selection}};
+  },
+ } as unknown as ObservationFacade;
+
+ // 1. Without --grant-local-auto-present, channelMode:'auto' is refused before destination admission
+ const presentOnly=await connect(facade,{granted:true,autoPresentGranted:false});
+ try{
+  const denied=await presentOnly.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'auto',section:'requirements'}});
+  assert.equal(denied.isError,true);
+  assert.equal((denied.content as any)[0].text,'AUTO_PRESENT_GRANT_REQUIRED');
+  assert.deepEqual((denied.structuredContent as any).data.delivery,{status:'not_delivered',reason:'AUTO_PRESENT_GRANT_REQUIRED'});
+  assert.equal(destinations.length,0);
+  // Omitted channelMode or channelMode:'pageHandle' still requires pageHandle
+  for(const args of [{workspaceId:'wb-a',view:'overview'},{workspaceId:'wb-a',view:'overview',channelMode:'pageHandle'}]){
+   const missingHandle=await presentOnly.client.callTool({name:'wb_gui_present',arguments:args});
+   assert.equal(missingHandle.isError,true);
+   assert.equal((missingHandle.content as any)[0].text,'PAGE_HANDLE_REQUIRED');
+  }
+  assert.equal(destinations.length,0);
+ }finally{await presentOnly.close();}
+
+ // 2. With --grant-local-auto-present, closed schema rejects bad sections or contradictory auto+pageHandle;
+ //    CHANNEL_NOT_OPEN returns structured non-error observation preserving /p/:channelId#wb=... data.url
+ const autoAllowed=await connect(facade,{
+  granted:true,
+  autoPresentGranted:true,
+  publish:async(_input,destination)=>{
+   const channelUrl=destination.data.url.replace('/#wb=',`/p/${channelId}#wb=`);
+   return {...destination,data:{...destination.data,url:channelUrl,delivery:{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'}}};
+  },
+ });
+ try{
+  for(const invalid of [
+   {workspaceId:'wb-a',view:'specifications',channelMode:'auto',pageHandle:'a'.repeat(32)},
+   {workspaceId:'wb-a',view:'specifications',channelMode:'auto',section:'secret-tab'},
+   {workspaceId:'wb-a',view:'specifications',channelMode:'implicit' as any},
+  ]){
+   assert.equal((await autoAllowed.client.callTool({name:'wb_gui_present',arguments:invalid})).isError,true);
+  }
+  assert.equal(destinations.length,0);
+
+  for(const section of ['overview','requirements','questions','flows','timeline','phase','task','raw'] as const){
+   const res=await autoAllowed.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'auto',section}});
+   assert.ok(!res.isError,`expected structured CHANNEL_NOT_OPEN observation for section ${section}`);
+   const sc=res.structuredContent as any;
+   assert.deepEqual(sc.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
+   assert.match(sc.data.url,new RegExp(`^http://127\\.0\\.0\\.1:4311/p/${channelId}#wb=`));
+   assert.equal(sc.data.selection.section,section);
+  }
+  assert.equal(destinations.length,8);
+ }finally{await autoAllowed.close();}
+
+ // 3. Even if publish throws Error('CHANNEL_NOT_OPEN'), admitted data.url is preserved rather than dropped
+ const throwingNotOpen=await connect(facade,{
+  granted:true,
+  autoPresentGranted:true,
+  publish:async()=>{throw new Error('CHANNEL_NOT_OPEN');},
+ });
+ try{
+  const res=await throwingNotOpen.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'auto',section:'timeline'}});
+  assert.ok(!res.isError);
+  const sc=res.structuredContent as any;
+  assert.deepEqual(sc.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
+  assert.match(sc.data.url,/^http:\/\/127\.0\.0\.1:4311\/#wb=/);
+  assert.equal(sc.data.selection.section,'timeline');
+ }finally{await throwingNotOpen.close();}
+
+ // 4. CHANNEL_REVOKED is reported cleanly without retrying
+ let publishCalls=0;
+ const revokedClient=await connect(facade,{
+  granted:true,
+  autoPresentGranted:true,
+  publish:async(_input,destination)=>{
+   publishCalls++;
+   return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'CHANNEL_REVOKED'}}};
+  },
+ });
+ try{
+  const res=await revokedClient.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'auto'}});
+  assert.ok(!res.isError);
+  assert.deepEqual((res.structuredContent as any).data.delivery,{status:'not_delivered',reason:'CHANNEL_REVOKED'});
+  assert.equal(publishCalls,1);
+ }finally{await revokedClient.close();}
+});

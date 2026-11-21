@@ -12,12 +12,20 @@ import type { Observation } from '../shared/contracts.ts';
 import type { ObservationFacade } from './facade.ts';
 import type { Auth } from './auth.ts';
 import {InteractionBroker} from './interaction.ts';
-import {interactionRequestSchema,type InteractionRequest} from '../shared/interaction.ts';
+import {CHANNEL_ROUTE_PREFIX,channelIdSchema,interactionRequestSchema,type InteractionRequest} from '../shared/interaction.ts';
 import { workspaceIdSchema } from '../shared/navigation.ts';
 import { WorkspaceWatcher } from './workspace-watcher.ts';
 
 export const PUBLISH_PATH='/api/presentation/publish';
 export const INTERACTION_PATH='/api/presentation/interaction';
+export const CHANNEL_PATH='/api/presentation/channel';
+const channelCreateSchema=z.strictObject({workspaceId:workspaceIdSchema.optional()});
+const channelErrorReasons=new Set(['CHANNEL_REVOKED','CHANNEL_OCCUPIED','CHANNEL_ROUTE_REQUIRED','AUTH_REQUIRED','PAGE_OWNED','PAGE_UNAVAILABLE']);
+function withChannelPathname(urlString:string,channelId:string):string {
+ const parsed=new URL(urlString);
+ parsed.pathname=CHANNEL_ROUTE_PREFIX+channelId;
+ return parsed.toString();
+}
 const presentationInputSchemaForDiscovery=()=>z.toJSONSchema(presentationInputSchema);
 export function admitPresentation<T>(operation:()=>Promise<T>,deadline:number,signal?:AbortSignal):Promise<T>{if(signal?.aborted)return Promise.reject(new Error('PRESENTATION_CANCELLED'));if(!Number.isFinite(deadline)||deadline<=Date.now())return Promise.reject(new Error('PRESENTATION_EXPIRED'));return new Promise((resolve,reject)=>{const abort=()=>{cleanup();reject(new Error('PRESENTATION_CANCELLED'))};const timer=setTimeout(()=>{cleanup();reject(new Error('PRESENTATION_EXPIRED'))},deadline-Date.now());function cleanup(){clearTimeout(timer);signal?.removeEventListener('abort',abort)}signal?.addEventListener('abort',abort,{once:true});operation().then(value=>{cleanup();resolve(value)},error=>{cleanup();reject(error)})})}
 export function presentationDeadline(value:string|string[]|undefined):number {const now=Date.now();if(value===undefined)return now+5000;if(typeof value!=='string'||!/^\d{13}$/.test(value))throw new Error('PRESENTATION_EXPIRED');const deadline=Number(value);if(!Number.isFinite(deadline)||deadline<=now)throw new Error('PRESENTATION_EXPIRED');return Math.min(deadline,now+5000)}
@@ -39,7 +47,8 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
  const clientWatchGen=new Map<string,number>();const clientStateWorkspace=new Map<string,string|null>();const clientExplicitWorkspaces=new Map<string,Set<string>>();
  const interaction=new InteractionBroker(instanceId);
  const io=new Server(server,{transports:['websocket'],maxHttpBufferSize:16384,serveClient:false,allowRequest:(req,done)=>done(null,socketRequestAllowed(req,auth))});
- const connectionAuthenticated=({clientId}:{clientId:string})=>!!auth.username(tokens.get(clientId))&&!!io.sockets.sockets.get(clientId)?.connected;
+ const sessionAuthenticated=(clientId:string)=>!!auth.username(tokens.get(clientId));
+ const connectionAuthenticated=({clientId}:{clientId:string})=>sessionAuthenticated(clientId)&&!!io.sockets.sockets.get(clientId)?.connected;
  const watcher=new WorkspaceWatcher({
   debounceMs:options.watchDebounceMs??250,
   onInvalidate(event,subscriberIds){
@@ -88,36 +97,75 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
   socket.on('workspace:unsubscribe',(value:unknown)=>{if(!auth.username(tokens.get(clientId))){watcher.unsubscribeClient(clientId);socket.disconnect(true);return}if(value===undefined||value===null||(typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===0)){clientExplicitWorkspaces.set(clientId,new Set());syncClientWatch(clientId);return;}const ids=parseWatchIds(value);if(!ids)return;const current=clientExplicitWorkspaces.get(clientId);if(current)for(const id of ids)current.delete(id);syncClientWatch(clientId);});
   socket.on('disconnect',()=>{clientWatchGen.delete(clientId);clientStateWorkspace.delete(clientId);clientExplicitWorkspaces.delete(clientId);watcher.unsubscribeClient(clientId);interaction.disconnect(clientId);tokens.delete(clientId);summaries.delete(clientId);void bridge.disconnect(clientId)});
   let document:ReturnType<InteractionBroker['registerDocument']>;
-  try{document=interaction.registerDocument(clientId,()=>connectionAuthenticated({clientId}),state=>socket.emit('interaction:state',state),requestRef=>socket.emit('interaction:request',{requestRef}));}catch{watcher.unsubscribeClient(clientId);socket.disconnect(true);return;}
+  try{document=interaction.registerDocument(clientId,()=>sessionAuthenticated(clientId),state=>socket.emit('interaction:state',state),requestRef=>socket.emit('interaction:request',{requestRef}));}catch{watcher.unsubscribeClient(clientId);socket.disconnect(true);return;}
   socket.on('interaction:prepare',(value:unknown,ack:unknown)=>{if(typeof ack!=='function')return;try{const v=value as Record<string,unknown>;if(!v||Object.keys(v).sort().join(',')!=='context,requestRef'||typeof v.context!=='string'||typeof v.requestRef!=='string')throw Error();ack(interaction.preparePage(clientId,v.context,v.requestRef));}catch{ack({status:'unavailable',reason:'ATTACHMENT_UNAVAILABLE'})}});
   socket.on('interaction:approve',(value:unknown,ack:unknown)=>{if(typeof ack!=='function')return;try{const v=value as Record<string,unknown>;if(!v||Object.keys(v).sort().join(',')!=='approved,challenge,context,requestRef'||typeof v.context!=='string'||typeof v.requestRef!=='string'||typeof v.challenge!=='string'||typeof v.approved!=='boolean')throw Error();interaction.approve(clientId,v.context,v.requestRef,v.challenge,v.approved);ack({status:'confirmed'});}catch{ack({status:'unavailable',reason:'ATTACHMENT_UNAVAILABLE'})}});
   socket.on('interaction:detach',(value:unknown,ack:unknown)=>{if(typeof ack!=='function')return;try{const v=value as Record<string,unknown>;if(!v||Object.keys(v).join(',')!=='context'||typeof v.context!=='string')throw Error();ack(interaction.detachPage(clientId,v.context));}catch{ack({status:'unavailable',reason:'PAGE_UNAVAILABLE'})}});
+  socket.on('interaction:attach-channel',(value:unknown,ack:unknown)=>{
+   if(typeof ack!=='function')return;
+   try{
+    const v=value as Record<string,unknown>;
+    if(!v||Object.keys(v).sort().join(',')!=='channelId,context,routePath'||typeof v.context!=='string'||typeof v.channelId!=='string'||typeof v.routePath!=='string')throw Error('CHANNEL_UNAVAILABLE');
+    if(!connectionAuthenticated({clientId}))throw Error('AUTH_REQUIRED');
+    const referer=socket.request.headers.referer;
+    if(typeof referer==='string'&&referer.length>0){
+     let refPath='';
+     try{refPath=new URL(referer).pathname;}catch{throw Error('CHANNEL_UNAVAILABLE');}
+     if(refPath!==CHANNEL_ROUTE_PREFIX+v.channelId)throw Error('CHANNEL_ROUTE_REQUIRED');
+    }
+    ack(interaction.attachChannel(clientId,v.context,v.channelId,v.routePath));
+   }catch(error){
+    const reason=error instanceof Error&&channelErrorReasons.has(error.message)?error.message:'CHANNEL_UNAVAILABLE';
+    ack({status:'unavailable',reason});
+   }
+  });
   const transport=new SocketMcpTransport(socket,{authorizeMessage:()=>!!auth.username(tokens.get(clientId))});
   socket.emit('presentation:ready',{clientId});socket.emit('interaction:document',document);void bridge.connect({clientId,summary:null,transport}).then(()=>{bridge.update(clientId,summaries.get(clientId)??null);interaction.ready(clientId);}).catch(()=>{watcher.unsubscribeClient(clientId);socket.disconnect(true)});
  });
- const expire=setInterval(()=>{for(const [clientId,token] of tokens)if(!auth.username(token)){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true);}interaction.sweep();},250);expire.unref();
+ const expire=setInterval(()=>{for(const [clientId,token] of tokens)if(!auth.username(token)){watcher.unsubscribeClient(clientId);interaction.logout(clientId);io.sockets.sockets.get(clientId)?.disconnect(true);}interaction.sweep();},250);expire.unref();
  server.once('listening',()=>{const address=server.address();if(!address||typeof address==='string')return;publishedOrigin='http://127.0.0.1:'+address.port;try{capabilityPath=writeLocator(stateRoot,publishedOrigin,capability,instanceId)}catch{server.emit('error',new Error('PUBLISHER_UNAVAILABLE'))}});
  function authorized(req:IncomingMessage){const value=req.headers.authorization;if(typeof value!=='string'||!/^Bearer [a-f0-9]{64}$/.test(value))return false;return timingSafeEqual(Buffer.from(value.slice(7),'hex'),Buffer.from(capability,'hex'))}
- async function present(input:PresentationInput,deadline=Date.now()+5000,signal?:AbortSignal,ownerCredential=''):Promise<Observation<PresentationData>>{
+ async function present(input:PresentationInput,deadline=Date.now()+5000,signal?:AbortSignal,ownerCredential='',channelId=''):Promise<Observation<PresentationData>>{
   const remaining=()=>Math.max(0,deadline-Date.now());
   if(!Number.isFinite(deadline)||remaining()<=0)throw new Error('PRESENTATION_EXPIRED');
-  const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,modelId:input.modelId,nodeId:input.nodeId,flowView:input.flowView,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path},publishedOrigin!,signal),deadline,signal);
-  const result=(delivery:PresentationData['delivery'],choices?:PresentationClient[])=>({...destination,data:{...destination.data,delivery,...(choices?{clients:choices}:{})}});
+  const destination=await admitPresentation(()=>facade.presentDestination(input.workspaceId,input.view,{recordKey:input.recordKey,contentRef:input.contentRef,modelId:input.modelId,nodeId:input.nodeId,flowView:input.flowView,repositoryId:input.repositoryId,itemKey:input.itemKey,commit:input.commit,path:input.path,...(input.section!==undefined?{section:input.section}:{})},publishedOrigin!,signal),deadline,signal);
+  const autoChannel=input.channelMode==='auto';
+  const effectiveDestination=autoChannel&&channelIdSchema.safeParse(channelId).success?{...destination,data:{...destination.data,url:withChannelPathname(destination.data.url,channelId)}}:destination;
+  const result=(delivery:PresentationData['delivery'],choices?:PresentationClient[])=>({...effectiveDestination,data:{...effectiveDestination.data,delivery,...(choices?{clients:choices}:{})}});
   if(signal?.aborted||remaining()<=0)return result({status:'not_delivered',reason:signal?.aborted?'PRESENTATION_CANCELLED':'PRESENTATION_EXPIRED'});
-  if(!input.pageHandle)return result({status:'not_delivered',reason:'PAGE_HANDLE_REQUIRED'});
   let ownership:ReturnType<InteractionBroker['target']>;
-  try{ownership=interaction.target(ownerCredential,input.pageHandle,input.workspaceId);}catch{return result({status:'not_delivered',reason:'PAGE_HANDLE_UNAVAILABLE'});}
+  if(autoChannel){
+   try{ownership=interaction.channelTarget(ownerCredential,channelId,input.workspaceId);}
+   catch(error){
+    const code=error instanceof Error?error.message:'CHANNEL_UNAVAILABLE';
+    if(code==='CHANNEL_NOT_OPEN')return result({status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
+    if(code==='CHANNEL_REVOKED')return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'CHANNEL_REVOKED'}}};
+    return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'CHANNEL_UNAVAILABLE'}}};
+   }
+  }else{
+   if(!input.pageHandle)return result({status:'not_delivered',reason:'PAGE_HANDLE_REQUIRED'});
+   try{ownership=interaction.target(ownerCredential,input.pageHandle,input.workspaceId);}catch{return result({status:'not_delivered',reason:'PAGE_HANDLE_UNAVAILABLE'});}
+  }
   signal=signal?AbortSignal.any([signal,ownership.signal]):ownership.signal;
   let clients:PresentationClient[];
   try{clients=(await admitPresentation(()=>bridge.listEligible(),deadline,signal)).map(page=>page.summary!).slice(0,100)}catch{return result({status:'not_delivered',reason:signal?.aborted?'PRESENTATION_CANCELLED':'PRESENTATION_EXPIRED'})}
   const target=clients.find(page=>page.clientId===ownership.clientId);
-  if(!target||!ownership.current())return result({status:'not_delivered',reason:'PAGE_HANDLE_UNAVAILABLE'});
+  if(!target||!ownership.current())return result({status:'not_delivered',reason:autoChannel?'CHANNEL_NOT_OPEN':'PAGE_HANDLE_UNAVAILABLE'});
   if(signal?.aborted||remaining()<=0)return result({status:'not_delivered',reason:signal?.aborted?'PRESENTATION_CANCELLED':'PRESENTATION_EXPIRED'});
   const call=await bridge.call(target.clientId,'wb_gui_apply_presentation',destination.data.selection,{deadlineMs:Math.min(5000,remaining()),signal});
   if(!ownership.current())return result({status:call.status==='not_delivered'?'not_delivered':'unknown',reason:'OWNERSHIP_REVOKED'});
   if(call.status!=='completed')return result({status:call.status,reason:call.status==='unknown'?'APPLICATION_UNKNOWN':call.status==='rejected'?'PAGE_REJECTED':'CLIENT_UNAVAILABLE',clientId:target.clientId});
   const parsed=presentationDeliverySchema.safeParse(call.result?.structuredContent);if(!parsed.success||!['applied','rejected'].includes(parsed.data.status))return result({status:'unknown',reason:'APPLICATION_UNKNOWN',clientId:target.clientId});
   return result({status:parsed.data.status,clientId:target.clientId,...(parsed.data.reason?{reason:reasons.has(parsed.data.reason)?parsed.data.reason:'PAGE_REJECTED'}:{})});
+ }
+ async function createChannel(raw:unknown,credential:string,signal?:AbortSignal){
+  signal?.throwIfAborted();
+  const parsed=channelCreateSchema.parse(raw??{});
+  if(parsed.workspaceId!==undefined){
+   await admitPresentation(()=>facade.presentDestination(parsed.workspaceId!,'overview',{},publishedOrigin!,signal),Date.now()+5000,signal);
+   signal?.throwIfAborted();
+  }
+  return interaction.createChannel(credential,parsed.workspaceId);
  }
  async function interact(raw:unknown,credential:string,signal?:AbortSignal){
   signal?.throwIfAborted();const request=interactionRequestSchema.parse(raw);
@@ -131,31 +179,73 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
    case 'capabilities':{const target=interaction.target(credential,request.pageHandle);await admit(target.workspaceId);signal?.throwIfAborted();if(!target.current())throw Error('PAGE_HANDLE_UNAVAILABLE');return {status:'available',pageHandle:request.pageHandle,workspaceId:target.workspaceId,operations:[{name:'present',tool:'wb_gui_present',description:'Present an admitted workspace view or exact record/content/repository target.',inputSchema:presentationInputSchemaForDiscovery()}]};}
   }
  }
- function logout(token:string|undefined){for(const [clientId,current] of tokens)if(current===token){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true)}}
+ function logout(token:string|undefined){for(const [clientId,current] of tokens)if(current===token){watcher.unsubscribeClient(clientId);interaction.logout(clientId);io.sockets.sockets.get(clientId)?.disconnect(true)}}
  async function close(){if(disposed)return;disposed=true;clearInterval(expire);watcher.close();interaction.close();await bridge.dispose();await new Promise<void>(resolve=>io.close(()=>resolve()));if(capabilityPath&&publishedOrigin)try{if(readLocator(stateRoot,publishedOrigin,instanceId).capability===capability)unlinkSync(capabilityPath)}catch{}}
- return {authorized,present,interact,logout,close,watcher};
+ return {authorized,present,createChannel,interact,logout,close,watcher};
 }
 
-export function createPresentationPublisher(stateRoot:string,origin:string,instanceId='fixture-instance',ownerCredential?:()=>string|undefined){const expected='http://127.0.0.1:'+new URL(localOrigin(origin)).port;return async(input:PresentationInput,destination:Observation<PresentDestination>,deadline=Date.now()+5000,signal?:AbortSignal):Promise<Observation<PresentationData>>=>{
+export function createPresentationPublisher(stateRoot:string,origin:string,instanceId='fixture-instance',ownerCredential?:()=>string|undefined,channelIdProvider?:()=>string|undefined){const expected='http://127.0.0.1:'+new URL(localOrigin(origin)).port;return async(input:PresentationInput,destination:Observation<PresentDestination>,deadline=Date.now()+5000,signal?:AbortSignal):Promise<Observation<PresentationData>>=>{
  const fallback=(reason:string)=>({...destination,data:{...destination.data,delivery:{status:'not_delivered' as const,reason}}});
  let capability:string;try{capability=readLocator(stateRoot,expected,instanceId).capability}catch{return fallback('PUBLISHER_UNAVAILABLE')}
  const remaining=deadline-Date.now();if(signal?.aborted)return fallback('PRESENTATION_CANCELLED');if(remaining<=0)return fallback('PRESENTATION_EXPIRED');
- try{const credential=ownerCredential?.();const response=await fetch(expected+PUBLISH_PATH,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+capability,'X-WB-Presentation-Deadline':String(deadline),...(credential?{'X-WB-Interaction-Owner':credential}:{})},body:JSON.stringify(input),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(remaining)]):AbortSignal.timeout(remaining)});if(!response.ok){if(response.status===403||response.status===400)return fallback(response.status===403?'PUBLISHER_DENIED':'PUBLISHER_UNAVAILABLE');throw new Error('APPLICATION_UNKNOWN')}const output=await response.json();const parsed=presentationDataSchema.safeParse(output.data);if(!parsed.success)throw new Error('APPLICATION_UNKNOWN');return {...destination,data:{...destination.data,delivery:parsed.data.delivery,...(parsed.data.clients?{clients:parsed.data.clients}:{})}}}catch(error){if(connectionRefused(error,expected))return fallback('PUBLISHER_UNAVAILABLE');return {...destination,data:{...destination.data,delivery:{status:'unknown',reason:'APPLICATION_UNKNOWN'}}}}
+ try{
+  const credential=ownerCredential?.();
+  const channelId=input.channelMode==='auto'?channelIdProvider?.():undefined;
+  const response=await fetch(expected+PUBLISH_PATH,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+capability,'X-WB-Presentation-Deadline':String(deadline),...(credential?{'X-WB-Interaction-Owner':credential}:{}),...(channelId?{'X-WB-Presentation-Channel':channelId}:{})},body:JSON.stringify(input),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(remaining)]):AbortSignal.timeout(remaining)});
+  if(!response.ok){if(response.status===403||response.status===400)return fallback(response.status===403?'PUBLISHER_DENIED':'PUBLISHER_UNAVAILABLE');throw new Error('APPLICATION_UNKNOWN')}
+  const output=await response.json();const parsed=presentationDataSchema.safeParse(output.data);if(!parsed.success)throw new Error('APPLICATION_UNKNOWN');
+  const nextUrl=input.channelMode==='auto'&&channelId&&(parsed.data.delivery.status==='applied'||parsed.data.delivery.reason==='CHANNEL_NOT_OPEN')?withChannelPathname(destination.data.url,channelId):destination.data.url;
+  return {...destination,data:{...destination.data,url:nextUrl,delivery:parsed.data.delivery,...(parsed.data.clients?{clients:parsed.data.clients}:{})}};
+ }catch(error){if(connectionRefused(error,expected))return fallback('PUBLISHER_UNAVAILABLE');return {...destination,data:{...destination.data,delivery:{status:'unknown',reason:'APPLICATION_UNKNOWN'}}}}
  }}
 
 /** One instance per isolated stdio adapter/runtime. Private provisioning never crosses tool I/O. */
 export function createInteractionClient(stateRoot:string,origin:string,instanceId='fixture-instance') {
  let credential:string|undefined,registration:Promise<void>|undefined,timer:ReturnType<typeof setInterval>|undefined,closed=false;
+ let activeChannel:{channelId:string;expiresAt:number;path:string}|undefined;
  const expected='http://127.0.0.1:'+new URL(localOrigin(origin)).port;
  async function request(input:InteractionRequest,signal?:AbortSignal):Promise<any>{
   const capability=readLocator(stateRoot,expected,instanceId).capability;
   const response=await fetch(expected+INTERACTION_PATH,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+capability,...(credential?{'X-WB-Interaction-Owner':credential}:{})},body:JSON.stringify(input),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000)});
   if(!response.ok)throw Error('INTERACTION_UNAVAILABLE');return response.json();
  }
- async function register(){if(closed)throw Error('INTERACTION_UNAVAILABLE');if(credential)return;registration??=(async()=>{const result=await request({operation:'register'});if(!/^[a-f0-9]{64}$/.test(result.credential))throw Error('INTERACTION_UNAVAILABLE');credential=result.credential;if(closed){await request({operation:'close'}).catch(()=>{});credential=undefined;return;}timer=setInterval(()=>{void request({operation:'renew'}).catch(()=>{credential=undefined;if(timer)clearInterval(timer);});},10000);timer.unref();})().finally(()=>{registration=undefined;});await registration;if(!credential)throw Error('INTERACTION_UNAVAILABLE');}
+ async function register(){if(closed)throw Error('INTERACTION_UNAVAILABLE');if(credential)return;registration??=(async()=>{const result=await request({operation:'register'});if(!/^[a-f0-9]{64}$/.test(result.credential))throw Error('INTERACTION_UNAVAILABLE');credential=result.credential;if(closed){await request({operation:'close'}).catch(()=>{});credential=undefined;return;}timer=setInterval(()=>{void request({operation:'renew'}).catch(()=>{credential=undefined;activeChannel=undefined;if(timer)clearInterval(timer);});},10000);timer.unref();})().finally(()=>{registration=undefined;});await registration;if(!credential)throw Error('INTERACTION_UNAVAILABLE');}
+ async function createChannel(workspaceId?:string,signal?:AbortSignal,deadline=Date.now()+5000):Promise<{channelId:string;expiresAt:number;path:string}>{
+  await register();signal?.throwIfAborted();
+  const remaining=deadline-Date.now();if(remaining<=0)throw Error('PRESENTATION_EXPIRED');
+  const capability=readLocator(stateRoot,expected,instanceId).capability;
+  const response=await fetch(expected+CHANNEL_PATH,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+capability,'X-WB-Interaction-Owner':credential!},body:JSON.stringify(workspaceId?{workspaceId}:{}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(remaining)]):AbortSignal.timeout(remaining)});
+  if(!response.ok)throw Error(response.status===403?'PUBLISHER_DENIED':'CHANNEL_UNAVAILABLE');
+  const data=await response.json() as {channelId?:unknown;expiresAt?:unknown;path?:unknown};
+  if(typeof data.channelId!=='string'||!channelIdSchema.safeParse(data.channelId).success||typeof data.expiresAt!=='number'||typeof data.path!=='string')throw Error('CHANNEL_UNAVAILABLE');
+  const allocated={channelId:data.channelId,expiresAt:data.expiresAt,path:data.path};
+  activeChannel=allocated;
+  return allocated;
+ }
+ const rawPublish=createPresentationPublisher(stateRoot,expected,instanceId,()=>credential,()=>activeChannel?.channelId);
+ async function publish(input:PresentationInput,destination:Observation<PresentDestination>,deadline=Date.now()+5000,signal?:AbortSignal):Promise<Observation<PresentationData>>{
+  if(input.channelMode==='auto'){
+   if(signal?.aborted)return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PRESENTATION_CANCELLED'}}};
+   if(deadline<=Date.now())return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PRESENTATION_EXPIRED'}}};
+   if(!activeChannel||activeChannel.expiresAt<=Date.now()){
+    try{await createChannel(undefined,signal,deadline);}
+    catch(error){
+     if(signal?.aborted)return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PRESENTATION_CANCELLED'}}};
+     if(error instanceof Error&&error.message==='PRESENTATION_EXPIRED')return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PRESENTATION_EXPIRED'}}};
+     return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:connectionRefused(error,expected)?'PUBLISHER_UNAVAILABLE':error instanceof Error&&error.message==='PUBLISHER_DENIED'?'PUBLISHER_DENIED':'PUBLISHER_UNAVAILABLE'}}};
+    }
+   }
+   const result=await rawPublish(input,destination,deadline,signal);
+   if(result.data.delivery.reason==='CHANNEL_REVOKED'||result.data.delivery.reason==='CHANNEL_UNAVAILABLE'){activeChannel=undefined;}
+   return result;
+  }
+  return rawPublish(input,destination,deadline,signal);
+ }
  return {
   call:async(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,signal?:AbortSignal)=>{await register();signal?.throwIfAborted();try{return await request(input,signal);}catch(error){if(input.operation==='prepare'||input.operation==='detach')return {status:'unknown',reason:'INTERACTION_OUTCOME_UNKNOWN'};throw error;}},
-  publish:createPresentationPublisher(stateRoot,expected,instanceId,()=>credential),
-  close:async()=>{closed=true;if(timer)clearInterval(timer);if(credential)await request({operation:'close'}).catch(()=>{});credential=undefined;},
+  createChannel,
+  activeChannel:()=>activeChannel,
+  publish,
+  close:async()=>{closed=true;activeChannel=undefined;if(timer)clearInterval(timer);if(credential)await request({operation:'close'}).catch(()=>{});credential=undefined;},
  };
 }

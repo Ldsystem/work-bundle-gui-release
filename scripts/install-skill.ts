@@ -159,7 +159,7 @@ export async function installRule(configRoot=join(homedir(),'.work-bundle'),opti
  }finally{if(stage)await rm(stage,{recursive:true,force:true})}
 }
 
-export type McpGrant='--grant-local-read'|'--grant-local-start'|'--grant-local-present';
+export type McpGrant='--grant-local-read'|'--grant-local-start'|'--grant-local-present'|'--grant-local-auto-present';
 export type McpServerConfig={command:string;args:string[];env?:Record<string,string>};
 export type McpInstallOptions={
  host:'antigravity';
@@ -180,7 +180,8 @@ export async function installMcp(options:McpInstallOptions):Promise<McpInstallRe
   if(options.host!=='antigravity'||!isAbsolute(options.packageRoot)||!isAbsolute(nodeExecutable)||!isAbsolute(configPath)||(options.configRoot!==undefined&&!isAbsolute(options.configRoot))||(options.replace!==undefined&&options.replace!=='wb_gui'))refusal('INVALID_MCP_INSTALL');
   const grantSet=new Set(options.grants);
   if(!grantSet.has('--grant-local-read'))refusal('INVALID_MCP_INSTALL');
-  const orderedGrants=(['--grant-local-read','--grant-local-start','--grant-local-present'] as const).filter(grant=>grantSet.has(grant));
+  if(grantSet.has('--grant-local-auto-present')&&!grantSet.has('--grant-local-present'))refusal('INVALID_MCP_INSTALL');
+  const orderedGrants=(['--grant-local-read','--grant-local-start','--grant-local-present','--grant-local-auto-present'] as const).filter(grant=>grantSet.has(grant));
   if(orderedGrants.length!==grantSet.size)refusal('INVALID_MCP_INSTALL');
   const packageRoot=resolve(options.packageRoot);
   await safePath(packageRoot,'directory');
@@ -245,7 +246,7 @@ async function cli(){
     const key=args[i];if(seen.has(key))refusal('INVALID_MCP_INSTALL');seen.add(key);
     if(key==='--install-mcp')continue;
     if(key==='--dry-run'){dryRun=true;continue}
-    if(key==='--grant-local-read'||key==='--grant-local-start'||key==='--grant-local-present'){grants.push(key);continue}
+    if(key==='--grant-local-read'||key==='--grant-local-start'||key==='--grant-local-present'||key==='--grant-local-auto-present'){grants.push(key);continue}
     const allowed=['--host','--package-root','--node','--mcp-config','--config-root','--replace-mcp'];
     if(!allowed.includes(key)||!args[i+1]||args[i+1].startsWith('--'))refusal('INVALID_MCP_INSTALL');
     const value=args[++i];
