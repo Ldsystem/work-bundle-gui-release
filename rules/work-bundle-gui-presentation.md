@@ -3,7 +3,7 @@ id: work-bundle-gui-presentation
 applies_when:
   - user asks to show, navigate, or visualize a WorkBundle workspace overview or artifact in WorkBundle GUI
   - agent prepares a user-facing visual presentation of WorkBundle workspace state or artifacts
-  - agent reaches an orchestration milestone (settled specification, verified or updated plan, or major task/review milestone) while WorkBundle GUI presentation capabilities are available
+  - agent reaches an orchestration milestone (settled specification, verified or updated plan, newly created or updated agenda, or major task/review milestone) while WorkBundle GUI presentation capabilities are available
 enforcement: must
 load: conditional
 requires: []
@@ -18,7 +18,7 @@ Present resolved WorkBundle workspaces and artifacts through available WorkBundl
 ## Must
 
 - Discover available WorkBundle GUI MCP capabilities and its companion skill before acting; rely on the companion skill for procedures and supported parameters.
-- Proactively present the affected artifact after specification settlement, plan verification or update, and major task or review milestones when GUI presentation capabilities and grants are available.
+- Proactively present the affected artifact after specification settlement, plan verification or update, agenda creation or update, and major task or review milestones when GUI presentation capabilities and grants are available.
 - Resolve the exact registered workspace, artifact, and optional section anchor before presenting. Confirm ambiguous destinations before acting.
 - Prefer zero-friction presentation surfaces when available: SEP-1865 MCP App aux-pane or auto-connecting `/p/:channelId` channels (`channelMode: "auto"`). Use manual `wbgui1.*` pairing only as ordinary-tab fallback.
 - Verify the opened or updated live view matches the resolved destination before claiming presentation. Treat a confirmed live update as sufficient delivery without duplicating pages or screenshots in chat.

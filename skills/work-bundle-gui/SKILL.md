@@ -20,7 +20,7 @@ The browser uses two visual modes: **Dashboard / Workspace Overview** for O(summ
 
 ## Proactive milestone triggers and presentation surfaces
 
-Proactively present the affected artifact after **specification settlement**, **plan verification or update**, and **major task or review milestones** when WorkBundle GUI presentation capabilities and grants are available. Ordinary textual answers, source implementation, and headless CLI workflows remain independent and never require GUI startup, login, or grants.
+Proactively present the affected artifact after **specification settlement**, **plan verification or update**, **agenda creation or update**, and **major task or review milestones** when WorkBundle GUI presentation capabilities and grants are available. Ordinary textual answers, source implementation, and headless CLI workflows remain independent and never require GUI startup, login, or grants.
 
 Prefer zero-friction presentation surfaces in this order when advertised:
 

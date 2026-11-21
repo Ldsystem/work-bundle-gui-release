@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const MAX_STDIN_BYTES = 65536;
 
 export const REMINDER_MESSAGE =
-  'WorkBundle GUI reminder: if an orchestration spec, plan, or task milestone was just settled and wb_gui presentation is available, present the resolved artifact via MCP App aux_pane or /p/:channelId auto-channel. Skip silently if GUI is unavailable.';
+  'WorkBundle GUI reminder: if an orchestration spec, plan, agenda, or task milestone was just created or settled and wb_gui presentation is available, present the resolved artifact via MCP App aux_pane or /p/:channelId auto-channel. Skip silently if GUI is unavailable.';
 
 const ORCH_MILESTONE_SUBCOMMANDS = [
   'write-spec',
@@ -21,6 +21,8 @@ const ORCH_MILESTONE_SUBCOMMANDS = [
   'amend-task',
   'write-task-plan',
   'archive-task-plan',
+  'write-agenda',
+  'write-sprint',
   'write-executor-result',
   'transition-executor-result',
   'write-implementation-review',
@@ -31,8 +33,8 @@ const ORCH_MILESTONE_SUBCOMMANDS = [
 
 const MILESTONE_PATTERNS = [
   new RegExp(`(?:^|[\\s/\\\\])orch\\.py\\b[^\\n]{0,120}\\b(?:${ORCH_MILESTONE_SUBCOMMANDS})\\b`, 'i'),
-  /\.work-bundle\/orchestration\/(?:specs?|outlines?|plans?|task-plans?|reviews?|handoffs?|results?|docs)\//i,
-  /\b(?:settle|settled|verify|verified|finalize|finalized|approve|approved|complete|completed)\b[^\n]{0,40}\b(?:spec|specification|outline|plan|phase|task|review|milestone)\b/i,
+  /\.work-bundle\/orchestration\/(?:specs?|outlines?|plans?|task-plans?|agendas?|sprints?|reviews?|handoffs?|results?|docs)\//i,
+  /\b(?:create|created|settle|settled|verify|verified|finalize|finalized|approve|approved|complete|completed)\b[^\n]{0,40}\b(?:spec|specification|outline|plan|agenda|sprint|phase|task|review|milestone)\b/i,
 ];
 
 function isPlainObject(value) {

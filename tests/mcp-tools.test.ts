@@ -215,3 +215,58 @@ test('wb_gui_present channelMode:"auto" requires --grant-local-auto-present, enf
   assert.equal(publishCalls,1);
  }finally{await revokedClient.close();}
 });
+
+test('successful MCP tool calls serialize full structuredContent into content[0].text for text-only hosts', async () => {
+ const agendaKey = 'b'.repeat(64);
+ const facade = {
+  listWorkspaces: async () => ({
+   state: 'available',
+   provenance: {},
+   data: {items: [{workspaceId: 'wb-a', slug: 'alpha', state: 'available', counts: {specifications: 1, notes: 2, rules: 3, credentials: 0}}], nextCursor: null},
+  }),
+  listRecords: async () => ({
+   state: 'available',
+   provenance: {workspaceId: 'wb-a'},
+   data: {items: [{recordKey: agendaKey, id: 'agenda-20261121-da569193531d', family: 'agenda', title: 'Login friction'}], nextCursor: null},
+  }),
+  deepLink: async () => ({
+   state: 'available',
+   provenance: {workspaceId: 'wb-a'},
+   data: {url: 'http://127.0.0.1:4311/#wb=deep', selection: {workspaceId: 'wb-a', recordKey: agendaKey}},
+  }),
+  presentDestination: async () => ({
+   state: 'available',
+   provenance: {workspaceId: 'wb-a'},
+   data: {url: 'http://127.0.0.1:4311/#wb=present', selection: {workspaceId: 'wb-a', workspaceView: 'agenda', recordKey: agendaKey}},
+  }),
+ } as unknown as ObservationFacade;
+
+ const client = await connect(facade, {
+  granted: true,
+  autoPresentGranted: true,
+  publish: async (_input, destination) => ({
+   ...destination,
+   data: {...destination.data, delivery: {status: 'applied', clientId: 'chan-1'}},
+  }),
+ });
+ try {
+  const calls = [
+   await client.client.callTool({name: 'wb_gui_list_records', arguments: {workspaceId: 'wb-a', collection: 'artifacts', family: 'agenda'}}),
+   await client.client.callTool({name: 'wb_gui_deep_link', arguments: {workspaceId: 'wb-a', recordKey: agendaKey}}),
+   await client.client.callTool({name: 'wb_gui_present', arguments: {workspaceId: 'wb-a', view: 'agenda', recordKey: agendaKey, channelMode: 'auto'}}),
+   await client.client.callTool({name: 'wb_gui_open_presentation_pane', arguments: {workspaceId: 'wb-a', view: 'agenda'}}),
+  ];
+  for (const res of calls) {
+   assert.ok(!res.isError);
+   const text = (res.content as Array<{type: string; text: string}>)[0]?.text;
+   assert.equal(text, JSON.stringify(res.structuredContent));
+   assert.deepEqual(JSON.parse(text), res.structuredContent);
+  }
+  assert.equal(JSON.parse((calls[0].content as any)[0].text).data.items[0].recordKey, agendaKey);
+  assert.equal(JSON.parse((calls[1].content as any)[0].text).data.url, 'http://127.0.0.1:4311/#wb=deep');
+  assert.equal(JSON.parse((calls[2].content as any)[0].text).data.delivery.status, 'applied');
+  assert.equal(JSON.parse((calls[3].content as any)[0].text).presentationCard.view, 'agenda');
+ } finally {
+  await client.close();
+ }
+});

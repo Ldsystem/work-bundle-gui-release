@@ -4,7 +4,7 @@ rules:
     applies_when:
       - user asks to show, navigate, or visualize a WorkBundle workspace overview or artifact in WorkBundle GUI
       - agent prepares a user-facing visual presentation of WorkBundle workspace state or artifacts
-      - agent reaches an orchestration milestone (settled specification, verified or updated plan, or major task/review milestone) while WorkBundle GUI presentation capabilities are available
+      - agent reaches an orchestration milestone (settled specification, verified or updated plan, newly created or updated agenda, or major task/review milestone) while WorkBundle GUI presentation capabilities are available
     enforcement: must
     load: conditional
     requires: []

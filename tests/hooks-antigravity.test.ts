@@ -155,6 +155,19 @@ test('PostInvocation emits a concise non-blocking reminder on orchestration mile
         args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py finalize-reviewed-plan --plan-id plan-1 --final-review-id fwr-1' },
       },
     },
+    {
+      hookEventName: 'PostInvocation',
+      invocationNum: 15,
+      toolCall: {
+        name: 'run_command',
+        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py write-agenda --workspace-root . --content-file agenda.yaml' },
+      },
+    },
+    {
+      hookEventName: 'PostInvocation',
+      invocationNum: 16,
+      changedPaths: ['.work-bundle/orchestration/agenda/active/agenda-20261121-da569193531d.agenda.yaml'],
+    },
   ];
 
   for (const payload of cases) {
@@ -171,15 +184,20 @@ test('PostInvocation emits a concise non-blocking reminder on orchestration mile
 });
 
 test('PostInvocation stays quiet on read-only orch.py commands', () => {
-  const readOnly = runHook(
-    JSON.stringify({
-      hookEventName: 'PostInvocation',
-      invocationNum: 15,
-      toolCall: {
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py list-plans' },
-      },
-    }),
-  );
-  assert.deepEqual(readOnly.parsed, {});
+  for (const cmd of [
+    'uv run --python 3.13 --script scripts/orch.py list-plans',
+    'uv run --python 3.13 --script scripts/orch.py list-agendas',
+  ]) {
+    const readOnly = runHook(
+      JSON.stringify({
+        hookEventName: 'PostInvocation',
+        invocationNum: 17,
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: cmd },
+        },
+      }),
+    );
+    assert.deepEqual(readOnly.parsed, {});
+  }
 });

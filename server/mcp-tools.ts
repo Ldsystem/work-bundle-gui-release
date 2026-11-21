@@ -42,7 +42,7 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
  registerPresentationAppResource(server);
  function add<S extends z.ZodType>(name:string,description:string,inputSchema:S,read:(args:z.output<S>,context:ServerContext)=>Promise<unknown>,hints=annotations,meta?:Record<string,unknown>,title?:string){
   const handler=async(args:z.output<S>,context:ServerContext)=>{
-   try{const output=await read(args as z.output<S>,context);const state=(output as {state?:string;status?:string}).state??(output as {status?:string}).status??'available';return {structuredContent:output as Record<string,unknown>,content:[{type:'text' as const,text:state}]}}
+   try{const output=await read(args as z.output<S>,context);return {structuredContent:output as Record<string,unknown>,content:[{type:'text' as const,text:JSON.stringify(output)}]}}
    catch(e){const code=failureCode(e);return {isError:true,...(e instanceof PresentationFailure?{structuredContent:{state:'unavailable',provenance:{workspaceId:e.workspaceId,source:'local-gui-presentation'},reason:code,data:{delivery:e.delivery}}}:{}),content:[{type:'text' as const,text:code}]}}
   };
   server.registerTool(name,{...(title?{title}:{}),description,inputSchema,annotations:hints,...(meta?{_meta:meta}:{})},handler as ToolCallback<S>);
