@@ -13,9 +13,10 @@ const libraryNames = ['browser-tool-dispatcher', 'live-page-bridge', 'socket-tra
 const libraryFiles = libraryNames.map(name => `lib/libraries/${name}.js`);
 const allowedFiles = [
   'package.json', 'pnpm-lock.yaml', 'README.md', 'docs/live-page-libraries.md',
-  'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js', 'lib/server/storage-helper.py', 'lib/server/windows_storage_helper.py', 'lib/server/windows-private-state.ps1', 'lib/server/windows-child-job.ps1',
+  'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js', 'lib/server/mcp-app-presentation.html', 'lib/server/storage-helper.py', 'lib/server/windows_storage_helper.py', 'lib/server/windows-private-state.ps1', 'lib/server/windows-child-job.ps1',
   'lib/scripts/install-skill.js', 'lib/skills/work-bundle-gui/SKILL.md', ...libraryFiles,
   'lib/rules/work-bundle-gui-presentation.md', 'lib/rules/index.yaml',
+  'hooks/antigravity/hooks.json', 'hooks/antigravity/remind-presentation.mjs', 'hooks/antigravity/README.md',
 ];
 
 test('archive contains compiled runtime, independent libraries, GUI rule, docs and locked dependency inputs', async () => {
@@ -60,6 +61,15 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
       assert.doesNotMatch(code, /node_modules\/fs-native-extensions\//);
     }
     assert.match(await readFile(join(target, 'lib/skills/work-bundle-gui/SKILL.md'), 'utf8'), /name: work-bundle-gui/);
+    const appHtml = await readFile(join(target, 'lib/server/mcp-app-presentation.html'), 'utf8');
+    assert.match(appHtml, /^<!doctype html>/i);
+    assert.match(appHtml, /id="wb-mcp-app-root"/);
+    assert.match(appHtml, /ui\/initialize/);
+    assert.doesNotMatch(appHtml, /<script[^>]+src=/i);
+    assert.doesNotMatch(appHtml, /<link[^>]+href=/i);
+    for (const hookFile of ['hooks.json', 'remind-presentation.mjs', 'README.md']) {
+      assert.equal(await readFile(join(target, 'hooks/antigravity', hookFile), 'utf8'), await readFile(resolve('hooks/antigravity', hookFile), 'utf8'));
+    }
     const rule = await readFile(join(target, 'lib/rules/work-bundle-gui-presentation.md'), 'utf8');
     const ruleIndex = await readFile(join(target, 'lib/rules/index.yaml'), 'utf8');
     const frontMatter = rule.match(/^---\n([\s\S]+?)\n---\n/)?.[1];

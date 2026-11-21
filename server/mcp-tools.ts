@@ -8,7 +8,9 @@ import type { Observation } from '../shared/contracts.ts';
 import { INVOCATION_INSTANT, invocationInstant } from '../shared/invocation-range.ts';
 import type { RuntimeHandle } from '../shared/runtime.ts';
 import { repositoryQuerySchema, repositoryReasons } from '../shared/repository.ts';
-import {interactionId,publicReferenceInput,type InteractionRequest} from '../shared/interaction.ts';
+import { interactionId,publicReferenceInput,type InteractionRequest } from '../shared/interaction.ts';
+import { encodeSelection,sectionAnchorSchema,workspaceViewSchema } from '../shared/navigation.ts';
+import { buildPresentationCard,buildPresentationCardFromResult,PRESENTATION_PANE_META,PRESENTATION_TOOL_META,registerPresentationAppResource } from './mcp-app.ts';
 
 const error='INVALID_ARGUMENTS';
 const workspaceId=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[^\u0000-\u001f\u007f/\\]+$/,{error});
@@ -37,12 +39,13 @@ class PresentationFailure extends Error {
 }
 /** SDK schema validation precedes handlers; facade enforces current bindings and exact refs again. */
 export function registerMcpTools(server:McpServer,facade:ObservationFacade,runtime:RuntimeToolClient,presentation:PresentationToolOptions={granted:false},startup:StartupToolOptions={granted:false}):void{
- function add<S extends z.ZodType>(name:string,description:string,inputSchema:S,read:(args:z.output<S>,context:ServerContext)=>Promise<unknown>,hints=annotations){
+ registerPresentationAppResource(server);
+ function add<S extends z.ZodType>(name:string,description:string,inputSchema:S,read:(args:z.output<S>,context:ServerContext)=>Promise<unknown>,hints=annotations,meta?:Record<string,unknown>,title?:string){
   const handler=async(args:z.output<S>,context:ServerContext)=>{
    try{const output=await read(args as z.output<S>,context);const state=(output as {state?:string;status?:string}).state??(output as {status?:string}).status??'available';return {structuredContent:output as Record<string,unknown>,content:[{type:'text' as const,text:state}]}}
    catch(e){const code=failureCode(e);return {isError:true,...(e instanceof PresentationFailure?{structuredContent:{state:'unavailable',provenance:{workspaceId:e.workspaceId,source:'local-gui-presentation'},reason:code,data:{delivery:e.delivery}}}:{}),content:[{type:'text' as const,text:code}]}}
   };
-  server.registerTool(name,{description,inputSchema,annotations:hints},handler as ToolCallback<S>);
+  server.registerTool(name,{...(title?{title}:{}),description,inputSchema,annotations:hints,...(meta?{_meta:meta}:{})},handler as ToolCallback<S>);
  }
  add('wb_gui_list_workspaces','List current device-bound registered workspaces in the trusted local configuration; bounded page.',z.strictObject(page,{error}),args=>facade.listWorkspaces(args));
  add('wb_gui_list_records','List scoped records including public credential metadata; family filter only for artifacts.',z.strictObject({workspaceId,collection:z.enum(['specifications','artifacts','notes','rules','defects','credentials'],{error}),family:z.enum(families,{error}).optional(),...page},{error}).refine(a=>a.family===undefined||a.collection==='artifacts',{error}),({workspaceId,collection,...page})=>facade.listRecords(workspaceId,collection,page));
@@ -61,6 +64,7 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
  add('wb_gui_present','Present an admitted workspace view on an explicitly approved pageHandle owned by this adapter or an auto-connecting /p/:channelId channel when channelMode is "auto". Requires local-present (and local-auto-present for channelMode:"auto").',presentationInputSchema,async (input,context)=>{
   let publicationAttempted=false;
   let admittedDestination:Observation<PresentDestination>|undefined;
+  const withCard=(obs:Observation<PresentationData>)=>({...obs,presentationCard:buildPresentationCardFromResult(input,obs)});
   try{
    if(!presentation.granted)throw new Error('PRESENTATION_GRANT_REQUIRED');
    if(input.channelMode==='auto'){
@@ -75,17 +79,72 @@ export function registerMcpTools(server:McpServer,facade:ObservationFacade,runti
    admittedDestination=destination;
    if(signal?.aborted)throw new Error('PRESENTATION_CANCELLED');
    if(Date.now()>=deadline)throw new Error('PRESENTATION_EXPIRED');
-   if(!presentation.publish)return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PUBLISHER_UNAVAILABLE'}}};
+   if(!presentation.publish)return withCard({...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PUBLISHER_UNAVAILABLE'}}});
    publicationAttempted=true;
-   return await presentation.publish(input,destination,deadline,signal,handle);
+   return withCard(await presentation.publish(input,destination,deadline,signal,handle));
   }catch(error){
    const code=failureCode(error);
    if(code==='CHANNEL_NOT_OPEN'&&admittedDestination){
-    return {...admittedDestination,data:{...admittedDestination.data,delivery:{status:'not_delivered' as const,reason:'CHANNEL_NOT_OPEN'}}};
+    return withCard({...admittedDestination,data:{...admittedDestination.data,delivery:{status:'not_delivered' as const,reason:'CHANNEL_NOT_OPEN'}}});
    }
    throw new PresentationFailure(input.workspaceId,{status:publicationAttempted?'unknown':'not_delivered',reason:publicationAttempted?'APPLICATION_UNKNOWN':code},code);
   }
- },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
+ },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},PRESENTATION_TOOL_META);
+ add('wb_gui_open_presentation_pane','Open the read-only WorkBundle presentation side pane or sidebar view. Accepts empty {} input and returns a compact non-secret workspace summary card.',z.strictObject({workspaceId:workspaceId.optional(),view:workspaceViewSchema.optional(),section:sectionAnchorSchema.optional()},{error}),async(args,context)=>{
+  type ListedWorkspace={workspaceId:string;slug:string;state:string;counts?:{specifications:number|null;notes:number|null;rules:number|null;credentials:number|null}};
+  let items:ListedWorkspace[]=[];
+  try{
+   if(typeof facade.listWorkspaces==='function'){
+    const listed=await facade.listWorkspaces({limit:10});
+    if(Array.isArray(listed?.data?.items))items=listed.data.items as ListedWorkspace[];
+   }
+  }catch{items=[];}
+  const selected=args.workspaceId?items.find(w=>w.workspaceId===args.workspaceId):items.find(w=>w.state==='available')??items[0];
+  if(args.workspaceId&&items.length>0&&!selected)throw new Error('WORKSPACE_UNAVAILABLE');
+  let origin:string|undefined;
+  try{const discovered=await runtime.discover({signal:context.mcpReq.signal});if(discovered.ok)origin=discovered.handle.origin;}catch{origin=undefined;}
+  const view=args.view??'overview';
+  const effectiveWorkspaceId=selected?.workspaceId??args.workspaceId;
+  let url:string|undefined;
+  if(origin){
+   if(effectiveWorkspaceId){
+    try{url=origin+'/'+encodeSelection({workspaceId:effectiveWorkspaceId,workspaceView:view,...(args.section?{section:args.section}:{})});}
+    catch{url=origin+'/';}
+   }else{url=origin+'/';}
+  }
+  const availableCount=items.filter(w=>w.state==='available').length;
+  const metrics=selected?.counts?[
+   {label:'Workspaces',value:items.length},
+   ...(selected.counts.specifications!==null?[{label:'Specs',value:selected.counts.specifications}]:[]),
+   ...(selected.counts.notes!==null?[{label:'Notes',value:selected.counts.notes}]:[]),
+   ...(selected.counts.rules!==null?[{label:'Rules',value:selected.counts.rules}]:[]),
+  ]:[{label:'Workspaces',value:items.length}];
+  const highlights=items.slice(0,5).map(w=>({
+   label:w.slug||w.workspaceId,
+   status:w.state,
+   ...(w.counts&&w.counts.specifications!==null?{detail:`${w.counts.specifications} specs · ${w.counts.notes??0} notes · ${w.counts.rules??0} rules`}:{}),
+  }));
+  const presentationCard=buildPresentationCard({
+   title:selected?(selected.slug||selected.workspaceId):'WorkBundle',
+   subtitle:items.length>0?`${availableCount} of ${items.length} registered workspace${items.length===1?'':'s'} available`:'No registered workspaces discovered yet',
+   workspaceId:effectiveWorkspaceId,
+   workspaceLabel:selected?.slug,
+   view,
+   section:args.section,
+   status:items.length>0?'available':'empty',
+   summary:items.length>0?'Call wb_gui_present to focus a specific specification, plan, flow, or section in this pane.':'Register a WorkBundle workspace to present specifications, plans, and flows here.',
+   metrics,
+   highlights,
+   url,
+   empty:items.length===0,
+  });
+  return {
+   state:items.length>0?'available':'empty',
+   provenance:{source:'local-gui-presentation-pane',...(effectiveWorkspaceId?{workspaceId:effectiveWorkspaceId}:{})},
+   data:{workspaces:items.map(w=>({workspaceId:w.workspaceId,slug:w.slug,state:w.state})),...(url?{url}:{})},
+   presentationCard,
+  };
+ },annotations,PRESENTATION_PANE_META,'WorkBundle');
  async function interact(input:Exclude<InteractionRequest,{operation:'register'|'renew'|'close'}>,context:ServerContext){if(!presentation.granted)throw Error('PRESENTATION_GRANT_REQUIRED');const handle=await discover({deadline:Date.now()+5000,signal:context.mcpReq.signal});if(!presentation.interact)throw Error('INTERACTION_UNAVAILABLE');return presentation.interact(input,context.mcpReq.signal,handle);}
  add('wb_gui_prepare_attachment','Prepare an exact copied wbgui1. page reference for this isolated adapter owner. The request automatically reaches that exact authenticated page; genuine page-local approval is required. Shared adapters share one owner. No private proof enters tool I/O.',z.strictObject({workspaceId,reference:publicReferenceInput}),async(args,context)=>interact({operation:'prepare',...args},context),{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false});
  add('wb_gui_get_attachment','Read authoritative pairing status for this owner. Only ready returns an owned page handle; request delivery alone grants nothing.',z.strictObject({requestRef:interactionId}),async(args,context)=>interact({operation:'status',...args},context));

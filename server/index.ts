@@ -16,11 +16,32 @@ import { stateRootFromModule } from './state-paths.ts';
 import { windowsPrivateState } from './windows-private-state.ts';
 import { presentationInputSchema } from '../shared/presentation.ts';
 import { invocationRange } from '../shared/invocation-range.ts';
+import { LIVE_TRACE_GRANT_FLAG, liveExecutionQueryParamsSchema } from '../shared/live-execution.ts';
+import { workspaceIdSchema } from '../shared/navigation.ts';
+import { LiveExecutionRegistry, type LiveExecutionAdapter } from './live-execution.ts';
+import { AgyLiveExecutionAdapter } from './adapters/agy-live-adapter.ts';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>number;presentationStateRoot?:string;runtimeInstanceId?:string}={}) {
+export function parseServerCliArgs(args:readonly string[]):{ok:true;liveTrace:boolean}|{ok:false;reason:string} {
+ if(!args.includes('--grant-local-start'))return {ok:false,reason:STARTUP_GRANT_REQUIRED};
+ let startCount=0,liveTraceCount=0;
+ for(const arg of args){
+  if(arg==='--grant-local-start')startCount+=1;
+  else if(arg===LIVE_TRACE_GRANT_FLAG)liveTraceCount+=1;
+  else return {ok:false,reason:'INVALID_ARGUMENTS'};
+ }
+ if(startCount!==1||liveTraceCount>1)return {ok:false,reason:'INVALID_ARGUMENTS'};
+ return {ok:true,liveTrace:liveTraceCount===1};
+}
+export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>number;presentationStateRoot?:string;runtimeInstanceId?:string;liveTrace?:boolean;liveExecutionAdapters?:readonly LiveExecutionAdapter[];liveTraceBrainRoot?:string}={}) {
  const statePath=options.statePath??join(stateRootFromModule(import.meta.url),'gui.sqlite3');
  if(process.platform==='win32')windowsPrivateState(dirname(statePath),true,['','-journal','-wal','-shm'].map(suffix=>basename(statePath)+suffix));
  const auth=new Auth(statePath,options.clock);const facade=new ObservationFacade(options);const reader=facade.reader;
+ const liveTraceEnabled=options.liveTrace===true;
+ const liveExecution=new LiveExecutionRegistry({
+  liveTraceEnabled,
+  adapters:liveTraceEnabled?(options.liveExecutionAdapters??[new AgyLiveExecutionAdapter({...(options.liveTraceBrainRoot?{brainRoot:options.liveTraceBrainRoot}:{}),clock:options.clock})]):[],
+  clock:options.clock,
+ });
  const json=(res:ServerResponse,status:number,data:unknown)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))};
  const token=(req:IncomingMessage)=>req.headers.cookie?.split(';').map(p=>p.trim()).find(p=>p.startsWith('wb_session='))?.slice(11);
  async function body(req:IncomingMessage):Promise<any>{if(!req.headers['content-type']?.startsWith('application/json'))throw new Error('JSON_REQUIRED');const chunks:Buffer[]=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>16384)throw new Error('BODY_LIMIT');chunks.push(chunk)}return JSON.parse(Buffer.concat(chunks).toString())}
@@ -35,6 +56,24 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
  const match=/^\/api\/storage\/([^/]+)$/.exec(path);if(!match){json(res,404,{error:'WORKSPACE_UNAVAILABLE'});return}if(url.search){json(res,400,{error:'INVALID_ARGUMENTS'});return}
  const cancellation=new AbortController(),cancel=()=>{if(!res.writableEnded)cancellation.abort()};req.once('aborted',cancel);res.once('close',cancel);
  try{const value=await facade.getStorage(decodeURIComponent(match[1]),cancellation.signal);if(!cancellation.signal.aborted&&!res.destroyed)json(res,200,value)}catch{if(!cancellation.signal.aborted&&!res.destroyed)json(res,404,{error:'STORAGE_UNAVAILABLE'})}finally{req.off('aborted',cancel);res.off('close',cancel)}return;
+ }if(path.startsWith('/api/execution-live/')&&req.method==='GET'){
+  const match=/^\/api\/execution-live\/([^/]+)$/.exec(path);if(!match){json(res,404,{error:'WORKSPACE_UNAVAILABLE'});return}
+  let workspaceId:string;try{workspaceId=decodeURIComponent(match[1])}catch{json(res,400,{error:'INVALID_ARGUMENTS'});return}
+  if(!workspaceIdSchema.safeParse(workspaceId).success){json(res,404,{error:'WORKSPACE_UNAVAILABLE'});return}
+  const entries=[...url.searchParams];if(new Set(entries.map(([k])=>k)).size!==entries.length){json(res,400,{error:'INVALID_ARGUMENTS'});return}
+  const rawQuery:Record<string,unknown>=Object.fromEntries(entries);
+  if(rawQuery.maxSteps!==undefined){if(typeof rawQuery.maxSteps!=='string'||!/^[0-9]+$/.test(rawQuery.maxSteps)){json(res,400,{error:'INVALID_ARGUMENTS'});return}rawQuery.maxSteps=Number(rawQuery.maxSteps)}
+  const parsedQuery=liveExecutionQueryParamsSchema.safeParse(rawQuery);if(!parsedQuery.success){json(res,400,{error:'INVALID_ARGUMENTS'});return}
+  const cancellation=new AbortController(),cancel=()=>{if(!res.writableEnded)cancellation.abort()};req.once('aborted',cancel);res.once('close',cancel);
+  try{
+   const admittedSnapshot=await reader.snapshot(workspaceId,'registry');
+   const admittedWorkspace=admittedSnapshot.workspaces.find(w=>w.id===workspaceId&&w.available);
+   const workspaceRoot=admittedWorkspace?reader.workspaceRoot(workspaceId,admittedSnapshot):undefined;
+   if(!admittedWorkspace||!workspaceRoot){if(!cancellation.signal.aborted&&!res.destroyed)json(res,404,{error:'WORKSPACE_UNAVAILABLE'});return}
+   const result=await liveExecution.observe({workspaceId,workspaceRoot,workspaceSlug:admittedWorkspace.slug,...parsedQuery.data,signal:cancellation.signal});
+   if(!cancellation.signal.aborted&&!res.destroyed)json(res,200,result);
+  }catch{if(!cancellation.signal.aborted&&!res.destroyed)json(res,404,{error:'WORKSPACE_UNAVAILABLE'})}
+  finally{req.off('aborted',cancel);res.off('close',cancel)}return;
  }if(path==='/api/repository'&&req.method==='GET'){
  const cancellation=new AbortController();const cancel=()=>{if(!res.writableEnded)cancellation.abort()};req.once('aborted',cancel);res.once('close',cancel);
  try{const query=parseRepositoryQuery(url.searchParams);const data=await facade.getRepository(query,cancellation.signal);if(!cancellation.signal.aborted&&!res.destroyed)json(res,200,data)}
@@ -44,12 +83,12 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
  if(req.method!=='GET'){json(res,405,{error:'METHOD_NOT_ALLOWED'});return}const isChannelRoute=parseChannelPath(path)!==null;if(path.startsWith('/p/')&&!isChannelRoute){json(res,404,{error:'NOT_FOUND'});return}const file=path==='/'||isChannelRoute?'index.html':path.slice(1);if(file.includes('..')||file.includes('\\')||file.startsWith('.')||!/^[-a-zA-Z0-9_/.]+$/.test(file)){json(res,404,{error:'NOT_FOUND'});return}try{const content=await readFile(join(root,'dist',file));const ext=file.split('.').pop();res.writeHead(200,{'Content-Type':ext==='js'?'text/javascript':ext==='css'?'text/css':ext==='svg'?'image/svg+xml':'text/html; charset=utf-8',...(isChannelRoute?{'Cache-Control':'no-store'}:{}),'X-Content-Type-Options':'nosniff'});res.end(content)}catch{json(res,404,{error:'WEB_BUILD_UNAVAILABLE'})}
  }catch{json(res,400,{error:'REQUEST_FAILED'})}});
  const presentation=attachPresentation(server,auth,facade,options.presentationStateRoot??dirname(statePath),options.runtimeInstanceId);
- return {server,auth,reader,facade,close:async()=>{await presentation.close();if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));auth.close()}};
+ return {server,auth,reader,facade,liveExecution,close:async()=>{await presentation.close();if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));auth.close()}};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- const args=process.argv.slice(2);let result;
- if(!args.includes('--grant-local-start'))result={ok:false as const,reason:STARTUP_GRANT_REQUIRED};
- else if(args.length!==1||args[0]!=='--grant-local-start')result={ok:false as const,reason:'INVALID_ARGUMENTS'};
- else try{const launch=inheritedLaunchContext(runtimeContextFromLaunch(import.meta.url));result=await startRuntime(launch.context,launch.options,createApp)}catch{result={ok:false as const,reason:'UNSAFE_RUNTIME_STATE'}}
+ const parsed=parseServerCliArgs(process.argv.slice(2));let result;
+ if(!parsed.ok)result={ok:false as const,reason:parsed.reason};
+ else if(parsed.liveTrace&&isDetachedLaunch())result={ok:false as const,reason:'INVALID_ARGUMENTS'};
+ else try{const launch=inheritedLaunchContext(runtimeContextFromLaunch(import.meta.url));const factory:typeof createApp=parsed.liveTrace?(opts={})=>createApp({...opts,liveTrace:true}):createApp;result=await startRuntime(launch.context,launch.options,factory)}catch{result={ok:false as const,reason:'UNSAFE_RUNTIME_STATE'}}
  reportInheritedFailure(result);if(!isDetachedLaunch())process.stdout.write(JSON.stringify(result)+'\n');if(!result.ok)process.exitCode=1;
 }

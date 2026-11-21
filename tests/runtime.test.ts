@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { build } from 'esbuild';
-import { createApp } from '../server/index.ts';
+import { createApp, parseServerCliArgs } from '../server/index.ts';
 import { createRuntimeClient, runtimeContextFromLaunch, RUNTIME_HANDLE_FILENAME, RUNTIME_LOCK_FILENAME, type RuntimeContext, type RuntimeHandle } from '../server/runtime.ts';
 import { windowsPrivateState } from '../server/windows-private-state.ts';
 import { homedir } from 'node:os';
@@ -129,4 +129,39 @@ test('Windows ordinary entries share a user-profile state namespace without redi
   assert.equal(runtimeContextFromLaunch(pathToFileURL(join(source,'server/runtime-cli.ts')).href).presentationStateRoot,roots[0]);
   assert.equal(process.env.LOCALAPPDATA,join(source,'synthetic-shared-appdata'),'GUI path resolution does not change helper cache roots');
  }finally{Object.defineProperty(process,'platform',descriptor);if(previous===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=previous}
+});
+
+test('runtime-cli strictly rejects --grant-live-trace and runtime.ts spawn never propagates it',async()=>{
+ const {root,context}=fixture();
+ const capturedArgsPath=join(root,'spawn-argv.json');
+ const probeEntry=join(root,'probe-entry.ts');
+ writeFileSync(probeEntry,`import { writeFileSync } from 'node:fs'; import { startRuntime, inheritedLaunchContext, reportInheritedFailure } from ${JSON.stringify(pathToFileURL(resolve('server/runtime.ts')).href)}; import { createApp } from ${JSON.stringify(pathToFileURL(resolve('server/index.ts')).href)}; writeFileSync(${JSON.stringify(capturedArgsPath)},JSON.stringify(process.argv.slice(2))); const launch=inheritedLaunchContext(JSON.parse(process.env.WB_GUI_RUNTIME_CONTEXT!)); const result=await startRuntime(launch.context,launch.options,createApp); reportInheritedFailure(result); if(!result.ok)process.exitCode=1;`);
+ let owned:RuntimeHandle|undefined;
+ try{
+  // 1. runtime-cli.ts rejects --grant-live-trace both in-process and as compiled CLI
+  assert.deepEqual(await runRuntimeCli(['--grant-local-start','--grant-live-trace'],context),{ok:false,reason:'INVALID_ARGUMENTS'});
+  assert.deepEqual(await runRuntimeCli(['--grant-live-trace'],context),{ok:false,reason:'STARTUP_GRANT_REQUIRED'});
+  const cliResult=await runProcess(cli,['--grant-local-start','--grant-live-trace'],{WB_GUI_ISOLATED_TEST:'1',WB_GUI_TEST_RUNTIME_ROOT:context.runtimeRoot,WB_GUI_CONFIG_ROOT:context.configRoot});
+  assert.equal(cliResult.status,1);
+  assert.deepEqual(JSON.parse(cliResult.output),{ok:false,reason:'INVALID_ARGUMENTS'});
+  assert.equal(existsSync(context.runtimeRoot!),false);
+
+  // 2. server/index.ts CLI parser accepts --grant-live-trace ONLY alongside --grant-local-start
+  assert.deepEqual(parseServerCliArgs(['--grant-local-start']),{ok:true,liveTrace:false});
+  assert.deepEqual(parseServerCliArgs(['--grant-local-start','--grant-live-trace']),{ok:true,liveTrace:true});
+  assert.deepEqual(parseServerCliArgs(['--grant-live-trace']),{ok:false,reason:'STARTUP_GRANT_REQUIRED'});
+  assert.deepEqual(parseServerCliArgs(['--grant-local-start','--grant-live-trace','--grant-live-trace']),{ok:false,reason:'INVALID_ARGUMENTS'});
+  assert.deepEqual(parseServerCliArgs(['--grant-local-start','--unknown']),{ok:false,reason:'INVALID_ARGUMENTS'});
+
+  // 3. runtime.ts ensure() spawns server with ONLY --grant-local-start and NEVER --grant-live-trace
+  const started=await createRuntimeClient({...context,entryPath:probeEntry}).ensure({deadline:Date.now()+8000});
+  assert.ok(started.ok,JSON.stringify(started));
+  owned=started.handle;
+  const spawnedArgs=JSON.parse(readFileSync(capturedArgsPath,'utf8')) as string[];
+  assert.deepEqual(spawnedArgs,['--grant-local-start']);
+  assert.equal(spawnedArgs.includes('--grant-live-trace'),false);
+ }finally{
+  if(owned)await stopOwned(context,owned);
+  rmSync(root,{recursive:true,force:true});
+ }
 });

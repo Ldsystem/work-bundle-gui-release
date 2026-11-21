@@ -19,6 +19,10 @@ import {
   AGY_LIVE_ADAPTER_ID,
   AgyLiveExecutionAdapter,
 } from '../server/adapters/agy-live-adapter.ts';
+import { createApp } from '../server/index.ts';
+import { resolveTestToolkitRoot } from './fixtures.ts';
+import { privateFixtureDirectory } from './windows-private-fixtures.ts';
+import { stringify as stringifyYaml } from 'yaml';
 
 async function createTempDir(prefix: string): Promise<string> {
   return realpath(await mkdtemp(join(tmpdir(), prefix)));
@@ -1028,4 +1032,195 @@ test('liveExecutionQueryParamsSchema enforces closed query validation', () => {
   assert.equal(liveExecutionQueryParamsSchema.safeParse({ taskId: '../escape' }).success, false);
   assert.equal(liveExecutionQueryParamsSchema.safeParse({ maxSteps: 0 }).success, false);
   assert.equal(liveExecutionQueryParamsSchema.safeParse({ maxSteps: 999 }).success, false);
+});
+
+async function createAdmittedWorkspaceConfig(workspaceId: string): Promise<{
+  configRoot: string;
+  workspaceRoot: string;
+  cleanup: () => Promise<void>;
+}> {
+  const toolkitRoot = await resolveTestToolkitRoot();
+  const baseDir = await createTempDir('wb-http-live-ws-');
+  const configRoot = join(baseDir, 'config');
+  const workspaceRoot = join(baseDir, 'workspace');
+  await mkdir(join(configRoot, 'registry'), { recursive: true });
+  await mkdir(join(workspaceRoot, '.work-bundle'), { recursive: true });
+  await writeFile(
+    join(configRoot, 'bootstrap.yaml'),
+    stringifyYaml({
+      bootstrap_version: 'v1',
+      authority: 'canonical',
+      work_bundle_root: toolkitRoot,
+      project_registry: '$work_bundle_config_root/registry/projects.yaml',
+    }),
+    'utf8',
+  );
+  await writeFile(
+    join(configRoot, 'registry', 'projects.yaml'),
+    stringifyYaml({
+      registry_version: 2,
+      device_bindings: {
+        [workspaceId]: {
+          workspace_root: workspaceRoot,
+          slug: 'live-test-workspace',
+          repositories: {},
+        },
+      },
+      projects: [],
+    }),
+    'utf8',
+  );
+  await writeFile(
+    join(workspaceRoot, '.work-bundle', 'project.yaml'),
+    stringifyYaml({
+      metadata_version: 4,
+      authority: 'canonical',
+      workspace: {
+        id: workspaceId,
+        slug: 'live-test-workspace',
+        mode: 'multi-repository',
+      },
+      source_repositories: [],
+    }),
+    'utf8',
+  );
+  return {
+    configRoot,
+    workspaceRoot,
+    cleanup: () => rm(baseDir, { recursive: true, force: true }),
+  };
+}
+
+test('GET /api/execution-live/:workspaceId enforces auth, admission, query validation, default grant-disabled, and opt-in scrubbed payload', async () => {
+  const workspaceId = 'wb-live-http-001';
+  const env = await createAdmittedWorkspaceConfig(workspaceId);
+  const brainRoot = await createTempDir('wb-agy-http-brain-');
+  const stateDirDisabled = privateFixtureDirectory('wb-live-http-off-');
+  const stateDirEnabled = privateFixtureDirectory('wb-live-http-on-');
+
+  try {
+    const workerConvId = 'http-worker-conv-1';
+    const coordSys = join(brainRoot, 'http-coord-conv', '.system_generated');
+    await writeJson(join(coordSys, 'swarm', 'members.json'), {
+      title: 'HTTP Live Trace Swarm',
+      members: {
+        'gui-live-backend': {
+          conversation_id: workerConvId,
+          role: 'worker',
+          phase: 'RUNNING',
+          wake_mode: 'working',
+          killed: false,
+          applied_model: 'gemini-4-neon-high',
+        },
+      },
+    });
+    await writeJson(join(coordSys, 'subagents', `${workerConvId}.json`), {
+      conversationId: workerConvId,
+      subagentDescriptor: { typeName: 'worker', role: 'Swarm Worker (gui-live-backend)' },
+      state: 'SUBAGENT_STATE_ALIVE',
+      workspaceUris: [pathToFileURL(env.workspaceRoot).href],
+    });
+    await writeJsonl(join(brainRoot, workerConvId, '.system_generated', 'logs', 'transcript.jsonl'), [
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-11-21T14:30:00Z',
+        thinking: 'Checking task-gui-agy-live-adapter with Bearer secret-http-canary-token-9999',
+        content: 'Wired /api/execution-live route with wb_session=sess_http_canary_123456',
+      },
+    ]);
+
+    // 1. Default createApp (liveTrace omitted -> false):
+    const appOff = createApp({
+      configRoot: env.configRoot,
+      statePath: join(stateDirDisabled, 'gui.sqlite3'),
+      presentationStateRoot: join(stateDirDisabled, 'private'),
+      liveTraceBrainRoot: brainRoot,
+    });
+    try {
+      await new Promise<void>((done) => appOff.server.listen(0, '127.0.0.1', done));
+      const baseOff = 'http://127.0.0.1:' + (appOff.server.address() as { port: number }).port;
+
+      // Unauthenticated -> 401 AUTH_REQUIRED
+      const unauth = await fetch(`${baseOff}/api/execution-live/${workspaceId}`);
+      assert.equal(unauth.status, 401);
+      assert.deepEqual(await unauth.json(), { error: 'AUTH_REQUIRED' });
+
+      appOff.auth.create('alice', 'synthetic-long-password');
+      const headers = { Cookie: 'wb_session=' + appOff.auth.login('alice', 'synthetic-long-password') };
+
+      // Unknown workspace -> 404 WORKSPACE_UNAVAILABLE
+      const unknown = await fetch(`${baseOff}/api/execution-live/wb-unknown-workspace`, { headers });
+      assert.equal(unknown.status, 404);
+      assert.deepEqual(await unknown.json(), { error: 'WORKSPACE_UNAVAILABLE' });
+
+      // Invalid query params -> 400 INVALID_ARGUMENTS
+      for (const badQuery of ['extra=1', 'taskId=../escape', 'maxSteps=0', 'maxSteps=abc', 'taskId=a&taskId=b']) {
+        const badRes = await fetch(`${baseOff}/api/execution-live/${workspaceId}?${badQuery}`, { headers });
+        assert.equal(badRes.status, 400, badQuery);
+        assert.deepEqual(await badRes.json(), { error: 'INVALID_ARGUMENTS' });
+      }
+
+      // Admitted workspace with default liveTrace=false -> 200 grant-disabled with zero brain reads
+      const disabledRes = await fetch(
+        `${baseOff}/api/execution-live/${workspaceId}?taskId=task-gui-agy-live-adapter`,
+        { headers },
+      );
+      assert.equal(disabledRes.status, 200);
+      const disabledBody = await disabledRes.json();
+      assert.equal(disabledBody.state, 'grant-disabled');
+      assert.equal(disabledBody.reason, 'LIVE_TRACE_GRANT_REQUIRED');
+      assert.equal(disabledBody.adapterId, null);
+      assert.deepEqual(disabledBody.workers, []);
+    } finally {
+      await appOff.close();
+    }
+
+    // 2. Opt-in createApp({ ..., liveTrace: true }):
+    const appOn = createApp({
+      configRoot: env.configRoot,
+      statePath: join(stateDirEnabled, 'gui.sqlite3'),
+      presentationStateRoot: join(stateDirEnabled, 'private'),
+      liveTrace: true,
+      liveTraceBrainRoot: brainRoot,
+    });
+    try {
+      await new Promise<void>((done) => appOn.server.listen(0, '127.0.0.1', done));
+      const baseOn = 'http://127.0.0.1:' + (appOn.server.address() as { port: number }).port;
+
+      appOn.auth.create('alice', 'synthetic-long-password');
+      const headers = { Cookie: 'wb_session=' + appOn.auth.login('alice', 'synthetic-long-password') };
+
+      // Unknown workspace still rejected with 404 even when liveTrace=true
+      const unknownOn = await fetch(`${baseOn}/api/execution-live/wb-unknown-workspace`, { headers });
+      assert.equal(unknownOn.status, 404);
+
+      // Admitted workspace returns bounded, scrubbed live snapshot
+      const okRes = await fetch(
+        `${baseOn}/api/execution-live/${workspaceId}?taskId=task-gui-agy-live-adapter&maxSteps=5`,
+        { headers },
+      );
+      assert.equal(okRes.status, 200);
+      const payload = await okRes.json();
+      assert.equal(payload.state, 'available');
+      assert.equal(payload.adapterId, AGY_LIVE_ADAPTER_ID);
+      assert.equal(payload.swarmTitle, 'HTTP Live Trace Swarm');
+      assert.equal(payload.workers.length, 1);
+      assert.equal(payload.workers[0].name, 'gui-live-backend');
+      assert.equal(payload.workers[0].matchedTaskId, 'task-gui-agy-live-adapter');
+      assert.ok(payload.redactedCount >= 2);
+      const rawText = JSON.stringify(payload);
+      assert.ok(!rawText.includes('secret-http-canary-token-9999'));
+      assert.ok(!rawText.includes('sess_http_canary_123456'));
+    } finally {
+      await appOn.close();
+    }
+  } finally {
+    await env.cleanup();
+    await rm(brainRoot, { recursive: true, force: true });
+    await rm(stateDirDisabled, { recursive: true, force: true });
+    await rm(stateDirEnabled, { recursive: true, force: true });
+  }
 });

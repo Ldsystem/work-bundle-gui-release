@@ -1,4 +1,4 @@
-import {useEffect,useState,type MouseEvent,type ReactNode} from 'react';
+import {useCallback,useEffect,useState,type MouseEvent,type ReactNode} from 'react';
 import {
  BookOpen,
  CheckCircle2,
@@ -13,10 +13,12 @@ import {
  X,
 } from 'lucide-react';
 import type {TimelinePlan,TimelineTask} from '../../shared/contracts.ts';
+import {fetchLiveExecution} from '../api.ts';
 import {exactTask,elapsedLabel,type Selection} from '../state.ts';
 import {formatTimestamp} from '../format.ts';
 import ReadOnlyViewer from './ReadOnlyViewer.tsx';
 import {ArtifactRepositories} from './ArtifactRepositories.tsx';
+import LiveWorkersPanel from './LiveWorkersPanel.tsx';
 import {statusTone} from './dashboard/display.ts';
 import {Badge,Chip,type Tone} from './viz/Badge.tsx';
 import {Clip} from './viz/Clip.tsx';
@@ -63,6 +65,7 @@ export interface TaskTimelineProps {
  selection:Selection;
  navigate:(patch:Partial<Selection>)=>void;
  renderLiveWorkers?:(task:TimelineTask)=>ReactNode;
+ initialTab?:TaskDrawerTab;
 }
 
 export interface TaskTimelineViewProps extends TaskTimelineProps {
@@ -453,17 +456,30 @@ export function TaskTimelineView({
  </div>;
 }
 
+function TaskLiveWorkersSlot({workspaceId,taskId,active}:{workspaceId:string;taskId:string;active:boolean}){
+ const load=useCallback((signal:AbortSignal)=>fetchLiveExecution(workspaceId,{taskId},signal),[workspaceId,taskId]);
+ return <LiveWorkersPanel taskId={taskId} active={active} load={load}/>;
+}
+
 export default function TaskTimeline(props:TaskTimelineProps){
  const [statusFilter,setStatusFilter]=useState<TaskStatusFilter>('all');
  const [searchQuery,setSearchQuery]=useState('');
- const [activeTab,setActiveTab]=useState<TaskDrawerTab>(()=>defaultDrawerTab(props.selection));
+ const [activeTab,setActiveTab]=useState<TaskDrawerTab>(()=>props.initialTab??defaultDrawerTab(props.selection));
 
  useEffect(()=>{
   if(props.selection.category||props.selection.itemRef)setActiveTab('validation');
  },[props.selection.taskPath,props.selection.category,props.selection.itemRef]);
 
+ const workspaceId=props.selection.workspaceId;
+ const defaultRenderLiveWorkers=useCallback(
+  (task:TimelineTask)=><TaskLiveWorkersSlot workspaceId={workspaceId} taskId={task.id} active={activeTab==='live'}/>,
+  [workspaceId,activeTab],
+ );
+ const renderLiveWorkers=props.renderLiveWorkers??(workspaceId?defaultRenderLiveWorkers:undefined);
+
  return <TaskTimelineView
   {...props}
+  renderLiveWorkers={renderLiveWorkers}
   statusFilter={statusFilter}
   onStatusFilterChange={setStatusFilter}
   searchQuery={searchQuery}

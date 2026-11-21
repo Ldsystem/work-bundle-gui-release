@@ -3,6 +3,7 @@ import type {StorageUsage} from '../shared/storage.ts';
 import {repositoryDataSchema,type RepositoryQuery,type RepositoryData} from '../shared/repository.ts';
 import type {BrowserObservation} from '../shared/observation.ts';
 import type { Observation, SprintPolicy, SprintHistoryPage, SprintHistoryQuery, Content, GitDiff, GitHistory, GitRevision, Invocations, Session, Snapshot } from '../shared/contracts.ts';
+import type { LiveExecutionQueryParams, LiveExecutionSnapshot } from '../shared/live-execution.ts';
 import type { ObservationFacade } from '../server/facade.ts';
 export type RecordObservation=Awaited<ReturnType<ObservationFacade['getRecord']>>;
 export class ApiError extends Error { constructor(public status:number,public code:string){super(code);} }
@@ -10,8 +11,29 @@ export async function request<T>(path:string,signal?:AbortSignal,body?:unknown):
  const response=await fetch(path,{signal,credentials:'same-origin',headers:body?{'Content-Type':'application/json'}:undefined,method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
  const value=await response.json();if(!response.ok){if(response.status===401&&typeof window!=='undefined')window.dispatchEvent(new Event('wb-auth-expired'));throw new ApiError(response.status,value.error??'REQUEST_FAILED');}return value as T;
 }
+function unavailableLiveSnapshot(state:'adapter-unavailable'|'not-found',reason:string,workspaceId:string,taskId?:string):LiveExecutionSnapshot{
+ return {state,reason,adapterId:null,workspaceId,...(taskId?{taskId}:{}),capturedAt:new Date().toISOString(),workers:[],redactedCount:0,truncated:false,diagnostics:[]};
+}
+export async function fetchLiveExecution(workspaceId:string,params?:LiveExecutionQueryParams,signal?:AbortSignal):Promise<LiveExecutionSnapshot>{
+ const query=new URLSearchParams();
+ if(params?.taskId)query.set('taskId',params.taskId);
+ if(params?.planId)query.set('planId',params.planId);
+ if(params?.maxSteps!==undefined)query.set('maxSteps',String(params.maxSteps));
+ const suffix=query.toString()?'?'+query.toString():'';
+ try{
+  return await request<LiveExecutionSnapshot>('/api/execution-live/'+encodeURIComponent(workspaceId)+suffix,signal);
+ }catch(error){
+  if(signal?.aborted||(error instanceof Error&&error.name==='AbortError'))throw error;
+  if(error instanceof ApiError){
+   if(error.status===404)return unavailableLiveSnapshot('not-found',error.code||'WORKSPACE_UNAVAILABLE',workspaceId,params?.taskId);
+   return unavailableLiveSnapshot('adapter-unavailable',error.code||'LIVE_EXECUTION_UNAVAILABLE',workspaceId,params?.taskId);
+  }
+  return unavailableLiveSnapshot('adapter-unavailable','LIVE_EXECUTION_UNAVAILABLE',workspaceId,params?.taskId);
+ }
+}
 export const api={
  flow:(query:FlowQuery,signal:AbortSignal)=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query))if(value!==undefined)params.set(key,String(value));return request<Observation<FlowData>>('/api/flow?'+params,signal)},
+ liveExecution:fetchLiveExecution,
  storage:(workspaceId:string,signal:AbortSignal)=>request<StorageUsage>('/api/storage/'+encodeURIComponent(workspaceId),signal),
  repository:async(query:RepositoryQuery,signal:AbortSignal):Promise<Observation<RepositoryData>>=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query))if(value!==undefined)params.set(key,String(value));const value=await request<Observation<RepositoryData>>('/api/repository?'+params,signal);const data=repositoryDataSchema.parse(value.data);if(value.state!=='unavailable'){const matches=query.operation==='summary'?'items'in data&&!('repositoryId'in data):'repositoryId'in data&&data.repositoryId===query.repositoryId&&(query.operation==='inventory'?'producerCoverage'in data:query.operation==='log'?'commits'in data:'commit'in data&&data.commit===query.commit&&(query.operation==='commit'?'changes'in data:query.operation==='tree'?'entries'in data&&data.directory===(query.directory??''):'text'in data&&data.path===query.path));if(!matches)throw new Error('REPOSITORY_UNAVAILABLE');}return {...value,data};},
  session:(signal?:AbortSignal)=>request<Session>('/api/session',signal),

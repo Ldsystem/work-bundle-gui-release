@@ -7,6 +7,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import type {TimelinePlan,TimelineTask} from '../shared/contracts.ts';
 import {initialSelection} from '../src/state.ts';
 import TaskTimeline,{TaskTimelineView} from '../src/components/TaskTimeline.tsx';
+import {fetchLiveExecution} from '../src/api.ts';
 import {
  classifyTaskBucket,
  computeStageCounts,
@@ -210,6 +211,73 @@ test('TaskTimeline tabbed drawer renders Overview & Steps, Validation & Files, R
  }));
  assert.match(liveCustom,/data-testid="custom-live-workers"/);
  assert.match(liveCustom,/Workers for task-accepted/);
+});
+
+test('TaskTimeline mounts lazy LiveWorkersPanel by default when workspaceId is present while preserving custom renderLiveWorkers override',()=>{
+ const plan=samplePlan();
+ const task=plan.phases[0].tasks[0];
+ const sel={...initialSelection,workspaceId:'wb-1',taskId:task.id,taskPath:task.path,planPath:plan.path,phasePath:plan.phases[0].path};
+
+ // Default lazy LiveWorkersPanel inside TaskTimeline when live tab is active
+ const defaultLiveHtml=renderToStaticMarkup(createElement(TaskTimeline,{
+  plans:[plan],
+  selection:sel,
+  navigate:()=>{},
+  initialTab:'live',
+ }));
+ assert.match(defaultLiveHtml,/class="live-workers-panel/);
+ assert.match(defaultLiveHtml,/aria-label="Live workers"/);
+
+ // Custom renderLiveWorkers override takes precedence
+ const customLiveHtml=renderToStaticMarkup(createElement(TaskTimeline,{
+  plans:[plan],
+  selection:sel,
+  navigate:()=>{},
+  initialTab:'live',
+  renderLiveWorkers:t=>createElement('div',{'data-testid':'override-live'},'Override '+t.id),
+ }));
+ assert.match(customLiveHtml,/data-testid="override-live"/);
+ assert.match(customLiveHtml,/Override task-accepted/);
+ assert.doesNotMatch(customLiveHtml,/class="live-workers-panel/);
+
+ // When live tab is not active, LiveWorkersPanel is not mounted (strictly lazy)
+ const overviewHtml=renderToStaticMarkup(createElement(TaskTimeline,{
+  plans:[plan],
+  selection:sel,
+  navigate:()=>{},
+ }));
+ assert.doesNotMatch(overviewHtml,/class="live-workers-panel/);
+});
+
+test('fetchLiveExecution degrades cleanly on 404, 401, and network failure without crashing UI',async()=>{
+ const originalFetch=globalThis.fetch;
+ try{
+  let requestedUrl='';
+  globalThis.fetch=(async(input:RequestInfo|URL)=>{
+   requestedUrl=String(input);
+   return new Response(JSON.stringify({state:'grant-disabled',reason:'LIVE_TRACE_GRANT_REQUIRED',adapterId:null,workspaceId:'wb-1',taskId:'task-1',capturedAt:'2026-11-21T14:30:00Z',workers:[],redactedCount:0,truncated:false,diagnostics:[]}),{status:200,headers:{'Content-Type':'application/json'}});
+  }) as typeof fetch;
+  const ok=await fetchLiveExecution('wb-1',{taskId:'task-1',maxSteps:5});
+  assert.equal(requestedUrl,'/api/execution-live/wb-1?taskId=task-1&maxSteps=5');
+  assert.equal(ok.state,'grant-disabled');
+
+  globalThis.fetch=(async()=>new Response(JSON.stringify({error:'WORKSPACE_UNAVAILABLE'}),{status:404,headers:{'Content-Type':'application/json'}})) as typeof fetch;
+  const notFound=await fetchLiveExecution('wb-missing',{taskId:'task-1'});
+  assert.equal(notFound.state,'not-found');
+  assert.equal(notFound.reason,'WORKSPACE_UNAVAILABLE');
+
+  globalThis.fetch=(async()=>new Response(JSON.stringify({error:'AUTH_REQUIRED'}),{status:401,headers:{'Content-Type':'application/json'}})) as typeof fetch;
+  const unauth=await fetchLiveExecution('wb-1',{taskId:'task-1'});
+  assert.equal(unauth.state,'adapter-unavailable');
+  assert.equal(unauth.reason,'AUTH_REQUIRED');
+
+  globalThis.fetch=(async()=>{throw new Error('ECONNREFUSED');}) as typeof fetch;
+  const offline=await fetchLiveExecution('wb-1');
+  assert.equal(offline.state,'adapter-unavailable');
+  assert.equal(offline.reason,'LIVE_EXECUTION_UNAVAILABLE');
+ }finally{
+  globalThis.fetch=originalFetch;
+ }
 });
 
 test('styles-timeline.css defines responsive HTML/CSS timeline lanes and drawer styles with zero foreignObject hacks',()=>{
