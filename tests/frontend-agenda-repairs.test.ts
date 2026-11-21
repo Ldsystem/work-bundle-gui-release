@@ -4,9 +4,9 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {Artifact, PlanningRecord, TimelinePlan, Workspace} from '../shared/contracts.ts';
 import {initialSelection} from '../src/state.ts';
-import TaskTimeline from '../src/components/TaskTimeline.tsx';
+import TaskTimeline,{TaskTimelineView} from '../src/components/TaskTimeline.tsx';
 import AgendaView,{PlanningDetail} from '../src/components/AgendaView.tsx';
-import {SpecificationExplorer} from '../src/components/workspace/SpecificationExplorer.tsx';
+import {SpecificationExplorer,SpecificationExplorerView} from '../src/components/workspace/SpecificationExplorer.tsx';
 import {Overview} from '../src/components/workspace/Overview.tsx';
 import {ArtifactRepositories} from '../src/components/ArtifactRepositories.tsx';
 import {compareArtifacts} from '../src/artifact-order.ts';
@@ -50,13 +50,16 @@ test('catalogs place settled records lower, then newest declared creation first,
 function plan(name:string):TimelinePlan{return {id:name,path:`${name}/plan.yaml`,specificationId:'spec',title:name,status:'open',ordering:'canonical',phases:[{id:'phase',path:`${name}/phase.yaml`,title:'Phase',status:'open',order:0,tasks:['first','same','last'].map((id,order)=>({id,path:`${name}/${id}.yaml`,planId:name,phaseId:'phase',title:`${name} ${id}`,purpose:'Retain canonical order',status:'open',order,timing:{state:'unavailable',totalMs:null,basis:'',intervals:[],timestamps:[],sources:[]},categories:[]}))}]};}
 function walk(node:any,visit:(node:any)=>void){if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(n=>walk(n,visit));return;}visit(node);walk(node.props?.children,visit);}
 function ancestorPath(node:any,target:any,parents:any[]=[]):any[]|undefined{if(!node||typeof node!=='object')return;if(node===target)return parents;if(Array.isArray(node)){for(const child of node){const found=ancestorPath(child,target,parents);if(found)return found;}return;}return ancestorPath(node.props?.children,target,[...parents,node]);}
+function timelineTree(props:Parameters<typeof TaskTimeline>[0]){
+ return TaskTimelineView({...props,statusFilter:'all',onStatusFilterChange:()=>{},searchQuery:'',onSearchQueryChange:()=>{},activeTab:props.selection.category||props.selection.itemRef?'validation':'overview',onTabChange:()=>{}});
+}
 test('selected exact task card contains its drawer before the next task and closes all task detail selection',()=>{
  const plans=[plan('one'),plan('two')],selected={...selection,taskId:'same',taskPath:'one/same.yaml',planPath:'one/plan.yaml',phasePath:'one/phase.yaml',category:'knowledge',itemRef:'stale'};let patch:any;
- const tree=TaskTimeline({plans,selection:selected,navigate:p=>patch=p}),html=renderToStaticMarkup(tree);
+ const tree=timelineTree({plans,selection:selected,navigate:p=>patch=p}),html=renderToStaticMarkup(tree);
  const card=html.indexOf('data-task-path="one/same.yaml"'),drawer=html.indexOf('data-testid="task-tree"'),later=html.indexOf('data-task-path="one/last.yaml"');
- assert.ok(card<drawer&&drawer<later,'drawer must interrupt the SVG after the exact selected task');assert.equal((html.match(/data-testid="task-tree"/g)??[]).length,1);
+ assert.ok(card<drawer&&drawer<later,'drawer must appear inside the selected task before the next task');assert.equal((html.match(/data-testid="task-tree"/g)??[]).length,1);
  let selectedCard:any;walk(tree,node=>{if(typeof node.props?.className==='string'&&node.props.className.split(' ').includes('task-card')&&node.props.className.split(' ').includes('selected'))selectedCard=node;});assert.ok(selectedCard);
- let containedDrawer=false;walk(selectedCard,node=>{if(node.props?.['data-testid']==='task-tree')containedDrawer=true;});assert.equal(containedDrawer,true,'the drawer must descend from the selected task card');
+ let containedDrawer=false;walk(selectedCard,node=>{if(node.props?.['data-testid']==='task-tree'||(typeof node.type==='function'&&node.type.name==='TaskDrawer'))containedDrawer=true;});assert.equal(containedDrawer,true,'the drawer must descend from the selected task card');
  const parents=ancestorPath(tree,selectedCard)!;assert.ok(parents.some(parent=>parent.props?.className?.split(' ').includes('timeline-selected-row')),'the selected card belongs to a normal HTML timeline row');assert.ok(!parents.some(parent=>parent.type==='foreignObject'||parent.type==='svg'),'the auto-height selected card cannot be trapped in an SVG slot');
  assert.doesNotMatch(html,/>Collapse<|aria-label="Collapse details for/,'the card summary is the only collapse trigger');
  assert.equal((html.match(/data-task-path="one\/same.yaml"/g)??[]).length,1,'the selected summary is rendered once');
@@ -66,7 +69,7 @@ test('selected exact task card contains its drawer before the next task and clos
 
 test('task-card summary whitespace toggles while copy, controls, drawer content and selected text do not',()=>{
  const plans=[plan('one')],chosen={...selection,taskId:'same',taskPath:'one/same.yaml',planPath:'one/plan.yaml',phasePath:'one/phase.yaml',category:'knowledge',itemRef:'chosen-item'};const changes:any[]=[];
- const tree=TaskTimeline({plans,selection:chosen,navigate:p=>changes.push(p)});let selectedCard:any;walk(tree,node=>{if(typeof node.props?.className==='string'&&node.props.className.split(' ').includes('task-card')&&node.props.className.split(' ').includes('selected'))selectedCard=node;});assert.ok(selectedCard);assert.equal(typeof selectedCard.props.onClick,'function');
+ const tree=timelineTree({plans,selection:chosen,navigate:p=>changes.push(p)});let selectedCard:any;walk(tree,node=>{if(typeof node.props?.className==='string'&&node.props.className.split(' ').includes('task-card')&&node.props.className.split(' ').includes('selected'))selectedCard=node;});assert.ok(selectedCard);assert.equal(typeof selectedCard.props.onClick,'function');
  const event=(matches:string[]=[],text='',defaultPrevented=false)=>({defaultPrevented,target:{closest:(selector:string)=>selector.split(',').some(part=>matches.includes(part.trim()))?{}:null,ownerDocument:{getSelection:()=>({toString:()=>text})}}});
  selectedCard.props.onClick(event());assert.equal(changes.length,1,'clicking ordinary summary content collapses');assert.equal(changes[0].taskPath,'');assert.equal(changes[0].category,'');assert.equal(changes[0].itemRef,'');
  for(const blocked of ['button','a','.copyable','.copy-control','.task-tree'])selectedCard.props.onClick(event([blocked]));selectedCard.props.onClick(event([],'selected text'));selectedCard.props.onClick(event([], '',true));assert.equal(changes.length,1,'nested controls, drawer content and text selection never collapse');
@@ -101,8 +104,10 @@ test('ranking sprint groups leaves their declared member order untouched',()=>{
 test('drawer item navigation keeps the selected duplicate task namespace and admitted viewer target',()=>{
  const plans=[plan('one'),plan('two')];for(const p of plans)p.phases[0].tasks[1].categories=[{kind:'knowledge',items:[{id:'same-note',label:`${p.id} note`,path:`${p.id}/note.md`,type:'note',sourceScope:'workspace',availability:'available',contentRef:`opaque-${p.id}`}]}];
  const chosen={...selection,taskId:'same',taskPath:'two/same.yaml',planPath:'two/plan.yaml',phasePath:'two/phase.yaml',category:'knowledge',itemRef:''};let patch:any;
- const tree=TaskTimeline({plans,selection:chosen,navigate:p=>patch=p});let opener:any;walk(tree,node=>{if(node.type==='button'&&node.props.className==='task-item-open')opener=node;});assert.ok(opener);opener.props.onClick();assert.deepEqual(patch,{itemRef:'opaque-two'});
- const opened=TaskTimeline({plans,selection:{...chosen,...patch},navigate:()=>{}});let target:any;walk(opened,node=>{if(typeof node.type==='function'&&node.type.name==='ReadOnlyViewer')target=node.props.target;});assert.deepEqual(target,{ref:'opaque-two',label:'two note',type:'note',scope:'workspace',workspaceId:selection.workspaceId});
+ const tree=timelineTree({plans,selection:chosen,navigate:p=>patch=p});
+ const expand=(node:any):any=>!node||typeof node!=='object'?node:Array.isArray(node)?node.map(expand):typeof node.type==='function'&&node.type.name==='TaskDrawer'?expand(node.type(node.props)):{...node,props:node.props?{...node.props,children:expand(node.props.children)}:node.props};
+ const expandedTree=expand(tree);let opener:any;walk(expandedTree,node=>{if(node.type==='button'&&node.props.className==='task-item-open')opener=node;});assert.ok(opener);opener.props.onClick();assert.deepEqual(patch,{itemRef:'opaque-two'});
+ const opened=expand(timelineTree({plans,selection:{...chosen,...patch},navigate:()=>{}}));let target:any;walk(opened,node=>{if(typeof node.type==='function'&&node.type.name==='ReadOnlyViewer')target=node.props.target;});assert.deepEqual(target,{ref:'opaque-two',label:'two note',type:'note',scope:'workspace',workspaceId:selection.workspaceId});
 });
 
 function assertNoNestedCopy(html:string){
@@ -141,7 +146,7 @@ test('an unbound plan explores an exact related specification and keeps declared
  const plan={...artifact('task-plan-unbound'),family:'task-plan',artifactType:'task-plan',path:'unbound.task-plan.md',data:{source_spec_id:null}};
  const w={...workspace([spec]),metadata:{source_repositories:[{id:'member'}]},artifacts:[spec,plan],relationships:[{source:plan.path,target:spec.path,field:'related_artifacts'}]};
  const selected={...selection,artifactPath:plan.path,artifactFamily:plan.family};let patch:Partial<typeof selected>={};
- const tree=SpecificationExplorer({workspace:w,selection:selected,navigate:p=>{patch=p;},onRead:()=>{}});let button:any;
+ const tree=SpecificationExplorerView({workspace:w,selection:selected,navigate:p=>{patch=p;},onRead:()=>{}});let button:any;
  walk(tree,node=>{if(node.type==='button'&&node.props.children?.[0]==='Explore ')button=node;});assert.ok(button);button.props.onClick();
  const opened=renderToStaticMarkup(createElement(SpecificationExplorer,{workspace:w,selection:{...selected,...patch},navigate:()=>{},onRead:()=>{}}));
  assert.match(opened,/<h1>spec-related<\/h1>/);assert.equal(patch.specificationPath,spec.path);

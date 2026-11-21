@@ -1,0 +1,461 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {stringify} from 'yaml';
+import type {
+  Artifact,
+  Snapshot,
+  SpecLifecycleSummary,
+  TimelinePlan,
+  Workspace,
+  WorkspaceAttentionSummary,
+} from '../shared/contracts.ts';
+import {
+  SPEC_EXPLORER_TABS,
+  SpecificationExplorer,
+  formatFactSummary,
+  matchSpecLifecycle,
+  resolveInitialSpecTab,
+  specTabForSection,
+} from '../src/components/workspace/SpecificationExplorer.tsx';
+import {AdmittedMarkdown, AdmittedYaml, isStructuredYamlContent} from '../src/components/ReadOnlyViewer.tsx';
+import {
+  Overview,
+  overviewAttentionJump,
+  overviewLifecycleJump,
+  overviewOutcomeJump,
+} from '../src/components/workspace/Overview.tsx';
+import Dashboard, {
+  DashboardAttentionStrip,
+  aggregateDashboardAttention,
+} from '../src/components/dashboard/Dashboard.tsx';
+import {WorkspaceFleet} from '../src/components/dashboard/WorkspaceFleet.tsx';
+import {initialSelection, type Selection} from '../src/state.ts';
+
+function assertNoJsonLeak(html: string, label: string): void {
+  assert.doesNotMatch(
+    html,
+    /\{\s*&quot;[^&]+&quot;\s*:|\[\s*\{\s*&quot;|\{"[a-zA-Z0-9_]+":|\[\{"/,
+    `${label} leaked raw JSON.stringify output into HTML`,
+  );
+}
+
+const SPEC_PATH = '.work-bundle/orchestration/spec/active/spec-20261121-002.spec.yaml';
+const PLAN_PATH = '.work-bundle/orchestration/plan/active/plan-20261121-001/plan.yaml';
+const PHASE_PATH = '.work-bundle/orchestration/plan/active/plan-20261121-001/phase-focused-ui/phase.yaml';
+const TASK_PATH = '.work-bundle/orchestration/plan/active/plan-20261121-001/phase-focused-ui/task-readers.task.yaml';
+const RECORD_KEY_SPEC = 'a'.repeat(64);
+const RECORD_KEY_PLAN = 'b'.repeat(64);
+const RECORD_KEY_TASK = 'c'.repeat(64);
+const RECORD_KEY_OUTCOME = 'd'.repeat(64);
+
+function buildSpecFixture(): Artifact {
+  return {
+    id: 'spec-20261121-002',
+    family: 'specification',
+    artifactType: 'specification',
+    title: 'Focused Human-First GUI',
+    schemaVersion: 2,
+    status: 'verified',
+    lifecycle: 'active',
+    path: SPEC_PATH,
+    contentRef: '1'.repeat(32),
+    data: {
+      artifact_type: 'specification',
+      schema_version: 2,
+      id: 'spec-20261121-002',
+      title: 'Focused Human-First GUI',
+      status: 'verified',
+      date_created: '2026-11-21',
+      last_updated: '2026-11-21',
+      initial_user_purpose: 'Eliminate raw JSON pills and provide focused topic views.',
+      scope: {in_scope: ['Spec Reader', 'YAML Viewer'], out_of_scope: ['Inline diff editor']},
+      quality_gate: {status: 'passed', checks: 5},
+      acceptance_review: {verdict: 'pending', required: true},
+      obligations: [
+        {id: 'REQ-001', kind: 'requirement', text: 'Render structured YAML sections cleanly.'},
+        {id: 'REQ-002', kind: 'requirement', text: 'Display orchestration lifecycle status banner.'},
+      ],
+      context: {
+        rationale: 'Focused readers improve human comprehension.',
+        decisions: [{id: 'DEC-001', title: 'Dual-Surface Presentation', rationale: 'Aux pane + localhost.'}],
+        questions: [{id: 'OQ-001', status: 'open', blocking: true, question: 'Confirm tab order?'}],
+      },
+    },
+    references: [],
+  };
+}
+
+function buildLifecycleFixture(): SpecLifecycleSummary {
+  return {
+    specificationId: 'spec-20261121-002',
+    specificationPath: SPEC_PATH,
+    specificationRecordKey: RECORD_KEY_SPEC,
+    title: 'Focused Human-First GUI',
+    family: 'specification',
+    specStatus: 'verified',
+    specLifecycle: 'active',
+    stage: 'executing',
+    planId: 'plan-20261121-001',
+    planPath: PLAN_PATH,
+    planRecordKey: RECORD_KEY_PLAN,
+    planStatus: 'verified',
+    activePhaseId: 'phase-focused-ui',
+    activePhaseTitle: 'Focused UI',
+    activeTaskId: 'task-readers',
+    activeTaskTitle: 'Human-first Spec/YAML readers',
+    activeTaskPath: TASK_PATH,
+    activeTaskRecordKey: RECORD_KEY_TASK,
+    blockedTaskIds: ['task-blocked-9'],
+    reviewTaskIds: ['task-review-7'],
+    stageCounts: {total: 6, planned: 1, inProgress: 1, completed: 1, blocked: 1, accepted: 2},
+    blockingOpenQuestions: 1,
+    bindings: [
+      {
+        taskId: 'task-readers',
+        executionId: 'exec-1',
+        repositoryId: 'work-bundle-gui',
+        ownershipState: 'active',
+        currentOwner: 'gui-components',
+        checkoutPresence: 'present',
+        lifecycleStatus: 'active',
+      },
+    ],
+    activeOwner: 'gui-components',
+    amendmentDivergence: true,
+    lastUpdated: '2026-11-21',
+    source: 'execution-status',
+  };
+}
+
+function buildAttentionFixture(): WorkspaceAttentionSummary {
+  return {
+    basis: 'overview',
+    inFlightCount: 2,
+    blockedCount: 1,
+    reviewingCount: 1,
+    executingCount: 1,
+    blockingOpenQuestions: 1,
+    activeTaskPlans: 0,
+    items: [
+      {
+        id: 'spec-20261121-002',
+        title: 'Focused Human-First GUI',
+        family: 'specification',
+        stage: 'executing',
+        status: 'verified',
+        lifecycle: 'active',
+        path: SPEC_PATH,
+        recordKey: RECORD_KEY_SPEC,
+        planId: 'plan-20261121-001',
+        activeTaskId: 'task-readers',
+        activeTaskRecordKey: RECORD_KEY_TASK,
+        blockingOpenQuestions: 1,
+        stageCounts: {total: 6, planned: 1, inProgress: 1, completed: 1, blocked: 1, accepted: 2},
+        reason: '1 blocking open question and 1 blocked task require attention.',
+        lastUpdated: '2026-11-21',
+      },
+    ],
+    recentOutcomes: [
+      {
+        id: 'accepted-task-001',
+        family: 'accepted-task-result',
+        title: 'Wave 1 backend contracts accepted',
+        planId: 'plan-20261121-001',
+        taskId: 'task-gui-status-and-invalidation',
+        verdictOrStatus: 'accepted',
+        recordedAt: '2026-11-21T13:45:00Z',
+        path: '.work-bundle/orchestration/plan/active/plan-20261121-001/accepted/accepted-task-001.yaml',
+        recordKey: RECORD_KEY_OUTCOME,
+      },
+    ],
+  };
+}
+
+function buildWorkspaceFixture(patch: Partial<Workspace> = {}): Workspace {
+  const spec = buildSpecFixture();
+  const plan: TimelinePlan = {
+    id: 'plan-20261121-001',
+    path: PLAN_PATH,
+    specificationId: spec.id,
+    title: 'GUI Refactor Plan',
+    status: 'verified',
+    ordering: 'canonical',
+    stageCounts: {total: 6, planned: 1, inProgress: 1, completed: 1, blocked: 1, accepted: 2},
+    phases: [
+      {
+        id: 'phase-focused-ui',
+        path: PHASE_PATH,
+        title: 'Focused UI',
+        status: 'in-progress',
+        order: 2,
+        tasks: [
+          {
+            id: 'task-readers',
+            path: TASK_PATH,
+            planId: 'plan-20261121-001',
+            phaseId: 'phase-focused-ui',
+            title: 'Human-first Spec/YAML readers',
+            purpose: 'Build structured readers.',
+            status: 'in-progress',
+            order: 2,
+            timing: {state: 'unavailable', totalMs: null, basis: '', intervals: [], timestamps: [], sources: []},
+            categories: [],
+          },
+        ],
+      },
+    ],
+  };
+  return {
+    id: 'wb-gui-1',
+    slug: 'WorkBundle Workspace',
+    available: true,
+    projection: 'detail',
+    metadata: {},
+    repositories: [],
+    specifications: [spec],
+    specLifecycles: [buildLifecycleFixture()],
+    attention: buildAttentionFixture(),
+    artifacts: [spec],
+    relationships: [],
+    unresolved: [],
+    timelines: [plan],
+    notes: [],
+    rules: [],
+    counts: {specifications: 1, notes: 2, rules: 3, credentials: 0},
+    specificationCounts: {active: 1, archived: 0, superseded: 0, total: 1},
+    latestSpec: spec,
+    latestCommit: null,
+    activity: [],
+    credentials: {state: 'available', reason: 'ok', entries: []},
+    diagnostics: [],
+    ...patch,
+  };
+}
+
+test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, structured HTML, and zero JSON.stringify leaks', () => {
+  const explorerSource = readFileSync(
+    resolve(import.meta.dirname, '../src/components/workspace/SpecificationExplorer.tsx'),
+    'utf8',
+  )
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  assert.doesNotMatch(explorerSource, /\bJSON\.stringify\b/, 'SpecificationExplorer must never call JSON.stringify');
+
+  const w = buildWorkspaceFixture();
+  const spec = w.specifications[0]!;
+  assert.equal(SPEC_EXPLORER_TABS.length, 6);
+  assert.equal(formatFactSummary({verdict: 'pending'}), 'pending');
+  assert.equal(formatFactSummary({status: 'passed', checks: 5}), 'passed');
+  assert.equal(matchSpecLifecycle(w, spec)?.stage, 'executing');
+
+  // Deep-link section & selection mapping
+  assert.equal(specTabForSection('overview'), 'overview');
+  assert.equal(specTabForSection('requirements'), 'requirements');
+  assert.equal(specTabForSection('questions'), 'questions');
+  assert.equal(specTabForSection('timeline'), 'timeline');
+  assert.equal(specTabForSection('phase'), 'timeline');
+  assert.equal(specTabForSection('task'), 'timeline');
+  assert.equal(specTabForSection('flows'), 'flows');
+  assert.equal(specTabForSection('raw'), 'raw');
+  assert.equal(resolveInitialSpecTab({...initialSelection, nodeId: 'bf-human'}, spec), 'flows');
+  assert.equal(resolveInitialSpecTab({...initialSelection, taskId: 'task-readers'}, spec), 'timeline');
+
+  const selection: Selection = {
+    ...initialSelection,
+    view: 'workspace',
+    workspaceId: w.id,
+    operation: 'specifications',
+    specificationId: spec.id,
+    specificationPath: spec.path,
+    specificationFamily: spec.family,
+    breadcrumbs: [spec.path],
+  };
+
+  // Overview tab renders SpecLifecycleBanner + structured specification view + zero JSON leaks
+  const overviewHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: w, selection, navigate: () => {}, onRead: () => {}}),
+  );
+  assert.match(overviewHtml, /spec-lifecycle-banner/);
+  assert.match(overviewHtml, /Amendment divergence/);
+  assert.match(overviewHtml, /1 blocking open question/);
+  for (const tab of SPEC_EXPLORER_TABS) {
+    const escaped = tab.label.replaceAll('&', '&amp;');
+    assert.ok(overviewHtml.includes(escaped), `Missing tab label "${tab.label}"`);
+  }
+  assert.match(overviewHtml, /Eliminate raw JSON pills/);
+  assert.match(overviewHtml, /data-artifact-family="specification-v3"/);
+  assertNoJsonLeak(overviewHtml, 'SpecificationExplorer overview tab');
+
+  // Requirements tab
+  const reqHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: w, selection, section: 'requirements', navigate: () => {}, onRead: () => {}}),
+  );
+  assert.match(reqHtml, /REQ-001/);
+  assert.match(reqHtml, /Dual-Surface Presentation/);
+  assertNoJsonLeak(reqHtml, 'SpecificationExplorer requirements tab');
+
+  // Open Questions tab
+  const qHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: w, selection, section: 'questions', navigate: () => {}, onRead: () => {}}),
+  );
+  assert.match(qHtml, /OQ-001/);
+  assert.match(qHtml, /Confirm tab order\?/);
+  assertNoJsonLeak(qHtml, 'SpecificationExplorer questions tab');
+
+  // Plans & Timeline tab mounts TaskTimeline cleanly
+  const timelineHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: w, selection, section: 'timeline', navigate: () => {}, onRead: () => {}}),
+  );
+  assert.match(timelineHtml, /GUI Refactor Plan/);
+  assert.match(timelineHtml, /Human-first Spec\/YAML readers/);
+  assertNoJsonLeak(timelineHtml, 'SpecificationExplorer timeline tab');
+
+  // Raw YAML tab renders YAML (not JSON)
+  const rawHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: w, selection, section: 'raw', navigate: () => {}, onRead: () => {}}),
+  );
+  assert.match(rawHtml, /data-testid="spec-raw-yaml"/);
+  assert.match(rawHtml, /artifact_type: specification/);
+});
+
+test('ReadOnlyViewer defaults YAML artifacts to StructuredYamlView, preserves Markdown, and replaces 10s polling with useWorkspaceInvalidation', () => {
+  const viewerSource = readFileSync(
+    resolve(import.meta.dirname, '../src/components/ReadOnlyViewer.tsx'),
+    'utf8',
+  );
+  assert.match(viewerSource, /\buseWorkspaceInvalidation\b/, 'ReadOnlyViewer must subscribe via useWorkspaceInvalidation');
+  assert.doesNotMatch(viewerSource, /setTimeout\s*\(\s*work\s*,\s*10000\s*\)|setInterval\s*\(/, 'ReadOnlyViewer must not run a 10s polling timer');
+  assert.match(viewerSource, /viewer-yaml-toggle/, 'ReadOnlyViewer header must expose Structured | Raw YAML toggle');
+
+  const yamlText = stringify(buildSpecFixture().data);
+  const yamlContent = {
+    kind: 'artifact' as const,
+    title: 'Focused Human-First GUI',
+    path: SPEC_PATH,
+    text: yamlText,
+  };
+  assert.equal(isStructuredYamlContent(yamlContent), true);
+
+  // Markdown files stay in AdmittedMarkdown
+  const mdContent = {
+    kind: 'note' as const,
+    title: 'Architecture Note',
+    path: 'notes/arch.md',
+    text: '---\nid: note-1\n---\n# Heading\nBody text.',
+  };
+  assert.equal(isStructuredYamlContent(mdContent), false);
+  const mdHtml = renderToStaticMarkup(createElement(AdmittedMarkdown, {content: mdContent}));
+  assert.match(mdHtml, /<h1>Heading<\/h1>/);
+
+  // AdmittedYaml renders StructuredYamlView by default with zero JSON leaks
+  const structuredHtml = renderToStaticMarkup(
+    createElement(AdmittedYaml, {content: yamlContent, family: 'specification', viewMode: 'structured'}),
+  );
+  assert.match(structuredHtml, /data-artifact-family="specification-v3"/);
+  assert.match(structuredHtml, /Eliminate raw JSON pills/);
+  assertNoJsonLeak(structuredHtml, 'ReadOnlyViewer AdmittedYaml structured');
+});
+
+test('Overview renders SpecLifecycleBanner cards, In-Flight & Needs Attention, Recent Outcomes, and exact recordKey jumps', () => {
+  const w = buildWorkspaceFixture();
+  const lc = w.specLifecycles![0]!;
+  const attItem = w.attention!.items[0]!;
+  const outcome = w.attention!.recentOutcomes[0]!;
+
+  // Exact recordKey jumps
+  assert.equal(overviewLifecycleJump(w.id, lc, 'spec').recordKey, RECORD_KEY_SPEC);
+  assert.equal(overviewLifecycleJump(w.id, lc, 'plan').recordKey, RECORD_KEY_PLAN);
+  assert.equal(overviewLifecycleJump(w.id, lc, 'task', 'task-readers').recordKey, RECORD_KEY_TASK);
+  assert.equal(overviewAttentionJump(w.id, attItem).recordKey, RECORD_KEY_TASK);
+  assert.equal(overviewOutcomeJump(w.id, outcome).recordKey, RECORD_KEY_OUTCOME);
+
+  const html = renderToStaticMarkup(createElement(Overview, {workspace: w, navigate: () => {}}));
+  assert.match(html, /Active specifications &amp; plans/);
+  assert.match(html, /spec-lifecycle-banner/);
+  assert.match(html, /In-Flight &amp; Needs Attention/);
+  assert.match(html, /Recent Outcomes/);
+  assert.match(html, /Wave 1 backend contracts accepted/);
+  assert.match(html, /1 blocking open question/);
+  assertNoJsonLeak(html, 'Overview');
+});
+
+test('Dashboard and WorkspaceFleet surface O(summary) In-Flight / Needs Attention strip with blocking questions, active phase/task, divergence, and outcomes', () => {
+  const w = buildWorkspaceFixture({projection: 'summary', artifacts: [], timelines: []});
+  const quiet = buildWorkspaceFixture({
+    id: 'wb-quiet',
+    slug: 'Quiet Workspace',
+    projection: 'summary',
+    artifacts: [],
+    timelines: [],
+    specLifecycles: [],
+    attention: {
+      basis: 'summary',
+      inFlightCount: 0,
+      blockedCount: 0,
+      reviewingCount: 0,
+      executingCount: 0,
+      blockingOpenQuestions: 0,
+      activeTaskPlans: 0,
+      items: [],
+      recentOutcomes: [],
+    },
+  });
+
+  const rollup = aggregateDashboardAttention([w, quiet]);
+  assert.equal(rollup.inFlightCount, 2);
+  assert.equal(rollup.blockedTasks, 1);
+  assert.equal(rollup.blockingOpenQuestions, 1);
+  assert.equal(rollup.amendmentDivergenceCount, 1);
+  assert.equal(rollup.entries.length, 1);
+  assert.equal(rollup.recentOutcomes.length, 1);
+
+  const snapshot: Snapshot = {
+    revision: 'rev-1',
+    capturedAt: '2026-11-21T14:00:00Z',
+    workspaces: [w, quiet],
+    rules: [],
+    defects: [],
+    invocations: {
+      state: 'unavailable',
+      window: {from: null, to: null},
+      range: null,
+      activity: [],
+      overall: {samples: 0, medianMs: null},
+      frequency: [],
+      latency: [],
+      failures: [],
+      aggregation: '',
+    },
+    contracts: {catalog: 'v15', families: []},
+    diagnostics: [],
+  };
+
+  const dashHtml = renderToStaticMarkup(createElement(Dashboard, {snapshot, navigate: () => {}, onRead: () => {}}));
+  assert.match(dashHtml, /In-Flight &amp; Needs Attention/);
+  assert.match(dashHtml, /1 blocking open question/);
+  assert.match(dashHtml, /1 amendment divergence/);
+  assert.match(dashHtml, /Phase: phase-focused-ui/);
+  assert.match(dashHtml, /Task: task-readers/);
+  assert.match(dashHtml, /Wave 1 backend contracts accepted/);
+  assertNoJsonLeak(dashHtml, 'Dashboard');
+
+  // Quiet workspaces render no attention strip noise
+  const quietStripHtml = renderToStaticMarkup(
+    createElement(DashboardAttentionStrip, {workspaces: [quiet], navigate: () => {}}),
+  );
+  assert.equal(quietStripHtml, '');
+
+  // WorkspaceFleet shows compact attention indicators for active workspace and omits them for quiet workspace
+  const fleetHtml = renderToStaticMarkup(
+    createElement(WorkspaceFleet, {workspaces: [w, quiet], endDay: '2026-11-21', onOpen: () => {}}),
+  );
+  assert.match(fleetHtml, /fleet-attention/);
+  assert.match(fleetHtml, /2 in flight/);
+  assert.match(fleetHtml, /1 blocking Q/);
+  assert.match(fleetHtml, /Active: task-readers/);
+  assertNoJsonLeak(fleetHtml, 'WorkspaceFleet');
+});

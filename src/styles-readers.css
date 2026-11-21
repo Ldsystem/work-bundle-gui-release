@@ -1,1 +1,519 @@
-/* Wave 2b dedicated stylesheet for SpecificationExplorer, SpecLifecycleBanner, StructuredYamlView, and ReadOnlyViewer. */
+/* Wave 2b dedicated stylesheet for SpecificationExplorer, SpecLifecycleBanner, StructuredYamlView, ReadOnlyViewer, Overview/Dashboard attention strips, and LiveWorkersPanel. */
+
+/* ---------- SpecLifecycleBanner ---------- */
+.spec-lifecycle-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.spec-lifecycle-banner.is-compact {
+  padding: 10px 12px;
+  margin-bottom: 0;
+  gap: 8px;
+}
+.lifecycle-banner-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.lifecycle-banner-badges,
+.lifecycle-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lifecycle-progression {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--fill-soft);
+}
+.lifecycle-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.lifecycle-step.is-done {
+  color: var(--green-fg);
+}
+.lifecycle-step.is-current {
+  color: var(--cyan-fg);
+  font-weight: 600;
+}
+.lifecycle-step.is-blocked {
+  color: var(--red-fg);
+  font-weight: 600;
+}
+.lifecycle-step-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.lifecycle-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.7;
+}
+.lifecycle-banner-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lifecycle-active-focus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  font-size: 13px;
+}
+.lifecycle-focus-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lifecycle-binding-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.lifecycle-stage-counts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lifecycle-counts-list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.lifecycle-updated {
+  font-size: 11.5px;
+}
+
+/* ---------- Focused Specification Tabs ---------- */
+.spec-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.spec-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  min-height: 34px;
+  font-size: 13px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.spec-tab.is-active {
+  background: var(--accent-wash);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+.spec-tab-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--fill);
+  color: var(--text);
+}
+.spec-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ---------- StructuredYamlView ---------- */
+.structured-yaml-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.structured-yaml-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.structured-yaml-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.structured-yaml-badges,
+.structured-yaml-meta,
+.structured-chip-list,
+.structured-flow-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.structured-yaml-title {
+  font-size: 16px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.structured-yaml-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.structured-yaml-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 14px 16px;
+  min-width: 0;
+}
+.structured-section-heading {
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 14px;
+  color: var(--text);
+}
+.structured-kv {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.structured-kv.is-nested {
+  margin-top: 8px;
+  gap: 6px;
+}
+.structured-kv-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 190px) minmax(0, 1fr);
+  gap: 6px 14px;
+  align-items: start;
+}
+.structured-kv-row dt {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.structured-kv-row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.structured-multiline {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.structured-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.structured-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.structured-item-card {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.structured-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.structured-item-body {
+  font-size: 13px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.structured-flow-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.structured-disclosure {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 6px;
+}
+.structured-yaml-raw {
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow-x: auto;
+  max-height: 70dvh;
+}
+.structured-yaml-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.viewer-yaml-toggle {
+  flex-shrink: 0;
+}
+
+/* ---------- Overview & Dashboard Attention Strips ---------- */
+.overview-lifecycles-panel,
+.attention-strip {
+  margin-bottom: 18px;
+}
+.overview-lifecycles {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+.overview-lifecycle-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.overview-lifecycle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.overview-lifecycle-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+.overview-attention-grid,
+.attention-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+.attention-grid {
+  padding: 12px 14px;
+}
+.overview-attention-grid {
+  margin-bottom: 18px;
+}
+.attention-aside-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.attention-list,
+.outcomes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.attention-item,
+.outcome-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.attention-item-main,
+.outcome-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.attention-item-head,
+.outcome-head,
+.attention-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.attention-reason,
+.outcome-meta {
+  font-size: 12px;
+}
+.attention-subhead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin-bottom: 8px;
+  color: var(--muted);
+}
+.fleet-attention {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+/* ---------- LiveWorkersPanel ---------- */
+.live-workers-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.live-workers-header,
+.live-worker-card-head,
+.live-workers-notice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.live-workers-title,
+.live-workers-actions,
+.live-worker-identity,
+.live-worker-state,
+.live-worker-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.live-workers-notice,
+.live-worker-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.live-worker-card.is-task-match {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.live-workers-groups,
+.live-workers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.live-workers-group-title,
+.live-worker-subhead {
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.live-worker-output,
+.live-worker-thinking-body {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  border: 1px solid var(--border-soft);
+  max-height: 240px;
+  overflow: auto;
+}
+.live-worker-step-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.live-worker-step {
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--background-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.live-worker-time {
+  font-size: 11.5px;
+}
+.live-worker-tool-list,
+.live-worker-diagnostics {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+@media (max-width: 768px) {
+  .structured-kv-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .attention-item,
+  .outcome-row {
+    flex-direction: column;
+  }
+}
