@@ -1,4 +1,4 @@
-import {lazy, Suspense, useEffect, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -20,8 +20,15 @@ import {countBy, keyed} from '../../dashboard.ts';
 import {clearExploration, exactArtifact, type Selection} from '../../state.ts';
 import {taskPlanContext} from '../../presentation.ts';
 import {FlowReadSlot, flowDiagnosticMessage} from '../../semanticFlowState.ts';
+import {
+  buildSpecAttributeIndex,
+  buildSpecFlowProjection,
+  type SpecAttributeIndex,
+} from '../../specFlowModel.ts';
 import {api} from '../../api.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
+import SemanticFlowController from '../flows/SemanticFlowController.tsx';
+import {TaskPlanFlow} from '../flows/TaskPlanFlow.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
 import {SpecLifecycleBanner, lifecycleStageLabel, lifecycleStageTone} from '../SpecLifecycleBanner.tsx';
 import {StructuredValue, StructuredYamlView} from '../StructuredYamlView.tsx';
@@ -36,16 +43,14 @@ import {StackedBar} from '../viz/StackedBar.tsx';
 import {ArtifactRepositories, declaredRepositoryIds} from '../ArtifactRepositories.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
 
-const SemanticFlowController = lazy(() => import('../flows/SemanticFlowController.tsx'));
-
-export type SpecExplorerTab = 'overview' | 'requirements' | 'questions' | 'timeline' | 'flows' | 'raw';
+export type SpecExplorerTab = 'flows' | 'overview' | 'requirements' | 'questions' | 'timeline' | 'raw';
 
 export const SPEC_EXPLORER_TABS: readonly {id: SpecExplorerTab; label: string}[] = [
+  {id: 'flows', label: 'Flowchart'},
   {id: 'overview', label: 'Overview & Scope'},
   {id: 'requirements', label: 'Requirements'},
   {id: 'questions', label: 'Open Questions'},
   {id: 'timeline', label: 'Plans & Timeline'},
-  {id: 'flows', label: 'Related Flows'},
   {id: 'raw', label: 'Raw YAML'},
 ] as const;
 
@@ -115,6 +120,12 @@ export function resolveInitialSpecTab(
   if (selection.nodeId) return 'flows';
   if (selection.taskPath || selection.taskId || selection.planPath || selection.phasePath) return 'timeline';
   if (selected.family === 'root-plan' || selected.family === 'phase' || selected.family === 'task') return 'timeline';
+  if (
+    (selected.family === 'specification' && selected.schemaVersion >= 2) ||
+    (selected.family === 'task-plan' && selected.schemaVersion >= 2)
+  ) {
+    return 'flows';
+  }
   return 'overview';
 }
 
@@ -373,6 +384,13 @@ export interface SpecificationExplorerProps {
 export interface SpecificationExplorerViewProps extends SpecificationExplorerProps {
   activeTab?: SpecExplorerTab;
   onTabChange?: (tab: SpecExplorerTab) => void;
+  specIndex?: SpecAttributeIndex | null;
+}
+
+function flowNodeCount(spec: Artifact | undefined, key: 'business_flow' | 'implementation_flow'): number {
+  if (!spec) return 0;
+  const flow = isRecord(spec.data[key]) ? spec.data[key] : null;
+  return flow && Array.isArray(flow.nodes) ? flow.nodes.length : 0;
 }
 
 function resolveExplorerContext(w: Workspace, selection: Selection) {
@@ -406,6 +424,39 @@ function resolveExplorerContext(w: Workspace, selection: Selection) {
   return {roots, specification, artifact, context, invalidContext, unbound, root, selected};
 }
 
+function resolveTimelineOwner(w: Workspace, root: Artifact, selected: Artifact): Artifact {
+  let owner = selected.family === 'specification' ? selected : root;
+  if (['root-plan', 'phase', 'task'].includes(selected.family)) {
+    let path: string | undefined = selected.path;
+    const seen = new Set<string>();
+    while (path && !seen.has(path)) {
+      seen.add(path);
+      const spec = w.specifications.find(a => a.path === path);
+      if (spec) {
+        owner = spec;
+        break;
+      }
+      path = w.relationships.find(
+        r => r.source === path && ['source_spec_id', 'plan_id', 'phase_id', 'task_id'].includes(r.field),
+      )?.target;
+    }
+  }
+  return owner;
+}
+
+function resolveFlowSource(
+  timelineOwner: Artifact,
+  selected: Artifact,
+  context?: ReturnType<typeof taskPlanContext>,
+): Artifact | undefined {
+  if (selected.family === 'specification' && selected.schemaVersion >= 2) return selected;
+  if (selected.family === 'task-plan' && context?.source?.schemaVersion && context.source.schemaVersion >= 2) {
+    return context.source;
+  }
+  if (timelineOwner.family === 'specification' && timelineOwner.schemaVersion >= 2) return timelineOwner;
+  return undefined;
+}
+
 /** Pure, hook-free presentation view for SpecificationExplorer (directly testable via plain calls and SSR). */
 export function SpecificationExplorerView({
   workspace: w,
@@ -416,6 +467,7 @@ export function SpecificationExplorerView({
   section,
   activeTab: controlledTab,
   onTabChange,
+  specIndex: providedSpecIndex,
 }: SpecificationExplorerViewProps) {
   const {roots, specification, context, invalidContext, unbound, root, selected} = resolveExplorerContext(w, selection);
   const activeTab: SpecExplorerTab =
@@ -539,22 +591,7 @@ export function SpecificationExplorerView({
   }
 
   const relations = w.relationships.filter(r => r.source === selected.path || r.target === selected.path);
-  let timelineOwner = selected.family === 'specification' ? selected : root;
-  if (['root-plan', 'phase', 'task'].includes(selected.family)) {
-    let path: string | undefined = selected.path;
-    const seen = new Set<string>();
-    while (path && !seen.has(path)) {
-      seen.add(path);
-      const spec = w.specifications.find(a => a.path === path);
-      if (spec) {
-        timelineOwner = spec;
-        break;
-      }
-      path = w.relationships.find(
-        r => r.source === path && ['source_spec_id', 'plan_id', 'phase_id', 'task_id'].includes(r.field),
-      )?.target;
-    }
-  }
+  const timelineOwner = resolveTimelineOwner(w, root, selected);
 
   const planPaths = new Set(
     w.relationships.filter(r => r.target === timelineOwner.path && r.field === 'source_spec_id').map(r => r.source),
@@ -590,14 +627,14 @@ export function SpecificationExplorerView({
   const blockingQuestionCount =
     lifecycleSummary?.blockingOpenQuestions ??
     questions.filter(q => q.blocking === true && q.status !== 'resolved' && q.status !== 'answered').length;
-  const flowSource =
-    selected.family === 'specification' && selected.schemaVersion >= 2
-      ? selected
-      : selected.family === 'task-plan' && context?.source?.schemaVersion && context.source.schemaVersion >= 2
-        ? context.source
-        : timelineOwner.family === 'specification' && timelineOwner.schemaVersion >= 2
-          ? timelineOwner
-          : undefined;
+  const flowSource = resolveFlowSource(timelineOwner, selected, context);
+  const specIndex = providedSpecIndex ?? (flowSource ? buildSpecAttributeIndex(flowSource.data) : null);
+  const businessNodeCount = flowNodeCount(flowSource, 'business_flow');
+  const implementationNodeCount = flowNodeCount(flowSource, 'implementation_flow');
+  const stepNodeCount =
+    selected.family === 'task-plan' && selected.schemaVersion >= 2 && Array.isArray(selected.data.steps)
+      ? selected.data.steps.length
+      : 0;
   const rawYamlText = stringify(sanitizeArtifactData(selected.data));
 
   const handleOpenPlan = (summary: SpecLifecycleSummary) => {
@@ -627,12 +664,31 @@ export function SpecificationExplorerView({
   };
 
   const tabCounts: Partial<Record<SpecExplorerTab, number>> = {
+    flows:
+      selected.family === 'task-plan' && selected.schemaVersion >= 2
+        ? stepNodeCount
+        : businessNodeCount + implementationNodeCount,
     requirements: obligations.length,
     questions: questions.length,
     timeline: filteredPlans.reduce((sum, p) => sum + p.phases.reduce((ps, ph) => ps + ph.tasks.length, 0), 0),
   };
 
   const contextObj = isRecord(selected.data.context) ? selected.data.context : null;
+  const openFlowNode = (nodeId: string, view: 'business' | 'implementation') => {
+    setActiveTab('flows');
+    navigate({
+      ...(flowSource && flowSource.path !== timelineOwner.path
+        ? {
+            specificationId: flowSource.id,
+            specificationPath: flowSource.path,
+            specificationFamily: flowSource.family,
+          }
+        : {}),
+      nodeId,
+      flowView: view,
+      flowParentId: '',
+    });
+  };
 
   return (
     <div className="workspace-view spec-focused-view">
@@ -715,7 +771,6 @@ export function SpecificationExplorerView({
               role="tab"
               id={`spec-tab-${tab.id}`}
               aria-selected={isSelected}
-              aria-controls={`spec-panel-${tab.id}`}
               className={isSelected ? 'spec-tab is-active' : 'spec-tab'}
               onClick={() => setActiveTab(tab.id)}
             >
@@ -1018,6 +1073,31 @@ export function SpecificationExplorerView({
             {obligations.length > 0 ? (
               <div className="spec-obligations-list">
                 <StructuredValue value={obligations} fieldKey="obligations" />
+                {specIndex && specIndex.nodeIdsByObligationId.size > 0 && (
+                  <details className="req-node-jumps" open>
+                    <summary>Flowchart node attachments ({specIndex.nodeIdsByObligationId.size})</summary>
+                    <ul className="req-node-jump-list">
+                      {obligations.map(item => {
+                        const id = typeof item.id === 'string' ? item.id : '';
+                        const nodes = id ? specIndex.nodeIdsByObligationId.get(id) : undefined;
+                        if (!nodes?.length) return null;
+                        return (
+                          <li key={id} className="req-node-jump-row">
+                            <Copyable value={id} className="mono" />
+                            <div className="flow-cross-links">
+                              {nodes.map(n => (
+                                <button key={n.id} type="button" onClick={() => openFlowNode(n.id, n.view)}>
+                                  <span>{n.title}</span>
+                                  <small className="mono">{n.view} · {n.id}</small>
+                                </button>
+                              ))}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                )}
               </div>
             ) : (
               <p className="empty">No structured obligations declared on this artifact.</p>
@@ -1044,6 +1124,31 @@ export function SpecificationExplorerView({
             <HudPanel id="spec-decisions" title="Settled decisions" icon={FileText} aside={<Badge tone="blue">{decisions.length}</Badge>}>
               <div className="disclosure-body">
                 <StructuredValue value={decisions} fieldKey="decisions" />
+                {specIndex && specIndex.nodeIdsByDecisionId.size > 0 && (
+                  <details className="req-node-jumps" open>
+                    <summary>Decision node attachments ({specIndex.nodeIdsByDecisionId.size})</summary>
+                    <ul className="req-node-jump-list">
+                      {decisions.map((item, idx) => {
+                        const id = typeof item.id === 'string' ? item.id : `dec-${idx}`;
+                        const nodes = specIndex.nodeIdsByDecisionId.get(id);
+                        if (!nodes?.length) return null;
+                        return (
+                          <li key={id} className="req-node-jump-row">
+                            <Copyable value={id} className="mono" />
+                            <div className="flow-cross-links">
+                              {nodes.map(n => (
+                                <button key={n.id} type="button" onClick={() => openFlowNode(n.id, n.view)}>
+                                  <span>{n.title}</span>
+                                  <small className="mono">{n.view} · {n.id}</small>
+                                </button>
+                              ))}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                )}
               </div>
             </HudPanel>
           )}
@@ -1160,8 +1265,51 @@ export function SpecificationExplorerView({
           aria-labelledby="spec-tab-flows"
           className="spec-tab-panel"
         >
-          {flowSource ? (
-            <Suspense fallback={<div className="flow-loading skeleton">Loading specification flows…</div>}>
+          {(typeof selected.data.purpose === 'string' ||
+            typeof selected.data.goal === 'string' ||
+            selected.data.initial_user_purpose !== undefined ||
+            selected.data.truth_basis !== undefined) && (
+            <div className="spec-flow-purpose-bar">
+              {(typeof selected.data.purpose === 'string' || typeof selected.data.goal === 'string') && (
+                <p className="spec-flow-purpose-text">
+                  <strong>{selected.family === 'task-plan' ? 'Goal:' : 'Purpose:'}</strong>{' '}
+                  {String(selected.data.purpose ?? selected.data.goal)}
+                </p>
+              )}
+              {(selected.data.initial_user_purpose !== undefined || selected.data.truth_basis !== undefined) && (
+                <details className="spec-flow-purpose-details">
+                  <summary>Original user purpose &amp; Truth Basis</summary>
+                  <div className="disclosure-body">
+                    {selected.data.initial_user_purpose !== undefined && (
+                      <div className="spec-flow-purpose-block">
+                        <h4>Initial user purpose</h4>
+                        <StructuredValue value={selected.data.initial_user_purpose} fieldKey="initial_user_purpose" />
+                      </div>
+                    )}
+                    {selected.data.truth_basis !== undefined && (
+                      <div className="spec-flow-purpose-block">
+                        <h4>Truth basis</h4>
+                        <StructuredValue value={selected.data.truth_basis} fieldKey="truth_basis" />
+                      </div>
+                    )}
+                  </div>
+                </details>
+              )}
+            </div>
+          )}
+
+          {selected.family === 'task-plan' && selected.schemaVersion >= 2 ? (
+            <TaskPlanFlow
+              workspaceId={w.id}
+              taskPlan={selected}
+              sourceSpec={context?.source ?? undefined}
+              selection={selection}
+              navigate={navigate}
+              onRead={onRead}
+              refresh={refresh}
+            />
+          ) : flowSource ? (
+            <>
               <SemanticFlowController
                 workspaceId={w.id}
                 specification={flowSource}
@@ -1169,11 +1317,57 @@ export function SpecificationExplorerView({
                 navigate={navigate}
                 onRead={onRead}
                 refresh={refresh}
-                embedded
+                showTitle={false}
+                specAttributes={specIndex}
+                seedProjection={buildSpecFlowProjection(w.id, flowSource, selection.flowView, selection.flowParentId)}
+                viewCounts={{business: businessNodeCount, implementation: implementationNodeCount}}
               />
-            </Suspense>
+              {specIndex &&
+                specIndex.unattached.obligations.length +
+                  specIndex.unattached.authority.length +
+                  specIndex.unattached.decisions.length +
+                  specIndex.unattached.questions.length >
+                  0 && (
+                  <details className="hud-panel spec-unattached-attrs">
+                    <summary>
+                      Spec-wide unattached attributes (
+                      {specIndex.unattached.obligations.length +
+                        specIndex.unattached.authority.length +
+                        specIndex.unattached.decisions.length +
+                        specIndex.unattached.questions.length}
+                      )
+                    </summary>
+                    <div className="disclosure-body">
+                      {specIndex.unattached.obligations.length > 0 && (
+                        <div>
+                          <h4>Unattached obligations</h4>
+                          <StructuredValue value={specIndex.unattached.obligations} fieldKey="obligations" />
+                        </div>
+                      )}
+                      {specIndex.unattached.authority.length > 0 && (
+                        <div>
+                          <h4>Unattached knowledge authority</h4>
+                          <StructuredValue value={specIndex.unattached.authority} fieldKey="source_knowledge" />
+                        </div>
+                      )}
+                      {specIndex.unattached.decisions.length > 0 && (
+                        <div>
+                          <h4>Unattached decisions</h4>
+                          <StructuredValue value={specIndex.unattached.decisions} fieldKey="decisions" />
+                        </div>
+                      )}
+                      {specIndex.unattached.questions.length > 0 && (
+                        <div>
+                          <h4>Unattached open questions</h4>
+                          <StructuredValue value={specIndex.unattached.questions} fieldKey="questions" />
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                )}
+            </>
           ) : (
-            <HudPanel id="flows-unavailable" title="Related flows" icon={Network}>
+            <HudPanel id="flows-unavailable" title="Flowchart" icon={Network}>
               <p className="empty">No semantic flow model is attached to this artifact.</p>
             </HudPanel>
           )}
@@ -1222,9 +1416,13 @@ export function SpecificationExplorerView({
 
 function StatefulSpecificationDetail({
   props,
+  root,
+  context,
   selected,
 }: {
   props: SpecificationExplorerProps;
+  root: Artifact;
+  context?: ReturnType<typeof taskPlanContext>;
   selected: Artifact;
 }) {
   const [activeTab, setActiveTab] = useState<SpecExplorerTab>(() =>
@@ -1243,13 +1441,21 @@ function StatefulSpecificationDetail({
     props.selection.phasePath,
   ]);
 
-  return <SpecificationExplorerView {...props} activeTab={activeTab} onTabChange={setActiveTab} />;
+  const timelineOwner = resolveTimelineOwner(props.workspace, root, selected);
+  const flowSource = resolveFlowSource(timelineOwner, selected, context);
+
+  const specIndex = useMemo(
+    () => (flowSource ? buildSpecAttributeIndex(flowSource.data) : null),
+    [flowSource],
+  );
+
+  return <SpecificationExplorerView {...props} activeTab={activeTab} onTabChange={setActiveTab} specIndex={specIndex} />;
 }
 
 export function SpecificationExplorer(props: SpecificationExplorerProps) {
-  const {root, invalidContext, selected} = resolveExplorerContext(props.workspace, props.selection);
+  const {root, context, invalidContext, selected} = resolveExplorerContext(props.workspace, props.selection);
   if (!root || invalidContext || !selected) {
     return SpecificationExplorerView(props);
   }
-  return <StatefulSpecificationDetail props={props} selected={selected} />;
+  return <StatefulSpecificationDetail props={props} root={root} context={context} selected={selected} />;
 }

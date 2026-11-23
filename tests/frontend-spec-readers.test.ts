@@ -75,14 +75,73 @@ function buildSpecFixture(): Artifact {
       scope: {in_scope: ['Spec Reader', 'YAML Viewer'], out_of_scope: ['Inline diff editor']},
       quality_gate: {status: 'passed', checks: 5},
       acceptance_review: {verdict: 'pending', required: true},
+      source_knowledge: [
+        {id: 'AUTH-001', path: 'notes/ui.md', constraint: 'Surface-scoped reads preserve fresh admission.'},
+      ],
       obligations: [
         {id: 'REQ-001', kind: 'requirement', text: 'Render structured YAML sections cleanly.'},
         {id: 'REQ-002', kind: 'requirement', text: 'Display orchestration lifecycle status banner.'},
       ],
       context: {
         rationale: 'Focused readers improve human comprehension.',
-        decisions: [{id: 'DEC-001', title: 'Dual-Surface Presentation', rationale: 'Aux pane + localhost.'}],
+        decisions: [
+          {
+            id: 'DEC-001',
+            title: 'Dual-Surface Presentation',
+            rationale: 'Aux pane + localhost.',
+            obligation_ids: ['REQ-001'],
+          },
+        ],
         questions: [{id: 'OQ-001', status: 'open', blocking: true, question: 'Confirm tab order?'}],
+      },
+      business_flow: {
+        source_basis: {
+          kind: 'authored',
+          availability: 'available',
+          summary: 'Human-first specification flow.',
+          repository_ids: ['work-bundle-gui'],
+        },
+        nodes: [
+          {
+            id: 'bf-human',
+            kind: 'capability',
+            title: 'Human-first flowchart readers',
+            summary: 'Render specification flows and node-local attributes.',
+            repository_ids: ['work-bundle-gui'],
+            obligation_ids: ['REQ-001', 'AUTH-001'],
+          },
+          {
+            id: 'bf-banner',
+            kind: 'behavior',
+            title: 'Lifecycle status synthesis',
+            summary: 'Surface active stage and phase rollups.',
+            repository_ids: ['work-bundle-gui'],
+            obligation_ids: ['REQ-002'],
+          },
+        ],
+        relations: [
+          {
+            id: 'rel-bf-1',
+            source_id: 'bf-human',
+            target_id: 'bf-banner',
+            kind: 'supports',
+            label: 'frames lifecycle strip',
+          },
+        ],
+      },
+      implementation_flow: {
+        nodes: [
+          {
+            id: 'if-readers',
+            kind: 'component',
+            title: 'SpecExplorer & StructuredYamlView',
+            summary: 'Assemble flowchart-first specification panels.',
+            repository_ids: ['work-bundle-gui'],
+            business_target_ids: ['bf-human'],
+            obligation_ids: ['REQ-001', 'REQ-002'],
+          },
+        ],
+        relations: [],
       },
     },
     references: [],
@@ -248,11 +307,12 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, str
   const w = buildWorkspaceFixture();
   const spec = w.specifications[0]!;
   assert.equal(SPEC_EXPLORER_TABS.length, 6);
+  assert.equal(SPEC_EXPLORER_TABS[0]?.id, 'flows');
   assert.equal(formatFactSummary({verdict: 'pending'}), 'pending');
   assert.equal(formatFactSummary({status: 'passed', checks: 5}), 'passed');
   assert.equal(matchSpecLifecycle(w, spec)?.stage, 'executing');
 
-  // Deep-link section & selection mapping
+  // Deep-link section & selection mapping (v2+ specs & task-plans default to Flowchart)
   assert.equal(specTabForSection('overview'), 'overview');
   assert.equal(specTabForSection('requirements'), 'requirements');
   assert.equal(specTabForSection('questions'), 'questions');
@@ -261,8 +321,12 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, str
   assert.equal(specTabForSection('task'), 'timeline');
   assert.equal(specTabForSection('flows'), 'flows');
   assert.equal(specTabForSection('raw'), 'raw');
+  assert.equal(resolveInitialSpecTab(initialSelection, spec), 'flows');
   assert.equal(resolveInitialSpecTab({...initialSelection, nodeId: 'bf-human'}, spec), 'flows');
   assert.equal(resolveInitialSpecTab({...initialSelection, taskId: 'task-readers'}, spec), 'timeline');
+  assert.equal(resolveInitialSpecTab(initialSelection, spec, 'overview'), 'overview');
+  assert.equal(resolveInitialSpecTab(initialSelection, {...spec, schemaVersion: 1}), 'overview');
+  assert.equal(resolveInitialSpecTab(initialSelection, {...spec, family: 'task-plan', schemaVersion: 2}), 'flows');
 
   const selection: Selection = {
     ...initialSelection,
@@ -275,27 +339,38 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, str
     breadcrumbs: [spec.path],
   };
 
-  // Overview tab renders SpecLifecycleBanner + structured specification view + zero JSON leaks
-  const overviewHtml = renderToStaticMarkup(
+  // Default landing tab renders SpecLifecycleBanner + Flowchart + zero JSON leaks
+  const defaultHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, navigate: () => {}, onRead: () => {}}),
   );
-  assert.match(overviewHtml, /spec-lifecycle-banner/);
-  assert.match(overviewHtml, /Amendment divergence/);
-  assert.match(overviewHtml, /1 blocking open question/);
+  assert.match(defaultHtml, /spec-lifecycle-banner/);
+  assert.match(defaultHtml, /Amendment divergence/);
+  assert.match(defaultHtml, /1 blocking open question/);
   for (const tab of SPEC_EXPLORER_TABS) {
     const escaped = tab.label.replaceAll('&', '&amp;');
-    assert.ok(overviewHtml.includes(escaped), `Missing tab label "${tab.label}"`);
+    assert.ok(defaultHtml.includes(escaped), `Missing tab label "${tab.label}"`);
   }
+  assert.match(defaultHtml, /Business target \(2\)/);
+  assert.match(defaultHtml, /Implementation approach \(1\)/);
+  assert.match(defaultHtml, /spec-panel-flows/);
+  assertNoJsonLeak(defaultHtml, 'SpecificationExplorer default flowchart tab');
+
+  // Overview & Scope tab renders StructuredYamlView + zero JSON leaks
+  const overviewHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: w, selection, section: 'overview', navigate: () => {}, onRead: () => {}}),
+  );
   assert.match(overviewHtml, /Eliminate raw JSON pills/);
   assert.match(overviewHtml, /data-artifact-family="specification-v3"/);
   assertNoJsonLeak(overviewHtml, 'SpecificationExplorer overview tab');
 
-  // Requirements tab
+  // Requirements tab renders obligations, decisions, and flowchart node jump chips
   const reqHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'requirements', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(reqHtml, /REQ-001/);
   assert.match(reqHtml, /Dual-Surface Presentation/);
+  assert.match(reqHtml, /Flowchart node attachments/);
+  assert.match(reqHtml, /bf-human/);
   assertNoJsonLeak(reqHtml, 'SpecificationExplorer requirements tab');
 
   // Open Questions tab
