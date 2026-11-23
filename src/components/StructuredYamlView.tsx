@@ -1,6 +1,25 @@
 import {useState, type ReactNode} from 'react';
 import {parseDocument} from 'yaml';
-import {AlertTriangle, CheckCircle2, Code2, FileText, Layers} from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Code2,
+  Compass,
+  Cpu,
+  Eye,
+  FileCode2,
+  FileText,
+  GitCompareArrows,
+  Layers,
+  ListChecks,
+  MinusCircle,
+  Network,
+  Scale,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import {formatTimestamp} from '../format.ts';
 import {statusTone} from './dashboard/display.ts';
 import {Badge, Chip, type Tone} from './viz/Badge.tsx';
@@ -462,6 +481,287 @@ function renderScalar(value: string | number | boolean | null | undefined, field
 const PROMOTED_TITLE_KEYS = ['title', 'name', 'label', 'id'] as const;
 const PROMOTED_BADGE_KEYS = ['status', 'verdict', 'result', 'severity', 'kind', 'classification', 'role'] as const;
 const PROMOTED_BODY_KEYS = ['text', 'semantic', 'summary', 'statement', 'question', 'rationale', 'description', 'reason', 'requirement'] as const;
+const PROSE_SPOTLIGHT_KEYS = new Set([
+  'initial_user_purpose',
+  'purpose',
+  'goal',
+  'summary',
+  'rationale',
+  'description',
+  'objective',
+]);
+const SINGLE_FIELD_GRAPHIC_KEYS = new Set([
+  'truth_basis',
+  'scope',
+  'obligations',
+  'context',
+  'business_flow',
+  'implementation_flow',
+  'stages',
+  'steps',
+  'findings',
+]);
+
+function isTagListKey(key: string | undefined): boolean {
+  return (
+    key !== undefined &&
+    /(?:^tags$|^repository_ids$|^depends_on$|_ids$|^target_symbols$|^proves$)/.test(key)
+  );
+}
+
+function isCompactFieldValue(key: string, value: unknown): boolean {
+  if (PROSE_SPOTLIGHT_KEYS.has(key)) return false;
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'number') {
+    return true;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return !trimmed.includes('\n') && trimmed.length <= 64;
+  }
+  if (Array.isArray(value) && value.length > 0 && value.length <= 6) {
+    const allScalar = value.every(
+      item =>
+        item === null ||
+        item === undefined ||
+        typeof item === 'string' ||
+        typeof item === 'number' ||
+        typeof item === 'boolean',
+    );
+    if (!allScalar) return false;
+    if (isTagListKey(key)) return true;
+    return value.every(item => typeof item !== 'string' || (!item.includes('\n') && item.trim().length <= 28));
+  }
+  return false;
+}
+
+function renderPathChipList(value: unknown, ancestors: readonly unknown[]): ReactNode {
+  if (Array.isArray(value)) {
+    const items = value.filter(v => v !== undefined && v !== null && String(v).trim() !== '');
+    if (!items.length) return <span className="muted">None declared</span>;
+    return (
+      <div className="scope-path-pills">
+        {items.map((item, idx) =>
+          typeof item === 'string' && !item.includes('\n') && item.trim().length <= 160 ? (
+            <Copyable key={idx} value={item.trim()} className="mono" />
+          ) : (
+            <StructuredValue key={idx} value={item} depth={2} ancestors={ancestors} />
+          ),
+        )}
+      </div>
+    );
+  }
+  return <StructuredValue value={value} depth={2} ancestors={ancestors} />;
+}
+
+/** Graphic boundary canvas for Scope fields (effects, read/write envelope, forbidden, non-goals). */
+function ScopeCanvas({
+  scope,
+  depth,
+  ancestors,
+}: {
+  scope: Record<string, unknown>;
+  depth: number;
+  ancestors: readonly unknown[];
+}) {
+  const effects = scope.effects;
+  const readVal = scope.read ?? scope.in_scope;
+  const readLabel = scope.read !== undefined ? 'Read scope' : 'In scope';
+  const readList = Array.isArray(readVal) ? readVal : readVal !== undefined ? [readVal] : [];
+  const writeVal = scope.write;
+  const writeList = Array.isArray(writeVal) ? writeVal : writeVal !== undefined ? [writeVal] : [];
+  const hasIo = readVal !== undefined || writeVal !== undefined;
+  const hasIoPair = readVal !== undefined && writeVal !== undefined;
+
+  const forbiddenVal = scope.forbidden;
+  const forbiddenList = Array.isArray(forbiddenVal) ? forbiddenVal : forbiddenVal !== undefined ? [forbiddenVal] : [];
+  const nonGoalsVal = scope.non_goals ?? scope.out_of_scope;
+  const nonGoalsLabel = scope.non_goals !== undefined ? 'Non-goals' : 'Out of scope';
+  const nonGoalsList = Array.isArray(nonGoalsVal) ? nonGoalsVal : nonGoalsVal !== undefined ? [nonGoalsVal] : [];
+  const hasGuards = forbiddenVal !== undefined || nonGoalsVal !== undefined;
+
+  const knownKeys = new Set([
+    'effects',
+    'read',
+    'in_scope',
+    'write',
+    'forbidden',
+    'non_goals',
+    'out_of_scope',
+  ]);
+  const extras = Object.entries(scope).filter(([k, v]) => !k.startsWith('__') && !knownKeys.has(k) && v !== undefined);
+
+  return (
+    <div className="scope-canvas" data-component="scope-visual">
+      {effects !== undefined && (
+        <div className="scope-effects-banner">
+          <div className="scope-banner-head">
+            <Sparkles size={14} aria-hidden="true" />
+            <span>Effects</span>
+          </div>
+          <div className="scope-banner-body">
+            <StructuredValue value={effects} fieldKey="effects" depth={depth + 1} ancestors={ancestors} />
+          </div>
+        </div>
+      )}
+
+      {hasIo && (
+        <div className={`scope-io-strip${hasIoPair ? ' has-pair' : ''}`}>
+          {readVal !== undefined && (
+            <section className="scope-box is-read" aria-label={readLabel}>
+              <header className="scope-box-head">
+                <span className="scope-box-title">
+                  <Eye size={14} aria-hidden="true" />
+                  <span>{readLabel}</span>
+                </span>
+                <Badge tone="blue">{readList.length}</Badge>
+              </header>
+              {renderPathChipList(readVal, ancestors)}
+            </section>
+          )}
+          {hasIoPair && (
+            <div className="scope-io-arrow" aria-hidden="true">
+              <span className="scope-io-pill">
+                <span>Read</span>
+                <ArrowRight size={13} />
+                <span>Write</span>
+              </span>
+            </div>
+          )}
+          {writeVal !== undefined && (
+            <section className="scope-box is-write" aria-label="Write scope">
+              <header className="scope-box-head">
+                <span className="scope-box-title">
+                  <FileCode2 size={14} aria-hidden="true" />
+                  <span>Write scope</span>
+                </span>
+                <Badge tone="green">{writeList.length}</Badge>
+              </header>
+              {renderPathChipList(writeVal, ancestors)}
+            </section>
+          )}
+        </div>
+      )}
+
+      {hasGuards && (
+        <div className="scope-guard-strip">
+          {forbiddenVal !== undefined && (
+            <section className="scope-box is-forbidden" aria-label="Forbidden">
+              <header className="scope-box-head">
+                <span className="scope-box-title">
+                  <ShieldAlert size={14} aria-hidden="true" />
+                  <span>Forbidden</span>
+                </span>
+                <Badge tone="red">{forbiddenList.length}</Badge>
+              </header>
+              {renderPathChipList(forbiddenVal, ancestors)}
+            </section>
+          )}
+          {nonGoalsVal !== undefined && (
+            <section className="scope-box is-nongoals" aria-label={nonGoalsLabel}>
+              <header className="scope-box-head">
+                <span className="scope-box-title">
+                  <MinusCircle size={14} aria-hidden="true" />
+                  <span>{nonGoalsLabel}</span>
+                </span>
+                <Badge tone="amber">{nonGoalsList.length}</Badge>
+              </header>
+              <StructuredValue value={nonGoalsVal} fieldKey="non_goals" depth={depth + 1} ancestors={ancestors} />
+            </section>
+          )}
+        </div>
+      )}
+
+      {extras.map(([k, v]) => (
+        <div key={k} className="structured-field-block" data-field-key={k}>
+          <div className="structured-field-eyebrow">{formatFieldLabel(k)}</div>
+          <div className="structured-field-body">
+            <StructuredValue value={v} fieldKey={k} depth={depth + 1} ancestors={ancestors} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Balanced tile strip for execution_workspace settings. */
+function ExecutionWorkspaceCard({
+  record,
+  depth,
+  ancestors,
+}: {
+  record: Record<string, unknown>;
+  depth: number;
+  ancestors: readonly unknown[];
+}) {
+  const entries = Object.entries(record).filter(([k, v]) => !k.startsWith('__') && v !== undefined);
+  if (!entries.length) return <span className="muted">None</span>;
+  return (
+    <div className="structured-meta-tiles" data-component="execution-workspace-visual">
+      {entries.map(([key, val]) => (
+        <div key={key} className="structured-meta-tile">
+          <span className="structured-tile-label">{formatFieldLabel(key)}</span>
+          <div className="structured-tile-value">
+            <StructuredValue value={val} fieldKey={key} depth={depth + 1} ancestors={ancestors} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function StructuredFieldStack({
+  entries,
+  depth,
+  ancestors,
+  tileClassName,
+}: {
+  entries: StructuredFieldEntry[];
+  depth: number;
+  ancestors: readonly unknown[];
+  tileClassName: string;
+}) {
+  const compactFields: StructuredFieldEntry[] = [];
+  const blockFields: StructuredFieldEntry[] = [];
+  for (const field of entries) {
+    if (isCompactFieldValue(field.key, field.value)) {
+      compactFields.push(field);
+    } else {
+      blockFields.push(field);
+    }
+  }
+
+  return (
+    <div className="structured-flow-stack">
+      {compactFields.length > 0 && (
+        <div className={tileClassName}>
+          {compactFields.map(field => (
+            <div key={field.key} className="structured-meta-tile" data-field-key={field.key}>
+              <span className="structured-tile-label">{field.label}</span>
+              <div className="structured-tile-value">
+                <StructuredValue value={field.value} fieldKey={field.key} depth={depth} ancestors={ancestors} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {blockFields.map(field =>
+        PROSE_SPOTLIGHT_KEYS.has(field.key) && typeof field.value === 'string' && field.value.trim() ? (
+          <div key={field.key} className="structured-prose-card" data-field-key={field.key}>
+            <div className="structured-field-eyebrow">{field.label}</div>
+            <p className="structured-prose-body">{field.value.trim()}</p>
+          </div>
+        ) : (
+          <div key={field.key} className="structured-field-block" data-field-key={field.key}>
+            <div className="structured-field-eyebrow">{field.label}</div>
+            <div className="structured-field-body">
+              <StructuredValue value={field.value} fieldKey={field.key} depth={depth} ancestors={ancestors} />
+            </div>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
 
 function StructuredObjectCard({
   record,
@@ -500,21 +800,24 @@ function StructuredObjectCard({
     ...(bodyKey ? [bodyKey] : []),
   ]);
 
-  const rest = entries.filter(([k]) => !used.has(k));
+  const restEntries: StructuredFieldEntry[] = entries
+    .filter(([k]) => !used.has(k))
+    .map(([key, value]) => ({key, label: formatFieldLabel(key), value}));
   const hasCardHeader = Boolean(idVal || titleVal || badges.length > 0 || (pathVal && !titleVal && !idVal));
 
   if (!hasCardHeader && !bodyVal) {
+    const allEntries: StructuredFieldEntry[] = entries.map(([key, value]) => ({
+      key,
+      label: formatFieldLabel(key),
+      value,
+    }));
     return (
-      <dl className="structured-kv">
-        {entries.map(([key, val]) => (
-          <div key={key} className="structured-kv-row">
-            <dt>{formatFieldLabel(key)}</dt>
-            <dd>
-              <StructuredValue value={val} fieldKey={key} depth={depth + 1} ancestors={ancestors} />
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <StructuredFieldStack
+        entries={allEntries}
+        depth={depth + 1}
+        ancestors={ancestors}
+        tileClassName="structured-inline-tiles"
+      />
     );
   }
 
@@ -536,17 +839,15 @@ function StructuredObjectCard({
         </div>
       )}
       {bodyVal && <p className="structured-item-body">{bodyVal}</p>}
-      {rest.length > 0 && (
-        <dl className="structured-kv is-nested">
-          {rest.map(([key, val]) => (
-            <div key={key} className="structured-kv-row">
-              <dt>{formatFieldLabel(key)}</dt>
-              <dd>
-                <StructuredValue value={val} fieldKey={key} depth={depth + 1} ancestors={ancestors} />
-              </dd>
-            </div>
-          ))}
-        </dl>
+      {restEntries.length > 0 && (
+        <div className="structured-subblock-wrap">
+          <StructuredFieldStack
+            entries={restEntries}
+            depth={depth + 1}
+            ancestors={ancestors}
+            tileClassName="structured-inline-tiles"
+          />
+        </div>
       )}
     </div>
   );
@@ -715,6 +1016,12 @@ export function StructuredValue({
     if (fieldKey === 'truth_basis') {
       return <TruthBasisVisual data={value} formatLabel={formatFieldLabel} />;
     }
+    if (fieldKey === 'scope') {
+      return <ScopeCanvas scope={value} depth={depth} ancestors={nextAncestors} />;
+    }
+    if (fieldKey === 'execution_workspace') {
+      return <ExecutionWorkspaceCard record={value} depth={depth} ancestors={nextAncestors} />;
+    }
     if ((fieldKey === 'business_flow' || fieldKey === 'implementation_flow') && Array.isArray(value.nodes)) {
       return <FlowSummaryView flow={value} depth={depth} ancestors={ancestors} />;
     }
@@ -733,6 +1040,17 @@ export function StructuredValue({
   }
 
   return <span className="muted">Unsupported value</span>;
+}
+
+function sectionIconFor(sectionId: string) {
+  if (/purpose|goal/.test(sectionId)) return Compass;
+  if (/obligations|checks|validation/.test(sectionId)) return ListChecks;
+  if (/truth/.test(sectionId)) return GitCompareArrows;
+  if (/context|decision|verdict|authority/.test(sectionId)) return Scale;
+  if (/flow|phase/.test(sectionId)) return Network;
+  if (/knowledge/.test(sectionId)) return BookOpen;
+  if (/execution|profile/.test(sectionId)) return Cpu;
+  return Layers;
 }
 
 export function StructuredYamlView({
@@ -843,32 +1161,40 @@ export function StructuredYamlView({
       ) : (
         <div className="structured-yaml-sections">
           {sections.map(section => {
+            const SectionIcon = sectionIconFor(section.id);
             const singleField = section.fields.length === 1 ? section.fields[0] : null;
-            const isTruthBasisSection =
-              singleField !== null && singleField.key === 'truth_basis' && isRecord(singleField.value);
+            const isSingleGraphic =
+              singleField !== null &&
+              SINGLE_FIELD_GRAPHIC_KEYS.has(singleField.key) &&
+              singleField.value !== null &&
+              typeof singleField.value === 'object';
             return (
               <article
                 key={section.id}
-                className={`structured-yaml-section${isTruthBasisSection ? ' is-graphic-section' : ''}`}
+                className={`structured-yaml-section${isSingleGraphic ? ' is-graphic-section' : ''}`}
                 data-section-id={section.id}
               >
-                <h4 className="structured-section-heading">{section.title}</h4>
-                {isTruthBasisSection ? (
-                  <TruthBasisVisual
-                    data={singleField.value as Record<string, unknown>}
-                    formatLabel={formatFieldLabel}
+                <h4 className="structured-section-heading">
+                  <span className="structured-section-title-group">
+                    <SectionIcon size={15} aria-hidden="true" />
+                    <span>{section.title}</span>
+                  </span>
+                  {section.fields.length > 1 && <Chip mono>{section.fields.length}</Chip>}
+                </h4>
+                {isSingleGraphic ? (
+                  <StructuredValue
+                    value={singleField.value}
+                    fieldKey={singleField.key}
+                    depth={0}
+                    ancestors={[parsed.data]}
                   />
                 ) : (
-                  <dl className="structured-kv">
-                    {section.fields.map(field => (
-                      <div key={field.key} className="structured-kv-row" data-field-key={field.key}>
-                        <dt>{field.label}</dt>
-                        <dd>
-                          <StructuredValue value={field.value} fieldKey={field.key} depth={0} ancestors={[parsed.data]} />
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <StructuredFieldStack
+                    entries={section.fields}
+                    depth={0}
+                    ancestors={[parsed.data]}
+                    tileClassName="structured-meta-tiles"
+                  />
                 )}
               </article>
             );

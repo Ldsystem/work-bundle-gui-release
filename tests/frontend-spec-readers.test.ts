@@ -294,7 +294,7 @@ function buildWorkspaceFixture(patch: Partial<Workspace> = {}): Workspace {
   };
 }
 
-test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, structured HTML, and zero JSON.stringify leaks', () => {
+test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omitting Raw YAML), structured HTML, and zero JSON.stringify leaks', () => {
   const explorerSource = readFileSync(
     resolve(import.meta.dirname, '../src/components/workspace/SpecificationExplorer.tsx'),
     'utf8',
@@ -305,7 +305,8 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, str
 
   const w = buildWorkspaceFixture();
   const spec = w.specifications[0]!;
-  assert.equal(SPEC_EXPLORER_TABS.length, 6);
+  assert.equal(SPEC_EXPLORER_TABS.length, 5);
+  assert.equal(SPEC_EXPLORER_TABS.some(t => (t.id as string) === 'raw'), false);
   assert.equal(SPEC_EXPLORER_TABS[0]?.id, 'flows');
   assert.equal(formatFactSummary({verdict: 'pending'}), 'pending');
   assert.equal(formatFactSummary({status: 'passed', checks: 5}), 'passed');
@@ -319,7 +320,7 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, str
   assert.equal(specTabForSection('phase'), 'timeline');
   assert.equal(specTabForSection('task'), 'timeline');
   assert.equal(specTabForSection('flows'), 'flows');
-  assert.equal(specTabForSection('raw'), 'raw');
+  assert.equal(specTabForSection('raw'), 'overview');
   assert.equal(resolveInitialSpecTab(initialSelection, spec), 'flows');
   assert.equal(resolveInitialSpecTab({...initialSelection, nodeId: 'bf-human'}, spec), 'flows');
   assert.equal(resolveInitialSpecTab({...initialSelection, taskId: 'task-readers'}, spec), 'timeline');
@@ -349,51 +350,64 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 6 focused tabs, str
     const escaped = tab.label.replaceAll('&', '&amp;');
     assert.ok(defaultHtml.includes(escaped), `Missing tab label "${tab.label}"`);
   }
+  assert.doesNotMatch(defaultHtml, /spec-tab-raw/);
+  assert.doesNotMatch(defaultHtml, />Raw YAML</);
   assert.match(defaultHtml, /Business target \(2\)/);
   assert.match(defaultHtml, /Implementation approach \(1\)/);
   assert.match(defaultHtml, /spec-panel-flows/);
   assertNoJsonLeak(defaultHtml, 'SpecificationExplorer default flowchart tab');
 
-  // Overview & Scope tab renders StructuredYamlView + zero JSON leaks
+  // Overview & Scope tab renders StructuredYamlView graphically with ScopeCanvas and zero structured-kv tables
   const overviewHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'overview', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(overviewHtml, /Eliminate raw JSON pills/);
   assert.match(overviewHtml, /data-artifact-family="specification-v3"/);
+  assert.match(overviewHtml, /data-component="scope-visual"/);
+  assert.doesNotMatch(overviewHtml, /<dl[^>]*structured-kv/);
   assertNoJsonLeak(overviewHtml, 'SpecificationExplorer overview tab');
 
-  // Requirements tab renders obligations, decisions, and flowchart node jump chips
+  // Requirements tab renders obligations cards, settled decision cards, and inline flowchart node jump chips
   const reqHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'requirements', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(reqHtml, /REQ-001/);
+  assert.match(reqHtml, /class="req-card/);
+  assert.match(reqHtml, /class="decision-card"/);
   assert.match(reqHtml, /Dual-Surface Presentation/);
   assert.match(reqHtml, /Flowchart node attachments/);
   assert.match(reqHtml, /bf-human/);
+  assert.doesNotMatch(reqHtml, /<dl[^>]*structured-kv/);
   assertNoJsonLeak(reqHtml, 'SpecificationExplorer requirements tab');
 
-  // Open Questions tab
+  // Open Questions tab renders triage cards and zero structured-kv tables
   const qHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'questions', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(qHtml, /OQ-001/);
   assert.match(qHtml, /Confirm tab order\?/);
+  assert.match(qHtml, /class="oq-card is-blocking"/);
+  assert.doesNotMatch(qHtml, /<dl[^>]*structured-kv/);
   assertNoJsonLeak(qHtml, 'SpecificationExplorer questions tab');
 
-  // Plans & Timeline tab mounts TaskTimeline cleanly
+  // Plans & Timeline tab mounts TaskTimeline with KPI tiles, phase index badge, and zero task-kv tables
   const timelineHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'timeline', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(timelineHtml, /GUI Refactor Plan/);
   assert.match(timelineHtml, /Human-first Spec\/YAML readers/);
+  assert.match(timelineHtml, /timeline-stage-tiles/);
+  assert.match(timelineHtml, /timeline-phase-index/);
+  assert.doesNotMatch(timelineHtml, /<dl[^>]*task-kv/);
   assertNoJsonLeak(timelineHtml, 'SpecificationExplorer timeline tab');
 
-  // Raw YAML tab renders YAML (not JSON)
-  const rawHtml = renderToStaticMarkup(
+  // Raw section redirects cleanly to Overview; Raw YAML tab is omitted in SpecificationExplorer
+  const rawFallbackHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'raw', navigate: () => {}, onRead: () => {}}),
   );
-  assert.match(rawHtml, /data-testid="spec-raw-yaml"/);
-  assert.match(rawHtml, /artifact_type: specification/);
+  assert.match(rawFallbackHtml, /id="spec-panel-overview"/);
+  assert.doesNotMatch(rawFallbackHtml, /data-testid="spec-raw-yaml"/);
+  assert.doesNotMatch(rawFallbackHtml, />Raw YAML</);
 });
 
 test('ReadOnlyViewer defaults YAML artifacts to StructuredYamlView, preserves Markdown, and replaces 10s polling with useWorkspaceInvalidation', () => {

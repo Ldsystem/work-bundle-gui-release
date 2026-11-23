@@ -5,16 +5,12 @@ import {
   ArrowLeft,
   ArrowUpRight,
   ChevronRight,
-  Code2,
   FileText,
-  HelpCircle,
   Layers,
   Link2,
-  ListChecks,
   Network,
   ShieldAlert,
 } from 'lucide-react';
-import {stringify} from 'yaml';
 import type {Artifact, SpecLifecycleSummary, Workspace} from '../../../shared/contracts.ts';
 import {countBy, keyed} from '../../dashboard.ts';
 import {clearExploration, exactArtifact, type Selection} from '../../state.ts';
@@ -32,6 +28,7 @@ import {TaskPlanFlow} from '../flows/TaskPlanFlow.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
 import {SpecLifecycleBanner, lifecycleStageLabel, lifecycleStageTone} from '../SpecLifecycleBanner.tsx';
 import {StructuredValue, StructuredYamlView} from '../StructuredYamlView.tsx';
+import {OpenQuestionsTabView, RequirementsTabView} from './SpecTabPanels.tsx';
 import {compareArtifacts} from '../../artifact-order.ts';
 import {orchestrationRoots} from '../../orchestration-roots.ts';
 import {statusTone} from '../dashboard/display.ts';
@@ -43,7 +40,7 @@ import {StackedBar} from '../viz/StackedBar.tsx';
 import {ArtifactRepositories, declaredRepositoryIds} from '../ArtifactRepositories.tsx';
 import {Diagnostics} from './Diagnostics.tsx';
 
-export type SpecExplorerTab = 'flows' | 'overview' | 'requirements' | 'questions' | 'timeline' | 'raw';
+export type SpecExplorerTab = 'flows' | 'overview' | 'requirements' | 'questions' | 'timeline';
 
 export const SPEC_EXPLORER_TABS: readonly {id: SpecExplorerTab; label: string}[] = [
   {id: 'flows', label: 'Flowchart'},
@@ -51,7 +48,6 @@ export const SPEC_EXPLORER_TABS: readonly {id: SpecExplorerTab; label: string}[]
   {id: 'requirements', label: 'Requirements'},
   {id: 'questions', label: 'Open Questions'},
   {id: 'timeline', label: 'Plans & Timeline'},
-  {id: 'raw', label: 'Raw YAML'},
 ] as const;
 
 const declared = (value: string | null | undefined) => value ?? 'Not declared';
@@ -103,7 +99,7 @@ export function specTabForSection(section?: string): SpecExplorerTab | null {
     case 'flows':
       return 'flows';
     case 'raw':
-      return 'raw';
+      return 'overview';
     default:
       return null;
   }
@@ -141,14 +137,6 @@ export function matchSpecLifecycle(
     list.find(entry => entry.specificationId === target.id) ??
     list.find(entry => entry.planPath === target.path || entry.planId === target.id)
   );
-}
-
-function sanitizeArtifactData(data: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(data)) {
-    if (!key.startsWith('__')) out[key] = value;
-  }
-  return out;
 }
 
 function extractQuestions(artifact: Artifact): Record<string, unknown>[] {
@@ -635,7 +623,6 @@ export function SpecificationExplorerView({
     selected.family === 'task-plan' && selected.schemaVersion >= 2 && Array.isArray(selected.data.steps)
       ? selected.data.steps.length
       : 0;
-  const rawYamlText = stringify(sanitizeArtifactData(selected.data));
 
   const handleOpenPlan = (summary: SpecLifecycleSummary) => {
     setActiveTab('timeline');
@@ -657,10 +644,6 @@ export function SpecificationExplorerView({
       }
     }
     navigate({taskId});
-  };
-
-  const handleToggleRaw = () => {
-    setActiveTab(current => (current === 'raw' ? 'overview' : 'raw'));
   };
 
   const tabCounts: Partial<Record<SpecExplorerTab, number>> = {
@@ -755,8 +738,6 @@ export function SpecificationExplorerView({
           summary={lifecycleSummary}
           onOpenPlan={handleOpenPlan}
           onOpenTask={handleOpenTask}
-          onToggleRaw={handleToggleRaw}
-          rawActive={activeTab === 'raw'}
         />
       )}
 
@@ -1064,94 +1045,14 @@ export function SpecificationExplorerView({
           aria-labelledby="spec-tab-requirements"
           className="spec-tab-panel"
         >
-          <HudPanel
-            id="spec-obligations"
-            title="Obligations & requirements"
-            icon={ListChecks}
-            aside={<Badge tone="cyan">{obligations.length} declared</Badge>}
-          >
-            {obligations.length > 0 ? (
-              <div className="spec-obligations-list">
-                <StructuredValue value={obligations} fieldKey="obligations" />
-                {specIndex && specIndex.nodeIdsByObligationId.size > 0 && (
-                  <details className="req-node-jumps" open>
-                    <summary>Flowchart node attachments ({specIndex.nodeIdsByObligationId.size})</summary>
-                    <ul className="req-node-jump-list">
-                      {obligations.map(item => {
-                        const id = typeof item.id === 'string' ? item.id : '';
-                        const nodes = id ? specIndex.nodeIdsByObligationId.get(id) : undefined;
-                        if (!nodes?.length) return null;
-                        return (
-                          <li key={id} className="req-node-jump-row">
-                            <Copyable value={id} className="mono" />
-                            <div className="flow-cross-links">
-                              {nodes.map(n => (
-                                <button key={n.id} type="button" onClick={() => openFlowNode(n.id, n.view)}>
-                                  <span>{n.title}</span>
-                                  <small className="mono">{n.view} · {n.id}</small>
-                                </button>
-                              ))}
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </details>
-                )}
-              </div>
-            ) : (
-              <p className="empty">No structured obligations declared on this artifact.</p>
-            )}
-          </HudPanel>
-
-          {selected.data.requirement_breakdown !== undefined && (
-            <HudPanel id="spec-requirement-breakdown" title="Requirement breakdown" icon={Layers}>
-              <div className="disclosure-body">
-                <StructuredValue value={selected.data.requirement_breakdown} fieldKey="requirement_breakdown" />
-              </div>
-            </HudPanel>
-          )}
-
-          {selected.data.completion_criteria !== undefined && (
-            <HudPanel id="spec-completion-criteria" title="Completion criteria" icon={ListChecks}>
-              <div className="disclosure-body">
-                <StructuredValue value={selected.data.completion_criteria} fieldKey="completion_criteria" />
-              </div>
-            </HudPanel>
-          )}
-
-          {decisions.length > 0 && (
-            <HudPanel id="spec-decisions" title="Settled decisions" icon={FileText} aside={<Badge tone="blue">{decisions.length}</Badge>}>
-              <div className="disclosure-body">
-                <StructuredValue value={decisions} fieldKey="decisions" />
-                {specIndex && specIndex.nodeIdsByDecisionId.size > 0 && (
-                  <details className="req-node-jumps" open>
-                    <summary>Decision node attachments ({specIndex.nodeIdsByDecisionId.size})</summary>
-                    <ul className="req-node-jump-list">
-                      {decisions.map((item, idx) => {
-                        const id = typeof item.id === 'string' ? item.id : `dec-${idx}`;
-                        const nodes = specIndex.nodeIdsByDecisionId.get(id);
-                        if (!nodes?.length) return null;
-                        return (
-                          <li key={id} className="req-node-jump-row">
-                            <Copyable value={id} className="mono" />
-                            <div className="flow-cross-links">
-                              {nodes.map(n => (
-                                <button key={n.id} type="button" onClick={() => openFlowNode(n.id, n.view)}>
-                                  <span>{n.title}</span>
-                                  <small className="mono">{n.view} · {n.id}</small>
-                                </button>
-                              ))}
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </details>
-                )}
-              </div>
-            </HudPanel>
-          )}
+          <RequirementsTabView
+            obligations={obligations}
+            requirementBreakdown={selected.data.requirement_breakdown}
+            completionCriteria={selected.data.completion_criteria}
+            decisions={decisions}
+            specIndex={specIndex}
+            onOpenFlowNode={openFlowNode}
+          />
         </div>
       )}
 
@@ -1162,53 +1063,13 @@ export function SpecificationExplorerView({
           aria-labelledby="spec-tab-questions"
           className="spec-tab-panel"
         >
-          <HudPanel
-            id="spec-open-questions"
-            title="Open questions"
-            icon={HelpCircle}
-            aside={
-              blockingQuestionCount > 0 ? (
-                <Badge tone="red" dot>
-                  {blockingQuestionCount} blocking
-                </Badge>
-              ) : (
-                <Badge tone="green">{questions.length} recorded</Badge>
-              )
-            }
-          >
-            {questions.length > 0 ? (
-              <div className="spec-questions-list">
-                <StructuredValue value={questions} fieldKey="questions" />
-              </div>
-            ) : (
-              <p className="empty">No open questions recorded.</p>
-            )}
-          </HudPanel>
-
-          {contextObj && (contextObj.rationale !== undefined || contextObj.alternatives !== undefined) && (
-            <HudPanel id="spec-context-rationale" title="Rationale & alternatives" icon={FileText}>
-              <div className="disclosure-body">
-                <dl className="structured-kv">
-                  {contextObj.rationale !== undefined && (
-                    <div className="structured-kv-row">
-                      <dt>Rationale</dt>
-                      <dd>
-                        <StructuredValue value={contextObj.rationale} fieldKey="rationale" />
-                      </dd>
-                    </div>
-                  )}
-                  {contextObj.alternatives !== undefined && (
-                    <div className="structured-kv-row">
-                      <dt>Alternatives considered</dt>
-                      <dd>
-                        <StructuredValue value={contextObj.alternatives} fieldKey="alternatives" />
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </div>
-            </HudPanel>
-          )}
+          <OpenQuestionsTabView
+            questions={questions}
+            blockingQuestionCount={blockingQuestionCount}
+            contextObj={contextObj}
+            specIndex={specIndex}
+            onOpenFlowNode={openFlowNode}
+          />
         </div>
       )}
 
@@ -1251,8 +1112,33 @@ export function SpecificationExplorerView({
               navigate={navigate}
             />
           ) : (
-            <HudPanel id="plans-empty" title="Plans & Timeline" icon={Layers}>
-              <p className="empty">No implementation plan timeline is linked to this artifact yet.</p>
+            <HudPanel
+              id="plans-empty"
+              title="Plans & Timeline"
+              icon={Layers}
+              aside={
+                lifecycleSummary ? (
+                  <Badge tone={lifecycleStageTone(lifecycleSummary.stage)} dot>
+                    {lifecycleStageLabel(lifecycleSummary.stage)}
+                  </Badge>
+                ) : (
+                  <Badge tone="muted">No plans</Badge>
+                )
+              }
+            >
+              <div className="plans-empty-card">
+                <div className="plans-empty-icon" aria-hidden="true">
+                  <Layers size={22} />
+                </div>
+                <div className="plans-empty-copy">
+                  <strong>No implementation plan timeline linked yet</strong>
+                  <p>
+                    {lifecycleSummary
+                      ? `Current lifecycle stage: ${lifecycleStageLabel(lifecycleSummary.stage)}. Create or link an implementation plan to visualize phases, task dependencies, and execution progress.`
+                      : 'Create or link an implementation plan referencing this specification to visualize phases and task execution progress.'}
+                  </p>
+                </div>
+              </div>
             </HudPanel>
           )}
         </div>
@@ -1371,43 +1257,6 @@ export function SpecificationExplorerView({
               <p className="empty">No semantic flow model is attached to this artifact.</p>
             </HudPanel>
           )}
-        </div>
-      )}
-
-      {activeTab === 'raw' && (
-        <div
-          id="spec-panel-raw"
-          role="tabpanel"
-          aria-labelledby="spec-tab-raw"
-          className="spec-tab-panel spec-raw-panel"
-        >
-          <HudPanel
-            id="spec-raw-yaml"
-            title="Raw YAML"
-            icon={Code2}
-            aside={
-              selected.contentRef ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onRead({
-                      ref: selected.contentRef!,
-                      label: selected.title,
-                      type: selected.artifactType,
-                      scope: 'workspace',
-                      workspaceId: w.id,
-                    })
-                  }
-                >
-                  Open source viewer
-                </button>
-              ) : undefined
-            }
-          >
-            <pre className="structured-yaml-raw" data-testid="spec-raw-yaml">
-              {rawYamlText}
-            </pre>
-          </HudPanel>
         </div>
       )}
     </div>

@@ -158,13 +158,13 @@ function TaskDrawer({
    <div className="task-drawer-meta-grid">
     <div className="task-drawer-meta-card">
      <h4>Execution binding</h4>
-     {binding?<dl className="task-kv">
-      <div><dt>Execution</dt><dd className="mono"><Copyable value={binding.executionId}/></dd></div>
-      <div><dt>Repository</dt><dd className="mono">{binding.repositoryId}</dd></div>
-      <div><dt>Ownership</dt><dd><Badge tone={statusTone(binding.ownershipState)}>{binding.ownershipState}</Badge></dd></div>
-      <div><dt>Owner</dt><dd className="mono">{binding.currentOwner??'Unassigned'}</dd></div>
-      <div><dt>Checkout</dt><dd>{binding.checkoutPresence} · {binding.lifecycleStatus}</dd></div>
-     </dl>:task.bindingSummary?<p>{task.bindingSummary}</p>:<p className="muted">No active execution binding recorded.</p>}
+     {binding?<div className="task-meta-tiles">
+      <div className="task-meta-tile"><span className="task-meta-label">Execution</span><div className="task-meta-value mono"><Copyable value={binding.executionId}/></div></div>
+      <div className="task-meta-tile"><span className="task-meta-label">Repository</span><div className="task-meta-value mono">{binding.repositoryId}</div></div>
+      <div className="task-meta-tile"><span className="task-meta-label">Ownership</span><div className="task-meta-value"><Badge tone={statusTone(binding.ownershipState)}>{binding.ownershipState}</Badge></div></div>
+      <div className="task-meta-tile"><span className="task-meta-label">Owner</span><div className="task-meta-value mono">{binding.currentOwner??'Unassigned'}</div></div>
+      <div className="task-meta-tile"><span className="task-meta-label">Checkout</span><div className="task-meta-value">{binding.checkoutPresence} · {binding.lifecycleStatus}</div></div>
+     </div>:task.bindingSummary?<p>{task.bindingSummary}</p>:<p className="muted">No active execution binding recorded.</p>}
     </div>
 
     <div className="task-drawer-meta-card">
@@ -276,13 +276,13 @@ function TaskDrawer({
       <strong className="mono"><Copyable value={task.acceptedResult.id}/></strong>
       <Badge tone="green" dot>Accepted</Badge>
      </div>
-     <dl className="task-kv">
-      <div><dt>Path</dt><dd className="mono"><Copyable value={task.acceptedResult.path}/></dd></div>
-      {task.acceptedResult.startedAt&&<div><dt>Started</dt><dd className="mono">{formatTimestamp(task.acceptedResult.startedAt)}</dd></div>}
-      {task.acceptedResult.acceptedAt&&<div><dt>Accepted</dt><dd className="mono">{formatTimestamp(task.acceptedResult.acceptedAt)}</dd></div>}
-      {task.acceptedResult.productSha256&&<div><dt>Product SHA</dt><dd className="mono"><Copyable value={task.acceptedResult.productSha256}/></dd></div>}
-      {task.acceptedResult.knowledgeAction&&<div><dt>Knowledge action</dt><dd>{task.acceptedResult.knowledgeAction}</dd></div>}
-     </dl>
+     <div className="task-meta-tiles">
+      <div className="task-meta-tile is-wide"><span className="task-meta-label">Path</span><div className="task-meta-value mono"><Copyable value={task.acceptedResult.path}/></div></div>
+      {task.acceptedResult.startedAt&&<div className="task-meta-tile"><span className="task-meta-label">Started</span><div className="task-meta-value mono">{formatTimestamp(task.acceptedResult.startedAt)}</div></div>}
+      {task.acceptedResult.acceptedAt&&<div className="task-meta-tile"><span className="task-meta-label">Accepted</span><div className="task-meta-value mono">{formatTimestamp(task.acceptedResult.acceptedAt)}</div></div>}
+      {task.acceptedResult.productSha256&&<div className="task-meta-tile is-wide"><span className="task-meta-label">Product SHA</span><div className="task-meta-value mono"><Copyable value={task.acceptedResult.productSha256}/></div></div>}
+      {task.acceptedResult.knowledgeAction&&<div className="task-meta-tile"><span className="task-meta-label">Knowledge action</span><div className="task-meta-value">{task.acceptedResult.knowledgeAction}</div></div>}
+     </div>
     </div>:<p className="muted">No accepted task result recorded yet.</p>}
    </div>
   </div>}
@@ -368,17 +368,30 @@ export function TaskTimelineView({
      </div>
     </header>
     {filtered.counts.total>0&&<div className="timeline-plan-progress">
+     <div className="timeline-stage-tiles" role="group" aria-label={'Stage breakdown for '+plan.title}>
+      <div className="timeline-stage-tile tone-blue">
+       <span className="timeline-stage-label">Total</span>
+       <strong className="timeline-stage-count mono">{filtered.counts.total}</strong>
+      </div>
+      {stageProgressSegments(filtered.counts).map(seg=>(
+       <div key={seg.key} className={'timeline-stage-tile tone-'+seg.tone+(seg.value===0?' is-zero':'')}>
+        <span className="timeline-stage-label">{seg.label}</span>
+        <strong className="timeline-stage-count mono">{seg.value}</strong>
+       </div>
+      ))}
+     </div>
      <StackedBar thin legend label={'Task progress for '+plan.title} segments={stageProgressSegments(filtered.counts)}/>
     </div>}
 
     <div className="timeline-lanes" role="region" aria-label={'Task timeline for '+plan.title}>
-     {!plan.phases.length||!filtered.counts.total?<p className="empty">No tasks are declared in this plan.</p>:!filtered.matchedTasks&&hasActiveFilter?<p className="empty">No tasks match the current filter in this plan.</p>:filtered.phases.map(({phase,counts:phaseCounts,tasks:phaseTasks})=>{
+     {!plan.phases.length||!filtered.counts.total?<p className="empty">No tasks are declared in this plan.</p>:!filtered.matchedTasks&&hasActiveFilter?<p className="empty">No tasks match the current filter in this plan.</p>:filtered.phases.map(({phase,counts:phaseCounts,tasks:phaseTasks},phaseIndex)=>{
       if(hasActiveFilter&&!phaseTasks.length)return null;
       const phaseProgress=progressSummary(phaseCounts);
       const phaseTone=statusTone(phase.status);
       return <section key={phase.path} className={'timeline-phase-lane tone-'+phaseTone} aria-label={'Phase '+phase.title}>
        <header className="timeline-phase-head">
         <div className="timeline-phase-identity">
+         <span className="timeline-phase-index mono" aria-hidden="true">{String(phaseIndex+1).padStart(2,'0')}</span>
          <span className="timeline-phase-dot" aria-hidden="true"/>
          <h4>{phase.title}</h4>
          <Badge tone={phaseTone} dot>{phase.status??'status not declared'}</Badge>

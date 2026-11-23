@@ -343,7 +343,11 @@ test('StructuredYamlView renders all 10 orchestration artifact families cleanly 
   const readerSource = readFileSync(resolve(import.meta.dirname, '../src/components/StructuredYamlView.tsx'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
+  const tabPanelsSource = readFileSync(resolve(import.meta.dirname, '../src/components/workspace/SpecTabPanels.tsx'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
   assert.doesNotMatch(readerSource, /\bJSON\.stringify\b/, 'StructuredYamlView must never call JSON.stringify');
+  assert.doesNotMatch(tabPanelsSource, /\bJSON\.stringify\b/, 'SpecTabPanels must never call JSON.stringify');
   assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 10);
 
   for (const family of ORCHESTRATION_ARTIFACT_FAMILIES) {
@@ -360,6 +364,7 @@ test('StructuredYamlView renders all 10 orchestration artifact families cleanly 
       assert.ok(htmlFromData.includes(expected), `${family} rendered HTML missing "${expected}"`);
     }
     assert.doesNotMatch(htmlFromData, /deadbeef/, `${family} should hide internal __digest keys`);
+    assert.doesNotMatch(htmlFromData, /<dl[^>]*structured-kv/, `${family} (from data) must not render left-right structured-kv tables`);
     assertNoJsonLeak(htmlFromData, `${family} (from data)`);
 
     // 2. Raw YAML parsing path with raw toggle enabled
@@ -371,6 +376,7 @@ test('StructuredYamlView renders all 10 orchestration artifact families cleanly 
     );
     assert.match(htmlFromYaml, new RegExp(`data-artifact-family="${family}"`));
     assert.match(htmlFromYaml, /Raw YAML/);
+    assert.doesNotMatch(htmlFromYaml, /<dl[^>]*structured-kv/, `${family} (from rawYaml) must not render left-right structured-kv tables`);
     assertNoJsonLeak(htmlFromYaml, `${family} (from rawYaml)`);
   }
 });
@@ -705,4 +711,36 @@ test('Specification with truth_basis renders TruthBasisVisual graphically withou
     assert.match(statusHtml, new RegExp(`Conflict status: ${status}`));
     assert.match(statusHtml, status === 'custom-review' ? /tone-amber/ : /tone-red/);
   }
+});
+
+test('StructuredYamlView ScopeCanvas renders effects, read/write boundaries, forbidden paths, non-goals, and XSS safety with zero <dl>', () => {
+  const html = renderToStaticMarkup(
+    createElement(StructuredYamlView, {
+      data: {
+        artifact_type: 'specification',
+        schema_version: 2,
+        id: 'spec-scope-visual',
+        title: 'Scope Canvas Verification',
+        status: 'draft',
+        scope: {
+          effects: ['Additive state_event STABLE proposal; zero DDL until OQ resolved.'],
+          read: ['src/readers/yaml.ts', 'src/model/scope.ts'],
+          write: ['src/ui/ScopeCanvas.tsx'],
+          forbidden: ['backend/sample-stream/', 'scripts/danger.sh <script>alert(1)</script>'],
+          non_goals: ['No runtime schema migration in this slice'],
+        },
+      },
+    }),
+  );
+
+  assert.match(html, /data-component="scope-visual"/);
+  assert.match(html, /class="scope-effects-banner"/);
+  assert.match(html, /class="scope-box is-read"/);
+  assert.match(html, /class="scope-box is-write"/);
+  assert.match(html, /class="scope-box is-forbidden"/);
+  assert.match(html, /class="scope-box is-nongoals"/);
+  assert.doesNotMatch(html, /<dl\b/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assertNoJsonLeak(html, 'StructuredYamlView ScopeCanvas');
 });
