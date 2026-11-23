@@ -153,30 +153,46 @@ export function PurposeOverviewVisual({
         </div>
       )}
 
-      {showSeparateInitial && (
-        <section className="sv-stage-card is-blue" aria-label="Initial User Request">
-          <header className="sv-stage-head">
-            <span className="sv-stage-title-group">
-              <span className="sv-stage-icon is-blue" aria-hidden="true">
-                <FileText size={14} />
+      {showSeparateInitial &&
+        (typeof initialPurpose === 'string' && initialPurpose.trim().length > 260 ? (
+          <details className="sv-disclosure">
+            <summary>
+              <span className="sv-disclosure-title">
+                <FileText size={14} aria-hidden="true" />
+                <span>Initial user request</span>
               </span>
-              <h5 className="sv-stage-title">Initial User Request</h5>
-            </span>
-          </header>
-          <div className="sv-panel-card">
-            {typeof initialPurpose === 'string' ? (
-              <p className="sv-card-text">{initialPurpose.trim()}</p>
-            ) : (
-              renderValue(initialPurpose, 'initial_user_purpose')
-            )}
-          </div>
-        </section>
-      )}
+              <span className="sv-disclosure-hint">Full request</span>
+            </summary>
+            <div className="sv-disclosure-body">
+              <div className="sv-panel-card">
+                <p className="sv-card-text">{initialPurpose.trim()}</p>
+              </div>
+            </div>
+          </details>
+        ) : (
+          <section className="sv-stage-card is-blue" aria-label="Initial user request">
+            <header className="sv-stage-head">
+              <span className="sv-stage-title-group">
+                <span className="sv-stage-icon is-blue" aria-hidden="true">
+                  <FileText size={14} />
+                </span>
+                <h5 className="sv-stage-title">Initial user request</h5>
+              </span>
+            </header>
+            <div className="sv-panel-card">
+              {typeof initialPurpose === 'string' ? (
+                <p className="sv-card-text">{initialPurpose.trim()}</p>
+              ) : (
+                renderValue(initialPurpose, 'initial_user_purpose')
+              )}
+            </div>
+          </section>
+        ))}
 
       {wsEntries.length > 0 && (
         <section
           className="sv-stage-card is-muted"
-          aria-label="Execution Workspace"
+          aria-label="Execution workspace"
           data-component="execution-workspace-visual"
         >
           <header className="sv-stage-head">
@@ -184,7 +200,7 @@ export function PurposeOverviewVisual({
               <span className="sv-stage-icon is-muted" aria-hidden="true">
                 <Cpu size={14} />
               </span>
-              <h5 className="sv-stage-title">Execution Workspace</h5>
+              <h5 className="sv-stage-title">Execution workspace</h5>
             </span>
             <Badge tone="muted">{wsEntries.length}</Badge>
           </header>
@@ -313,18 +329,18 @@ export function ScopeBoundariesVisual({
               )}
             </div>
           ) : (
-            <ol className="sv-numbered-list">
+            <ul className="sv-marker-list">
               {effectsList.map((item, idx) => (
-                <li key={idx} className="sv-numbered-card is-cyan">
-                  <span className="sv-step-pill is-cyan mono" aria-hidden="true">
-                    {String(idx + 1).padStart(2, '0')}
+                <li key={idx} className="sv-marker-card is-cyan">
+                  <span className="sv-marker-badge is-cyan" aria-hidden="true">
+                    <Sparkles size={12} />
                   </span>
                   <div className="sv-card-body">
                     {typeof item === 'string' ? <p className="sv-card-text">{item.trim()}</p> : renderValue(item, 'effects')}
                   </div>
                 </li>
               ))}
-            </ol>
+            </ul>
           )}
         </div>
       )}
@@ -398,7 +414,7 @@ export function ScopeBoundariesVisual({
               </svg>
               <span className="scope-flow-pill">
                 <ArrowRight size={12} aria-hidden="true" />
-                <span>Read · Write Envelope</span>
+                <span>Read to write boundary</span>
               </span>
             </div>
           )}
@@ -449,11 +465,11 @@ export function ScopeBoundariesVisual({
                 <Badge tone="amber">{nonGoalsItems.length}</Badge>
               </header>
               {nonGoalsItems.length > 0 ? (
-                <ol className="sv-numbered-list">
+                <ul className="sv-marker-list">
                   {nonGoalsItems.map((item, idx) => (
-                    <li key={idx} className="sv-numbered-card is-amber">
-                      <span className="sv-step-pill is-amber mono" aria-hidden="true">
-                        {String(idx + 1).padStart(2, '0')}
+                    <li key={idx} className="sv-marker-card is-amber">
+                      <span className="sv-marker-badge is-amber" aria-hidden="true">
+                        <MinusCircle size={12} />
                       </span>
                       <div className="sv-card-body">
                         {typeof item === 'string' ? (
@@ -464,7 +480,7 @@ export function ScopeBoundariesVisual({
                       </div>
                     </li>
                   ))}
-                </ol>
+                </ul>
               ) : (
                 <p className="sv-muted-note">None declared.</p>
               )}
@@ -548,7 +564,7 @@ export function KnowledgeAuthorityVisual({
         <div className="sv-hero-banner">
           <div className="sv-eyebrow">
             <BookOpen size={14} aria-hidden="true" />
-            <span>Disposition Rationale</span>
+            <span>Disposition rationale</span>
           </div>
           <p className="sv-hero-text">{dispRationale}</p>
         </div>
@@ -566,13 +582,13 @@ export function KnowledgeAuthorityVisual({
       )}
 
       {authItems.length > 0 && (
-        <section className="sv-stage-card is-blue" aria-label="Source Knowledge & Authority">
+        <section className="sv-stage-card is-blue" aria-label="Source knowledge and authority">
           <header className="sv-stage-head">
             <span className="sv-stage-title-group">
               <span className="sv-stage-icon is-blue" aria-hidden="true">
                 <ShieldCheck size={14} />
               </span>
-              <h5 className="sv-stage-title">Source Knowledge &amp; Authority</h5>
+              <h5 className="sv-stage-title">Source knowledge &amp; authority</h5>
             </span>
             <Badge tone="blue">{authItems.length}</Badge>
           </header>
@@ -648,26 +664,26 @@ export function KnowledgeAuthorityVisual({
       )}
 
       {handoffItems.length > 0 && (
-        <section className="sv-stage-card is-cyan" aria-label="Related Handoffs">
+        <section className="sv-stage-card is-cyan" aria-label="Related handoffs">
           <header className="sv-stage-head">
             <span className="sv-stage-title-group">
               <span className="sv-stage-icon is-cyan" aria-hidden="true">
                 <GitBranch size={14} />
               </span>
-              <h5 className="sv-stage-title">Related Handoffs</h5>
+              <h5 className="sv-stage-title">Related handoffs</h5>
             </span>
             <Badge tone="cyan">{handoffItems.length}</Badge>
           </header>
-          <ol className="sv-numbered-list">
+          <ul className="sv-marker-list">
             {handoffItems.map((item, idx) => (
-              <li key={idx} className="sv-numbered-card is-cyan">
-                <span className="sv-step-pill is-cyan mono" aria-hidden="true">
-                  {String(idx + 1).padStart(2, '0')}
+              <li key={idx} className="sv-marker-card is-cyan">
+                <span className="sv-marker-badge is-cyan" aria-hidden="true">
+                  <GitBranch size={12} />
                 </span>
                 <div className="sv-card-body">{renderValue(item, 'related_handoffs')}</div>
               </li>
             ))}
-          </ol>
+          </ul>
         </section>
       )}
 

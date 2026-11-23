@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useState, type KeyboardEvent} from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -467,6 +467,22 @@ export function SpecificationExplorerView({
     onTabChange(typeof next === 'function' ? next(activeTab) : next);
   };
 
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % SPEC_EXPLORER_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + SPEC_EXPLORER_TABS.length) % SPEC_EXPLORER_TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = SPEC_EXPLORER_TABS.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    const nextTab = SPEC_EXPLORER_TABS[nextIndex];
+    if (!nextTab) return;
+    setActiveTab(nextTab.id);
+    const nextEl = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#spec-tab-${nextTab.id}`);
+    nextEl?.focus();
+    nextEl?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+  };
+
   const explore = (a: Artifact, trail: string[] = selection.breadcrumbs) => {
     if (a.family === 'task-plan') {
       const ctx = taskPlanContext(w, a);
@@ -744,7 +760,7 @@ export function SpecificationExplorerView({
       )}
 
       <div className="spec-tabs" role="tablist" aria-label="Specification reader sections">
-        {SPEC_EXPLORER_TABS.map(tab => {
+        {SPEC_EXPLORER_TABS.map((tab, index) => {
           const isSelected = activeTab === tab.id;
           const count = tabCounts[tab.id];
           return (
@@ -754,8 +770,13 @@ export function SpecificationExplorerView({
               role="tab"
               id={`spec-tab-${tab.id}`}
               aria-selected={isSelected}
+              tabIndex={isSelected ? 0 : -1}
               className={isSelected ? 'spec-tab is-active' : 'spec-tab'}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={event => {
+                setActiveTab(tab.id);
+                event.currentTarget.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+              }}
+              onKeyDown={event => handleTabKeyDown(event, index)}
             >
               <span>{tab.label}</span>
               {typeof count === 'number' && count > 0 && <span className="spec-tab-count mono">{count}</span>}
@@ -919,7 +940,7 @@ export function SpecificationExplorerView({
                       <strong>Flowchart</strong>
                       <Badge tone="cyan">{tabCounts.flows ?? 0} nodes</Badge>
                     </div>
-                    <p>Explore interactive business &amp; implementation flow graphs.</p>
+                    <p>Inspect business and implementation flows.</p>
                   </div>
                   <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
                 </button>
@@ -935,7 +956,7 @@ export function SpecificationExplorerView({
                         {obligations.length} obligations · {decisions.length} decisions
                       </Badge>
                     </div>
-                    <p>Inspect grouped obligations, requirement breakdown, criteria &amp; decisions.</p>
+                    <p>Review obligations, criteria, and decisions.</p>
                   </div>
                   <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
                 </button>
@@ -962,7 +983,7 @@ export function SpecificationExplorerView({
                         <Badge tone="green">{questions.length} recorded</Badge>
                       )}
                     </div>
-                    <p>Review blocking uncertainties, advised options, and resolution targets.</p>
+                    <p>Resolve blocking questions and options.</p>
                   </div>
                   <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
                 </button>
@@ -978,7 +999,7 @@ export function SpecificationExplorerView({
                         {filteredPlans.length} plan{filteredPlans.length === 1 ? '' : 's'} · {tabCounts.timeline ?? 0} tasks
                       </Badge>
                     </div>
-                    <p>Track implementation phases, task progress, and execution bindings.</p>
+                    <p>Track phases, tasks, and bindings.</p>
                   </div>
                   <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
                 </button>
@@ -1222,11 +1243,11 @@ export function SpecificationExplorerView({
                   <Layers size={22} />
                 </div>
                 <div className="plans-empty-copy">
-                  <strong>No implementation plan timeline linked yet</strong>
+                  <strong>No implementation plan yet</strong>
                   <p>
                     {lifecycleSummary
-                      ? `Current lifecycle stage: ${lifecycleStageLabel(lifecycleSummary.stage)}. Create or link an implementation plan to visualize phases, task dependencies, and execution progress.`
-                      : 'Create or link an implementation plan referencing this specification to visualize phases and task execution progress.'}
+                      ? `Lifecycle stage is ${lifecycleStageLabel(lifecycleSummary.stage)}. Link an implementation plan to view phases, tasks, and bindings.`
+                      : 'Link an implementation plan to view phases, tasks, and execution bindings.'}
                   </p>
                 </div>
               </div>

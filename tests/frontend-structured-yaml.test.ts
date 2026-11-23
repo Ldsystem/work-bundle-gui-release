@@ -740,9 +740,11 @@ test('StructuredYamlView ScopeCanvas renders effects, read/write boundaries, for
   assert.match(html, /data-component="scope-visual"/);
   assert.match(html, /class="scope-effects-banner"/);
   assert.match(html, /class="scope-flow-connector"/);
+  assert.match(html, /Read to write boundary/);
   assert.match(html, /class="scope-path-item is-read"/);
   assert.match(html, /class="scope-path-item is-write"/);
   assert.match(html, /class="scope-path-item is-forbidden"/);
+  assert.match(html, /class="sv-marker-badge is-amber"/);
   assert.match(html, /scope-box is-read/);
   assert.match(html, /scope-box is-write/);
   assert.match(html, /scope-box is-forbidden/);
@@ -751,6 +753,25 @@ test('StructuredYamlView ScopeCanvas renders effects, read/write boundaries, for
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assertNoJsonLeak(html, 'StructuredYamlView ScopeCanvas');
+
+  const multiEffectsHtml = renderToStaticMarkup(
+    createElement(StructuredYamlView, {
+      data: {
+        artifact_type: 'specification',
+        schema_version: 2,
+        id: 'spec-scope-effects',
+        title: 'Multi Effects Scope',
+        status: 'draft',
+        scope: {
+          effects: ['First effect notice', 'Second effect notice'],
+          non_goals: ['First excluded item', 'Second excluded item'],
+        },
+      },
+    }),
+  );
+  assert.match(multiEffectsHtml, /class="sv-marker-badge is-cyan"/);
+  assert.match(multiEffectsHtml, /class="sv-marker-badge is-amber"/);
+  assert.doesNotMatch(multiEffectsHtml, /class="sv-step-pill/);
 });
 
 test('StructuredYamlView PurposeOverviewVisual and KnowledgeAuthorityVisual render layered ribbons, AUTH cards, folded empty handoffs, and XSS safety', () => {
@@ -786,15 +807,39 @@ test('StructuredYamlView PurposeOverviewVisual and KnowledgeAuthorityVisual rend
 
   assert.match(html, /data-component="purpose-visual"/);
   assert.match(html, /Spec v0\.5/);
-  assert.match(html, /Initial User Request/);
+  assert.match(html, /Initial user request/);
+  assert.doesNotMatch(html, /<details class="sv-disclosure">/);
   assert.match(html, /data-component="knowledge-visual"/);
   assert.match(html, /Knowledge disposition: required/);
   assert.match(html, /Authority notes: 1/);
   assert.match(html, /Handoffs: 0/);
   assert.match(html, /data-authority-id="AUTH-001"/);
-  assert.doesNotMatch(html, /aria-label="Related Handoffs"/);
+  assert.doesNotMatch(html, /aria-label="Related handoffs"/);
   assert.doesNotMatch(html, /<dl\b/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
   assertNoJsonLeak(html, 'StructuredYamlView Purpose + Knowledge Visual');
+
+  const longInitial =
+    'Reconcile every detail across the Phase II Southbound ingestion architecture and persist typed scenarios safely without modifying frozen infrastructure contracts, keeping this extended background prompt collapsed inside a searchable native details disclosure element (<script>alert("long-xss")</script>).';
+  assert.ok(longInitial.length > 260);
+  const longHtml = renderToStaticMarkup(
+    createElement(StructuredYamlView, {
+      data: {
+        artifact_type: 'specification',
+        schema_version: 2,
+        id: 'spec-long-initial',
+        title: 'Long Initial Prompt Disclosure',
+        status: 'draft',
+        purpose: 'Concise settled purpose statement.',
+        initial_user_purpose: longInitial,
+      },
+    }),
+  );
+  assert.match(longHtml, /<details class="sv-disclosure">/);
+  assert.match(longHtml, /Initial user request/);
+  assert.match(longHtml, /Concise settled purpose statement\./);
+  assert.doesNotMatch(longHtml, /<script>/);
+  assert.match(longHtml, /&lt;script&gt;alert\(&quot;long-xss&quot;\)&lt;\/script&gt;/);
+  assertNoJsonLeak(longHtml, 'StructuredYamlView long initial_user_purpose disclosure');
 });

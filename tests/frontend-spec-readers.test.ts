@@ -350,6 +350,9 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
     const escaped = tab.label.replaceAll('&', '&amp;');
     assert.ok(defaultHtml.includes(escaped), `Missing tab label "${tab.label}"`);
   }
+  assert.match(defaultHtml, /id="spec-tab-flows"[^>]*aria-selected="true"[^>]*tabindex="0"/);
+  assert.match(defaultHtml, /id="spec-tab-overview"[^>]*aria-selected="false"[^>]*tabindex="-1"/);
+  assert.match(defaultHtml, /id="spec-tab-requirements"[^>]*aria-selected="false"[^>]*tabindex="-1"/);
   assert.doesNotMatch(defaultHtml, /spec-tab-raw/);
   assert.doesNotMatch(defaultHtml, />Raw YAML</);
   assert.match(defaultHtml, /Business target \(2\)/);

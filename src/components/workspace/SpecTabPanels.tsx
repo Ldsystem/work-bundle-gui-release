@@ -7,6 +7,7 @@ import {
   HelpCircle,
   Layers,
   ListChecks,
+  MinusCircle,
   Network,
   Plug,
   Scale,
@@ -383,15 +384,6 @@ export function RequirementsTabView({
           <div className="disclosure-body">
             {breakdownItems && breakdownItems.length > 0 ? (
               <section className="sv-stage-card is-cyan" aria-label="Requirement breakdown">
-                <header className="sv-stage-head">
-                  <span className="sv-stage-title-group">
-                    <span className="sv-stage-icon is-cyan" aria-hidden="true">
-                      <Layers size={14} />
-                    </span>
-                    <h5 className="sv-stage-title">Requirement Breakdown</h5>
-                  </span>
-                  <Badge tone="cyan">{breakdownItems.length}</Badge>
-                </header>
                 <ol className="sv-numbered-list">
                   {breakdownItems.map((entry, idx) => {
                     if (typeof entry === 'string' && entry.trim()) {
@@ -437,20 +429,11 @@ export function RequirementsTabView({
           <div className="disclosure-body">
             {criteriaItems.length > 0 ? (
               <section className="sv-stage-card is-green" aria-label="Completion criteria">
-                <header className="sv-stage-head">
-                  <span className="sv-stage-title-group">
-                    <span className="sv-stage-icon is-green" aria-hidden="true">
-                      <CheckCircle2 size={14} />
-                    </span>
-                    <h5 className="sv-stage-title">Completion Criteria</h5>
-                  </span>
-                  <Badge tone="green">{criteriaItems.length}</Badge>
-                </header>
                 <ul className="req-criteria-list">
                   {criteriaItems.map((entry, idx) => (
                     <li key={idx} className="req-criteria-item">
-                      <span className="sv-step-pill is-green mono" aria-hidden="true">
-                        {String(idx + 1).padStart(2, '0')}
+                      <span className="sv-marker-badge is-green" aria-hidden="true">
+                        <CheckCircle2 size={13} />
                       </span>
                       <div className="req-criteria-body">
                         {typeof entry === 'string' ? (
@@ -478,16 +461,6 @@ export function RequirementsTabView({
           aside={<Badge tone="blue">{decisions.length}</Badge>}
         >
           <section className="sv-stage-card is-blue" aria-label="Settled decisions">
-            <header className="sv-stage-head">
-              <span className="sv-stage-title-group">
-                <span className="sv-stage-icon is-blue" aria-hidden="true">
-                  <Scale size={14} />
-                </span>
-                <h5 className="sv-stage-title">Architecture &amp; Design Decisions</h5>
-              </span>
-              <Badge tone="blue">{decisions.length}</Badge>
-            </header>
-
             <div className="decision-cards-stack">
               {decisions.map((item, idx) => {
                 const id = asText(item.id) ?? `dec-${idx + 1}`;
@@ -530,13 +503,13 @@ export function RequirementsTabView({
                       {alternatives.length > 0 && (
                         <div className="structured-subblock">
                           <span className="structured-tile-label">Alternatives rejected</span>
-                          <ol className="sv-numbered-list">
+                          <ul className="sv-marker-list">
                             {alternatives.map((alt, altIdx) => {
                               const altText = asText(alt);
                               return (
-                                <li key={altIdx} className="sv-numbered-card is-muted">
-                                  <span className="sv-step-pill is-muted mono" aria-hidden="true">
-                                    {String(altIdx + 1).padStart(2, '0')}
+                                <li key={altIdx} className="sv-marker-card is-muted">
+                                  <span className="sv-marker-badge is-muted" aria-hidden="true">
+                                    <MinusCircle size={12} />
                                   </span>
                                   <div className="sv-card-body">
                                     {altText ? (
@@ -548,7 +521,7 @@ export function RequirementsTabView({
                                 </li>
                               );
                             })}
-                          </ol>
+                          </ul>
                         </div>
                       )}
 
@@ -910,13 +883,13 @@ export function OpenQuestionsTabView({
             {altItems.length > 0 && (
               <div className="structured-subblock">
                 <span className="structured-tile-label">Alternatives considered</span>
-                <ol className="sv-numbered-list">
+                <ul className="sv-marker-list">
                   {altItems.map((alt, altIdx) => {
                     const text = asText(alt);
                     return (
-                      <li key={altIdx} className="sv-numbered-card is-muted">
-                        <span className="sv-step-pill is-muted mono" aria-hidden="true">
-                          {String(altIdx + 1).padStart(2, '0')}
+                      <li key={altIdx} className="sv-marker-card is-muted">
+                        <span className="sv-marker-badge is-muted" aria-hidden="true">
+                          <MinusCircle size={12} />
                         </span>
                         <div className="sv-card-body">
                           {text ? (
@@ -928,7 +901,7 @@ export function OpenQuestionsTabView({
                       </li>
                     );
                   })}
-                </ol>
+                </ul>
               </div>
             )}
           </section>
