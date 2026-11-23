@@ -343,10 +343,14 @@ test('StructuredYamlView renders all 10 orchestration artifact families cleanly 
   const readerSource = readFileSync(resolve(import.meta.dirname, '../src/components/StructuredYamlView.tsx'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
+  const visualSectionsSource = readFileSync(resolve(import.meta.dirname, '../src/components/SpecVisualSections.tsx'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
   const tabPanelsSource = readFileSync(resolve(import.meta.dirname, '../src/components/workspace/SpecTabPanels.tsx'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
   assert.doesNotMatch(readerSource, /\bJSON\.stringify\b/, 'StructuredYamlView must never call JSON.stringify');
+  assert.doesNotMatch(visualSectionsSource, /\bJSON\.stringify\b/, 'SpecVisualSections must never call JSON.stringify');
   assert.doesNotMatch(tabPanelsSource, /\bJSON\.stringify\b/, 'SpecTabPanels must never call JSON.stringify');
   assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 10);
 
@@ -735,12 +739,62 @@ test('StructuredYamlView ScopeCanvas renders effects, read/write boundaries, for
 
   assert.match(html, /data-component="scope-visual"/);
   assert.match(html, /class="scope-effects-banner"/);
-  assert.match(html, /class="scope-box is-read"/);
-  assert.match(html, /class="scope-box is-write"/);
-  assert.match(html, /class="scope-box is-forbidden"/);
-  assert.match(html, /class="scope-box is-nongoals"/);
+  assert.match(html, /class="scope-flow-connector"/);
+  assert.match(html, /class="scope-path-item is-read"/);
+  assert.match(html, /class="scope-path-item is-write"/);
+  assert.match(html, /class="scope-path-item is-forbidden"/);
+  assert.match(html, /scope-box is-read/);
+  assert.match(html, /scope-box is-write/);
+  assert.match(html, /scope-box is-forbidden/);
+  assert.match(html, /scope-box is-nongoals/);
   assert.doesNotMatch(html, /<dl\b/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assertNoJsonLeak(html, 'StructuredYamlView ScopeCanvas');
+});
+
+test('StructuredYamlView PurposeOverviewVisual and KnowledgeAuthorityVisual render layered ribbons, AUTH cards, folded empty handoffs, and XSS safety', () => {
+  const html = renderToStaticMarkup(
+    createElement(StructuredYamlView, {
+      data: {
+        artifact_type: 'specification',
+        schema_version: 2,
+        id: 'spec-visual-sections',
+        title: 'Layered Visual Sections',
+        status: 'draft',
+        version: '0.5',
+        project: 'sample-app',
+        component: 'ingest',
+        tags: ['udt-interpreter', 'state-event'],
+        purpose: 'Reconcile scenario-oriented ingestion.',
+        initial_user_purpose: 'Initial request with <script>alert("xss")</script> guard.',
+        knowledge_disposition: {
+          disposition: 'required',
+          rationale: 'Record durable pattern after verification.',
+        },
+        source_knowledge: [
+          {
+            id: 'AUTH-001',
+            path: 'notes/deployment/topology.md',
+            constraint: 'Maintain 6-microservice layout cleanly.',
+          },
+        ],
+        related_handoffs: [],
+      },
+    }),
+  );
+
+  assert.match(html, /data-component="purpose-visual"/);
+  assert.match(html, /Spec v0\.5/);
+  assert.match(html, /Initial User Request/);
+  assert.match(html, /data-component="knowledge-visual"/);
+  assert.match(html, /Knowledge disposition: required/);
+  assert.match(html, /Authority notes: 1/);
+  assert.match(html, /Handoffs: 0/);
+  assert.match(html, /data-authority-id="AUTH-001"/);
+  assert.doesNotMatch(html, /aria-label="Related Handoffs"/);
+  assert.doesNotMatch(html, /<dl\b/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
+  assertNoJsonLeak(html, 'StructuredYamlView Purpose + Knowledge Visual');
 });

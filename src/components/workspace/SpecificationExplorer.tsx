@@ -6,8 +6,10 @@ import {
   ArrowUpRight,
   ChevronRight,
   FileText,
+  HelpCircle,
   Layers,
   Link2,
+  ListChecks,
   Network,
   ShieldAlert,
 } from 'lucide-react';
@@ -893,7 +895,96 @@ export function SpecificationExplorerView({
             data={selected.data}
             family={selected.family}
             title={selected.title}
+            excludeSectionIds={selected.family === 'specification' ? ['obligations', 'context', 'flows'] : undefined}
           />
+
+          {selected.family === 'specification' && (
+            <section
+              className="structured-yaml-section is-graphic-section spec-overview-shortcuts"
+              aria-label="Specification sections"
+            >
+              <h4 className="structured-section-heading">
+                <span className="structured-section-title-group">
+                  <Layers size={15} aria-hidden="true" />
+                  <span>Specification sections</span>
+                </span>
+              </h4>
+              <div className="spec-overview-jump-grid">
+                <button type="button" className="spec-jump-card is-cyan" onClick={() => setActiveTab('flows')}>
+                  <span className="sv-stage-icon is-cyan" aria-hidden="true">
+                    <Network size={15} />
+                  </span>
+                  <div className="spec-jump-body">
+                    <div className="spec-jump-head">
+                      <strong>Flowchart</strong>
+                      <Badge tone="cyan">{tabCounts.flows ?? 0} nodes</Badge>
+                    </div>
+                    <p>Explore interactive business &amp; implementation flow graphs.</p>
+                  </div>
+                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
+                </button>
+
+                <button type="button" className="spec-jump-card is-blue" onClick={() => setActiveTab('requirements')}>
+                  <span className="sv-stage-icon is-blue" aria-hidden="true">
+                    <ListChecks size={15} />
+                  </span>
+                  <div className="spec-jump-body">
+                    <div className="spec-jump-head">
+                      <strong>Requirements</strong>
+                      <Badge tone="blue">
+                        {obligations.length} obligations · {decisions.length} decisions
+                      </Badge>
+                    </div>
+                    <p>Inspect grouped obligations, requirement breakdown, criteria &amp; decisions.</p>
+                  </div>
+                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  className={`spec-jump-card ${blockingQuestionCount > 0 ? 'is-red' : 'is-green'}`}
+                  onClick={() => setActiveTab('questions')}
+                >
+                  <span
+                    className={`sv-stage-icon ${blockingQuestionCount > 0 ? 'is-red' : 'is-green'}`}
+                    aria-hidden="true"
+                  >
+                    {blockingQuestionCount > 0 ? <ShieldAlert size={15} /> : <HelpCircle size={15} />}
+                  </span>
+                  <div className="spec-jump-body">
+                    <div className="spec-jump-head">
+                      <strong>Open Questions</strong>
+                      {blockingQuestionCount > 0 ? (
+                        <Badge tone="red" dot>
+                          {blockingQuestionCount} blocking / {questions.length} total
+                        </Badge>
+                      ) : (
+                        <Badge tone="green">{questions.length} recorded</Badge>
+                      )}
+                    </div>
+                    <p>Review blocking uncertainties, advised options, and resolution targets.</p>
+                  </div>
+                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
+                </button>
+
+                <button type="button" className="spec-jump-card is-muted" onClick={() => setActiveTab('timeline')}>
+                  <span className="sv-stage-icon is-muted" aria-hidden="true">
+                    <Layers size={15} />
+                  </span>
+                  <div className="spec-jump-body">
+                    <div className="spec-jump-head">
+                      <strong>Plans &amp; Timeline</strong>
+                      <Badge tone="muted">
+                        {filteredPlans.length} plan{filteredPlans.length === 1 ? '' : 's'} · {tabCounts.timeline ?? 0} tasks
+                      </Badge>
+                    </div>
+                    <p>Track implementation phases, task progress, and execution bindings.</p>
+                  </div>
+                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
+                </button>
+              </div>
+            </section>
+          )}
 
           <HudPanel id="relations" title="Declared relations" icon={Network} aside={<Badge tone="muted">{relations.length} relations</Badge>}>
             <ul className="bounded-list relation-list">

@@ -357,21 +357,28 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
   assert.match(defaultHtml, /spec-panel-flows/);
   assertNoJsonLeak(defaultHtml, 'SpecificationExplorer default flowchart tab');
 
-  // Overview & Scope tab renders StructuredYamlView graphically with ScopeCanvas and zero structured-kv tables
+  // Overview & Scope tab renders unified Purpose/Scope/TruthBasis/Knowledge canvases without duplicating Obligations/Context/Flows
   const overviewHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'overview', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(overviewHtml, /Eliminate raw JSON pills/);
   assert.match(overviewHtml, /data-artifact-family="specification-v3"/);
+  assert.match(overviewHtml, /data-component="purpose-visual"/);
   assert.match(overviewHtml, /data-component="scope-visual"/);
+  assert.match(overviewHtml, /data-component="knowledge-visual"/);
+  assert.match(overviewHtml, /spec-overview-jump-grid/);
+  assert.doesNotMatch(overviewHtml, /data-section-id="obligations"/);
+  assert.doesNotMatch(overviewHtml, /data-section-id="context"/);
+  assert.doesNotMatch(overviewHtml, /data-section-id="flows"/);
   assert.doesNotMatch(overviewHtml, /<dl[^>]*structured-kv/);
   assertNoJsonLeak(overviewHtml, 'SpecificationExplorer overview tab');
 
-  // Requirements tab renders obligations cards, settled decision cards, and inline flowchart node jump chips
+  // Requirements tab renders grouped stage cards, obligation cards, decision cards, and inline flowchart node jump chips
   const reqHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'requirements', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(reqHtml, /REQ-001/);
+  assert.match(reqHtml, /sv-stage-card/);
   assert.match(reqHtml, /class="req-card/);
   assert.match(reqHtml, /class="decision-card"/);
   assert.match(reqHtml, /Dual-Surface Presentation/);
@@ -380,12 +387,13 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
   assert.doesNotMatch(reqHtml, /<dl[^>]*structured-kv/);
   assertNoJsonLeak(reqHtml, 'SpecificationExplorer requirements tab');
 
-  // Open Questions tab renders triage cards and zero structured-kv tables
+  // Open Questions tab renders priority stage cards, triage cards, and zero structured-kv tables
   const qHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'questions', navigate: () => {}, onRead: () => {}}),
   );
   assert.match(qHtml, /OQ-001/);
   assert.match(qHtml, /Confirm tab order\?/);
+  assert.match(qHtml, /sv-stage-card/);
   assert.match(qHtml, /class="oq-card is-blocking"/);
   assert.doesNotMatch(qHtml, /<dl[^>]*structured-kv/);
   assertNoJsonLeak(qHtml, 'SpecificationExplorer questions tab');

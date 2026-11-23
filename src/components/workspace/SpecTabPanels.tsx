@@ -2,6 +2,7 @@ import {useState} from 'react';
 import {
   CheckCircle2,
   CheckSquare,
+  Compass,
   FileText,
   HelpCircle,
   Layers,
@@ -16,7 +17,7 @@ import type {NodeLinkSummary, SpecAttributeIndex} from '../../specFlowModel.ts';
 import {StructuredValue, formatFieldLabel} from '../StructuredYamlView.tsx';
 import {statusTone} from '../dashboard/display.ts';
 import {Badge, Chip, type Tone} from '../viz/Badge.tsx';
-import {Copyable} from '../viz/Copy.tsx';
+import {CopyButton} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -32,16 +33,19 @@ function asText(value: unknown): string | null {
   return null;
 }
 
-function normalizeObligationKind(raw: unknown): 'requirement' | 'interface' | 'constraint' | 'acceptance' | 'other' {
+type ObligationCategory = 'requirement' | 'interface' | 'constraint' | 'acceptance' | 'validation' | 'other';
+
+function normalizeObligationKind(raw: unknown): ObligationCategory {
   const k = (asText(raw) ?? 'requirement').toLowerCase();
   if (k.includes('interface')) return 'interface';
   if (k.includes('constraint')) return 'constraint';
   if (k.includes('accept')) return 'acceptance';
+  if (k.includes('valid')) return 'validation';
   if (k.includes('req')) return 'requirement';
   return 'other';
 }
 
-function obligationKindTone(kind: ReturnType<typeof normalizeObligationKind>): Tone {
+function obligationKindTone(kind: ObligationCategory): Tone {
   switch (kind) {
     case 'interface':
       return 'purple';
@@ -49,6 +53,8 @@ function obligationKindTone(kind: ReturnType<typeof normalizeObligationKind>): T
       return 'amber';
     case 'acceptance':
       return 'green';
+    case 'validation':
+      return 'cyan';
     case 'requirement':
       return 'blue';
     default:
@@ -56,7 +62,24 @@ function obligationKindTone(kind: ReturnType<typeof normalizeObligationKind>): T
   }
 }
 
-function obligationKindIcon(kind: ReturnType<typeof normalizeObligationKind>) {
+function obligationStageTitle(kind: ObligationCategory): string {
+  switch (kind) {
+    case 'requirement':
+      return 'Requirements';
+    case 'interface':
+      return 'Interfaces & Contracts';
+    case 'constraint':
+      return 'Constraints & Guardrails';
+    case 'acceptance':
+      return 'Acceptance Criteria';
+    case 'validation':
+      return 'Validation';
+    default:
+      return 'Other Obligations';
+  }
+}
+
+function obligationKindIcon(kind: ObligationCategory) {
   switch (kind) {
     case 'interface':
       return Plug;
@@ -64,9 +87,57 @@ function obligationKindIcon(kind: ReturnType<typeof normalizeObligationKind>) {
       return ShieldAlert;
     case 'acceptance':
       return CheckCircle2;
+    case 'validation':
+      return ListChecks;
     default:
       return CheckSquare;
   }
+}
+
+function parseBreakdownEntry(raw: string): {code: string | null; heading: string | null; body: string} {
+  const trimmed = raw.trim();
+  const idMatch = /^([A-Z][A-Z0-9]*-\d+)\s+(.*)$/s.exec(trimmed);
+  if (idMatch) {
+    const code = idMatch[1]!;
+    let rest = idMatch[2]!.trim();
+    if (rest.startsWith('(')) {
+      let depth = 0;
+      let closeIdx = -1;
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '(') depth += 1;
+        else if (rest[i] === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            closeIdx = i;
+            break;
+          }
+        }
+      }
+      if (closeIdx > 0) {
+        const heading = rest.slice(1, closeIdx).trim();
+        const after = rest.slice(closeIdx + 1).replace(/^\s*[:—-]\s*/, '').trim();
+        return {code, heading: heading || null, body: after || trimmed};
+      }
+    }
+    const colonIdx = rest.search(/\s*[:—]\s*/);
+    if (colonIdx >= 0) {
+      const sepMatch = /^(.+?)\s*[:—]\s*(.+)$/s.exec(rest);
+      if (sepMatch) {
+        const first = sepMatch[1]!.trim();
+        const body = sepMatch[2]!.trim();
+        if (first.length <= 90) {
+          return {code, heading: first, body};
+        }
+      }
+    }
+    rest = rest.replace(/^[:—-]\s*/, '').trim();
+    return {code, heading: null, body: rest || trimmed};
+  }
+  const simpleMatch = /^([A-Z][A-Z0-9]*-\d+)\s*[:—-]\s*(.+)$/s.exec(trimmed);
+  if (simpleMatch) {
+    return {code: simpleMatch[1]!, heading: null, body: simpleMatch[2]!.trim()};
+  }
+  return {code: null, heading: null, body: trimmed};
 }
 
 const OBLIGATION_CONSUMED_KEYS = new Set([
@@ -84,6 +155,15 @@ const OBLIGATION_CONSUMED_KEYS = new Set([
   'requirement',
 ]);
 
+const OBLIGATION_CATEGORY_ORDER: readonly ObligationCategory[] = [
+  'requirement',
+  'interface',
+  'constraint',
+  'acceptance',
+  'validation',
+  'other',
+];
+
 export interface RequirementsTabViewProps {
   obligations: Array<Record<string, unknown>>;
   requirementBreakdown?: unknown;
@@ -93,7 +173,7 @@ export interface RequirementsTabViewProps {
   onOpenFlowNode: (nodeId: string, view: 'business' | 'implementation') => void;
 }
 
-/** Expressive graphic view for the Requirements tab (obligations, breakdown, completion criteria, settled decisions). */
+/** Layered visual view for Requirements: category stage cards, parsed breakdown, criteria, and settled decisions. */
 export function RequirementsTabView({
   obligations,
   requirementBreakdown,
@@ -102,13 +182,13 @@ export function RequirementsTabView({
   specIndex,
   onOpenFlowNode,
 }: RequirementsTabViewProps) {
-  const [kindFilter, setKindFilter] = useState<string>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | ObligationCategory>('all');
 
-  const kindCounts = new Map<string, number>();
+  const kindCounts = new Map<ObligationCategory, number>();
   let flowLinkedCount = 0;
   for (const item of obligations) {
-    const rawKind = (asText(item.kind ?? item.type) ?? 'requirement').toLowerCase();
-    kindCounts.set(rawKind, (kindCounts.get(rawKind) ?? 0) + 1);
+    const cat = normalizeObligationKind(item.kind ?? item.type);
+    kindCounts.set(cat, (kindCounts.get(cat) ?? 0) + 1);
     const id = asText(item.id);
     if (id && (specIndex?.nodeIdsByObligationId.get(id)?.length ?? 0) > 0) {
       flowLinkedCount += 1;
@@ -118,8 +198,17 @@ export function RequirementsTabView({
   const visibleObligations =
     kindFilter === 'all'
       ? obligations
-      : obligations.filter(item => (asText(item.kind ?? item.type) ?? 'requirement').toLowerCase() === kindFilter);
+      : obligations.filter(item => normalizeObligationKind(item.kind ?? item.type) === kindFilter);
 
+  const grouped = new Map<ObligationCategory, Array<{item: Record<string, unknown>; index: number}>>();
+  visibleObligations.forEach((item, idx) => {
+    const cat = normalizeObligationKind(item.kind ?? item.type);
+    const list = grouped.get(cat) ?? [];
+    list.push({item, index: idx});
+    grouped.set(cat, list);
+  });
+
+  const breakdownItems = Array.isArray(requirementBreakdown) ? requirementBreakdown : null;
   const criteriaItems = Array.isArray(completionCriteria)
     ? completionCriteria
     : completionCriteria !== undefined
@@ -141,100 +230,140 @@ export function RequirementsTabView({
       >
         {obligations.length > 0 ? (
           <div className="req-tab-body">
-            <div className="spec-kpi-bar" role="group" aria-label="Filter obligations by kind">
-              <button
-                type="button"
-                className={`spec-filter-pill${kindFilter === 'all' ? ' is-selected' : ''}`}
-                aria-pressed={kindFilter === 'all'}
-                onClick={() => setKindFilter('all')}
-              >
-                <span>All</span>
-                <span className="mono">{obligations.length}</span>
-              </button>
-              {[...kindCounts.entries()].map(([rawKind, count]) => (
+            <div className="sv-ribbon">
+              <div className="sv-ribbon-left">
+                <Badge tone="blue" dot>
+                  <ListChecks size={12} aria-hidden="true" />
+                  <span>{visibleObligations.length} shown</span>
+                </Badge>
+                {decisions.length > 0 && <Chip mono>{decisions.length} decisions</Chip>}
+              </div>
+              <div className="spec-kpi-bar" role="group" aria-label="Filter obligations by kind">
                 <button
-                  key={rawKind}
                   type="button"
-                  className={`spec-filter-pill${kindFilter === rawKind ? ' is-selected' : ''}`}
-                  aria-pressed={kindFilter === rawKind}
-                  onClick={() => setKindFilter(kindFilter === rawKind ? 'all' : rawKind)}
+                  className={`spec-filter-pill${kindFilter === 'all' ? ' is-selected' : ''}`}
+                  aria-pressed={kindFilter === 'all'}
+                  onClick={() => setKindFilter('all')}
                 >
-                  <span>{formatFieldLabel(rawKind)}</span>
-                  <span className="mono">{count}</span>
+                  <span>All</span>
+                  <span className="mono">{obligations.length}</span>
                 </button>
-              ))}
+                {OBLIGATION_CATEGORY_ORDER.filter(cat => (kindCounts.get(cat) ?? 0) > 0).map(cat => {
+                  const tone = obligationKindTone(cat);
+                  const count = kindCounts.get(cat) ?? 0;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`spec-filter-pill tone-${tone}${kindFilter === cat ? ' is-selected' : ''}`}
+                      aria-pressed={kindFilter === cat}
+                      onClick={() => setKindFilter(kindFilter === cat ? 'all' : cat)}
+                    >
+                      <i className="dot" aria-hidden="true" />
+                      <span>{obligationStageTitle(cat)}</span>
+                      <span className="mono">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="req-cards-stack">
-              {visibleObligations.map((item, idx) => {
-                const id = asText(item.id) ?? `REQ-${idx + 1}`;
-                const rawKind = asText(item.kind ?? item.type) ?? 'requirement';
-                const normKind = normalizeObligationKind(rawKind);
-                const KindIcon = obligationKindIcon(normKind);
-                const titleVal = asText(item.title);
-                const statusVal = asText(item.status);
-                const severityVal = asText(item.severity);
-                const statement =
-                  asText(item.statement) ??
-                  asText(item.text) ??
-                  asText(item.semantic) ??
-                  asText(item.summary) ??
-                  asText(item.description) ??
-                  asText(item.requirement);
-                const extraEntries = Object.entries(item).filter(
-                  ([k, v]) => !k.startsWith('__') && !OBLIGATION_CONSUMED_KEYS.has(k) && v !== undefined,
-                );
-                const linkedNodes = specIndex?.nodeIdsByObligationId.get(id) ?? [];
-
+            <div className="sv-groups-stack">
+              {OBLIGATION_CATEGORY_ORDER.filter(cat => (grouped.get(cat)?.length ?? 0) > 0).map(cat => {
+                const entries = grouped.get(cat)!;
+                const tone = obligationKindTone(cat);
+                const CatIcon = obligationKindIcon(cat);
                 return (
-                  <article key={id + idx} className={`req-card kind-${normKind}`} data-obligation-id={id}>
-                    <header className="req-card-head">
-                      <span className={`req-kind-icon kind-${normKind}`} aria-hidden="true">
-                        <KindIcon size={14} />
+                  <section
+                    key={cat}
+                    className={`sv-stage-card is-${tone}`}
+                    aria-label={obligationStageTitle(cat)}
+                  >
+                    <header className="sv-stage-head">
+                      <span className="sv-stage-title-group">
+                        <span className={`sv-stage-icon is-${tone}`} aria-hidden="true">
+                          <CatIcon size={14} />
+                        </span>
+                        <h5 className="sv-stage-title">{obligationStageTitle(cat)}</h5>
                       </span>
-                      <Copyable value={id} className="mono" label={`Copy obligation ${id}`} />
-                      <Badge tone={obligationKindTone(normKind)}>{rawKind}</Badge>
-                      {statusVal && (
-                        <Badge tone={statusTone(statusVal)} dot>
-                          {statusVal}
-                        </Badge>
-                      )}
-                      {severityVal && <Chip mono>{severityVal}</Chip>}
-                      {titleVal && <strong className="req-card-title">{titleVal}</strong>}
+                      <Badge tone={tone}>{entries.length}</Badge>
                     </header>
 
-                    {statement && <p className="req-card-statement">{statement}</p>}
+                    <div className="req-cards-stack">
+                      {entries.map(({item, index}) => {
+                        const id = asText(item.id) ?? `REQ-${index + 1}`;
+                        const rawKind = asText(item.kind ?? item.type) ?? cat;
+                        const normKind = normalizeObligationKind(rawKind);
+                        const titleVal = asText(item.title);
+                        const statusVal = asText(item.status);
+                        const severityVal = asText(item.severity);
+                        const statement =
+                          asText(item.statement) ??
+                          asText(item.text) ??
+                          asText(item.semantic) ??
+                          asText(item.summary) ??
+                          asText(item.description) ??
+                          asText(item.requirement);
+                        const extraEntries = Object.entries(item).filter(
+                          ([k, v]) => !k.startsWith('__') && !OBLIGATION_CONSUMED_KEYS.has(k) && v !== undefined,
+                        );
+                        const linkedNodes = specIndex?.nodeIdsByObligationId.get(id) ?? [];
 
-                    {extraEntries.length > 0 && (
-                      <div className="req-extra-fields">
-                        {extraEntries.map(([k, v]) => (
-                          <div key={k} className="structured-subblock" data-field-key={k}>
-                            <span className="structured-tile-label">{formatFieldLabel(k)}</span>
-                            <StructuredValue value={v} fieldKey={k} depth={1} ancestors={[item]} />
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                        return (
+                          <article key={id + index} className={`req-card kind-${normKind}`} data-obligation-id={id}>
+                            <span className={`sv-id-pill is-${tone} mono`}>{id}</span>
+                            <div className="req-card-body">
+                              {(titleVal || statusVal || severityVal || rawKind !== cat || item.id !== undefined) && (
+                                <header className="req-card-head">
+                                  {titleVal && <strong className="req-card-title">{titleVal}</strong>}
+                                  {statusVal && (
+                                    <Badge tone={statusTone(statusVal)} dot>
+                                      {statusVal}
+                                    </Badge>
+                                  )}
+                                  {severityVal && <Chip mono>{severityVal}</Chip>}
+                                  {rawKind.toLowerCase() !== cat && <Badge tone={tone}>{rawKind}</Badge>}
+                                  <CopyButton value={id} label={`Copy obligation ${id}`} />
+                                </header>
+                              )}
 
-                    {linkedNodes.length > 0 && (
-                      <div className="req-inline-nodes">
-                        <span className="req-inline-nodes-label">
-                          <Network size={13} aria-hidden="true" />
-                          <span>Flowchart node attachments ({linkedNodes.length})</span>
-                        </span>
-                        <div className="flow-cross-links">
-                          {linkedNodes.map(n => (
-                            <button key={n.id} type="button" onClick={() => onOpenFlowNode(n.id, n.view)}>
-                              <span>{n.title}</span>
-                              <small className="mono">
-                                {n.view} · {n.id}
-                              </small>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </article>
+                              {statement && <p className="req-card-statement">{statement}</p>}
+
+                              {extraEntries.length > 0 && (
+                                <div className="req-extra-fields">
+                                  {extraEntries.map(([k, v]) => (
+                                    <div key={k} className="structured-subblock" data-field-key={k}>
+                                      <span className="structured-tile-label">{formatFieldLabel(k)}</span>
+                                      <StructuredValue value={v} fieldKey={k} depth={1} ancestors={[item]} />
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {linkedNodes.length > 0 && (
+                                <div className="req-inline-nodes">
+                                  <span className="req-inline-nodes-label">
+                                    <Network size={13} aria-hidden="true" />
+                                    <span>Flowchart node attachments ({linkedNodes.length})</span>
+                                  </span>
+                                  <div className="flow-cross-links">
+                                    {linkedNodes.map(n => (
+                                      <button key={n.id} type="button" onClick={() => onOpenFlowNode(n.id, n.view)}>
+                                        <span>{n.title}</span>
+                                        <small className="mono">
+                                          {n.view} · {n.id}
+                                        </small>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
                 );
               })}
             </div>
@@ -245,9 +374,55 @@ export function RequirementsTabView({
       </HudPanel>
 
       {requirementBreakdown !== undefined && (
-        <HudPanel id="spec-requirement-breakdown" title="Requirement breakdown" icon={Layers}>
+        <HudPanel
+          id="spec-requirement-breakdown"
+          title="Requirement breakdown"
+          icon={Layers}
+          aside={breakdownItems ? <Badge tone="cyan">{breakdownItems.length}</Badge> : undefined}
+        >
           <div className="disclosure-body">
-            <StructuredValue value={requirementBreakdown} fieldKey="requirement_breakdown" />
+            {breakdownItems && breakdownItems.length > 0 ? (
+              <section className="sv-stage-card is-cyan" aria-label="Requirement breakdown">
+                <header className="sv-stage-head">
+                  <span className="sv-stage-title-group">
+                    <span className="sv-stage-icon is-cyan" aria-hidden="true">
+                      <Layers size={14} />
+                    </span>
+                    <h5 className="sv-stage-title">Requirement Breakdown</h5>
+                  </span>
+                  <Badge tone="cyan">{breakdownItems.length}</Badge>
+                </header>
+                <ol className="sv-numbered-list">
+                  {breakdownItems.map((entry, idx) => {
+                    if (typeof entry === 'string' && entry.trim()) {
+                      const parsed = parseBreakdownEntry(entry);
+                      const pill = parsed.code ?? String(idx + 1).padStart(2, '0');
+                      return (
+                        <li key={pill + idx} className="sv-numbered-card is-cyan">
+                          <span className="sv-step-pill is-cyan mono">{pill}</span>
+                          <div className="sv-card-body">
+                            {parsed.heading && <strong className="req-breakdown-title">{parsed.heading}</strong>}
+                            <p className="sv-card-text">{parsed.body}</p>
+                          </div>
+                        </li>
+                      );
+                    }
+                    return (
+                      <li key={idx} className="sv-numbered-card is-cyan">
+                        <span className="sv-step-pill is-cyan mono" aria-hidden="true">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="sv-card-body">
+                          <StructuredValue value={entry} fieldKey="requirement_breakdown" />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </section>
+            ) : (
+              <StructuredValue value={requirementBreakdown} fieldKey="requirement_breakdown" />
+            )}
           </div>
         </HudPanel>
       )}
@@ -261,20 +436,33 @@ export function RequirementsTabView({
         >
           <div className="disclosure-body">
             {criteriaItems.length > 0 ? (
-              <ul className="req-criteria-list">
-                {criteriaItems.map((entry, idx) => (
-                  <li key={idx} className="req-criteria-item">
-                    <CheckCircle2 size={15} className="req-criteria-icon" aria-hidden="true" />
-                    <div className="req-criteria-body">
-                      {typeof entry === 'string' ? (
-                        <span>{entry}</span>
-                      ) : (
-                        <StructuredValue value={entry} fieldKey="completion_criteria" />
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <section className="sv-stage-card is-green" aria-label="Completion criteria">
+                <header className="sv-stage-head">
+                  <span className="sv-stage-title-group">
+                    <span className="sv-stage-icon is-green" aria-hidden="true">
+                      <CheckCircle2 size={14} />
+                    </span>
+                    <h5 className="sv-stage-title">Completion Criteria</h5>
+                  </span>
+                  <Badge tone="green">{criteriaItems.length}</Badge>
+                </header>
+                <ul className="req-criteria-list">
+                  {criteriaItems.map((entry, idx) => (
+                    <li key={idx} className="req-criteria-item">
+                      <span className="sv-step-pill is-green mono" aria-hidden="true">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <div className="req-criteria-body">
+                        {typeof entry === 'string' ? (
+                          <p className="sv-card-text">{entry.trim()}</p>
+                        ) : (
+                          <StructuredValue value={entry} fieldKey="completion_criteria" />
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             ) : (
               <p className="empty">No completion criteria declared.</p>
             )}
@@ -289,71 +477,105 @@ export function RequirementsTabView({
           icon={Scale}
           aside={<Badge tone="blue">{decisions.length}</Badge>}
         >
-          <div className="decision-cards-stack">
-            {decisions.map((item, idx) => {
-              const id = asText(item.id) ?? `dec-${idx + 1}`;
-              const title = asText(item.title) ?? id;
-              const rationale = asText(item.rationale);
-              const alternatives = Array.isArray(item.alternatives) ? item.alternatives : [];
-              const obligationIds = Array.isArray(item.obligation_ids)
-                ? item.obligation_ids.map(v => asText(v)).filter((v): v is string => Boolean(v))
-                : [];
-              const linkedNodes = specIndex?.nodeIdsByDecisionId.get(id) ?? [];
+          <section className="sv-stage-card is-blue" aria-label="Settled decisions">
+            <header className="sv-stage-head">
+              <span className="sv-stage-title-group">
+                <span className="sv-stage-icon is-blue" aria-hidden="true">
+                  <Scale size={14} />
+                </span>
+                <h5 className="sv-stage-title">Architecture &amp; Design Decisions</h5>
+              </span>
+              <Badge tone="blue">{decisions.length}</Badge>
+            </header>
 
-              return (
-                <article key={id + idx} className="decision-card" data-decision-id={id}>
-                  <header className="decision-card-head">
-                    <span className="decision-icon" aria-hidden="true">
-                      <Scale size={14} />
-                    </span>
-                    <Copyable value={id} className="mono" label={`Copy decision ${id}`} />
-                    <strong className="decision-card-title">{title}</strong>
-                  </header>
-                  {rationale && <p className="decision-card-rationale">{rationale}</p>}
-                  {(obligationIds.length > 0 || alternatives.length > 0) && (
-                    <div className="decision-card-meta">
-                      {obligationIds.length > 0 && (
-                        <div className="structured-subblock">
-                          <span className="structured-tile-label">Satisfies obligations</span>
-                          <div className="structured-chip-list">
+            <div className="decision-cards-stack">
+              {decisions.map((item, idx) => {
+                const id = asText(item.id) ?? `dec-${idx + 1}`;
+                const title = asText(item.title) ?? id;
+                const rationale = asText(item.rationale);
+                const alternatives = Array.isArray(item.alternatives) ? item.alternatives : [];
+                const obligationIds = Array.isArray(item.obligation_ids)
+                  ? item.obligation_ids.map(v => asText(v)).filter((v): v is string => Boolean(v))
+                  : [];
+                const linkedNodes = specIndex?.nodeIdsByDecisionId.get(id) ?? [];
+
+                return (
+                  <article key={id + idx} className="decision-card" data-decision-id={id}>
+                    <span className="sv-id-pill is-cyan mono">{id}</span>
+                    <div className="decision-card-body">
+                      <header className="decision-card-head">
+                        <strong className="decision-card-title">{title}</strong>
+                        <CopyButton value={id} label={`Copy decision ${id}`} />
+                        {obligationIds.length > 0 && (
+                          <div className="decision-obligation-chips">
                             {obligationIds.map(obId => (
                               <Chip key={obId} mono>
                                 {obId}
                               </Chip>
                             ))}
                           </div>
+                        )}
+                      </header>
+
+                      {rationale && (
+                        <div className="decision-rationale-box">
+                          <div className="sv-eyebrow">
+                            <Compass size={12} aria-hidden="true" />
+                            <span>Rationale</span>
+                          </div>
+                          <p className="sv-card-text">{rationale}</p>
                         </div>
                       )}
+
                       {alternatives.length > 0 && (
                         <div className="structured-subblock">
-                          <span className="structured-tile-label">Alternatives considered</span>
-                          <StructuredValue value={alternatives} fieldKey="alternatives" />
+                          <span className="structured-tile-label">Alternatives rejected</span>
+                          <ol className="sv-numbered-list">
+                            {alternatives.map((alt, altIdx) => {
+                              const altText = asText(alt);
+                              return (
+                                <li key={altIdx} className="sv-numbered-card is-muted">
+                                  <span className="sv-step-pill is-muted mono" aria-hidden="true">
+                                    {String(altIdx + 1).padStart(2, '0')}
+                                  </span>
+                                  <div className="sv-card-body">
+                                    {altText ? (
+                                      <p className="sv-card-text">{altText}</p>
+                                    ) : (
+                                      <StructuredValue value={alt} fieldKey="alternatives" />
+                                    )}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        </div>
+                      )}
+
+                      {linkedNodes.length > 0 && (
+                        <div className="req-inline-nodes">
+                          <span className="req-inline-nodes-label">
+                            <Network size={13} aria-hidden="true" />
+                            <span>Decision node attachments ({linkedNodes.length})</span>
+                          </span>
+                          <div className="flow-cross-links">
+                            {linkedNodes.map(n => (
+                              <button key={n.id} type="button" onClick={() => onOpenFlowNode(n.id, n.view)}>
+                                <span>{n.title}</span>
+                                <small className="mono">
+                                  {n.view} · {n.id}
+                                </small>
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
-                  )}
-                  {linkedNodes.length > 0 && (
-                    <div className="req-inline-nodes">
-                      <span className="req-inline-nodes-label">
-                        <Network size={13} aria-hidden="true" />
-                        <span>Decision node attachments ({linkedNodes.length})</span>
-                      </span>
-                      <div className="flow-cross-links">
-                        {linkedNodes.map(n => (
-                          <button key={n.id} type="button" onClick={() => onOpenFlowNode(n.id, n.view)}>
-                            <span>{n.title}</span>
-                            <small className="mono">
-                              {n.view} · {n.id}
-                            </small>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
         </HudPanel>
       )}
     </>
@@ -374,6 +596,17 @@ const QUESTION_CONSUMED_KEYS = new Set([
 ]);
 
 type QuestionBucket = 'blocking' | 'open' | 'resolved';
+
+const QUESTION_BUCKET_META: Record<
+  QuestionBucket,
+  {title: string; tone: 'red' | 'amber' | 'green'; badgeText: string}
+> = {
+  blocking: {title: 'Blocking Questions', tone: 'red', badgeText: 'Blocking'},
+  open: {title: 'Open Non-Blocking Questions', tone: 'amber', badgeText: 'Non-blocking'},
+  resolved: {title: 'Resolved Questions', tone: 'green', badgeText: 'Resolved'},
+};
+
+const QUESTION_BUCKET_ORDER: readonly QuestionBucket[] = ['blocking', 'open', 'resolved'];
 
 function classifyQuestion(q: Record<string, unknown>): QuestionBucket {
   const status = (asText(q.status) ?? '').toLowerCase();
@@ -403,7 +636,7 @@ export interface OpenQuestionsTabViewProps {
   onOpenFlowNode: (nodeId: string, view: 'business' | 'implementation') => void;
 }
 
-/** Expressive triage card view for the Open Questions tab (triage filters, option cards, rationale/alternatives). */
+/** Expressive triage stage view for Open Questions: priority stage cards, lettered options, and context rationale. */
 export function OpenQuestionsTabView({
   questions,
   blockingQuestionCount,
@@ -419,8 +652,22 @@ export function OpenQuestionsTabView({
   const resolvedTotal = classified.filter(entry => entry.bucket === 'resolved').length;
   const effectiveBlocking = Math.max(blockingQuestionCount, blockingTotal);
 
-  const visibleQuestions =
+  const visibleEntries =
     bucketFilter === 'all' ? classified : classified.filter(entry => entry.bucket === bucketFilter);
+
+  const grouped = new Map<QuestionBucket, Array<{row: Record<string, unknown>; bucket: QuestionBucket}>>();
+  for (const entry of visibleEntries) {
+    const list = grouped.get(entry.bucket) ?? [];
+    list.push(entry);
+    grouped.set(entry.bucket, list);
+  }
+
+  const altItems =
+    contextObj && contextObj.alternatives !== undefined
+      ? Array.isArray(contextObj.alternatives)
+        ? contextObj.alternatives
+        : [contextObj.alternatives]
+      : [];
 
   return (
     <>
@@ -440,172 +687,204 @@ export function OpenQuestionsTabView({
       >
         {questions.length > 0 ? (
           <div className="oq-tab-body">
-            <div className="oq-triage-bar" role="group" aria-label="Filter open questions by state">
-              <button
-                type="button"
-                className={`spec-filter-pill${bucketFilter === 'all' ? ' is-selected' : ''}`}
-                aria-pressed={bucketFilter === 'all'}
-                onClick={() => setBucketFilter('all')}
-              >
-                <span>All</span>
-                <span className="mono">{questions.length}</span>
-              </button>
-              <button
-                type="button"
-                className={`spec-filter-pill tone-red${bucketFilter === 'blocking' ? ' is-selected' : ''}`}
-                aria-pressed={bucketFilter === 'blocking'}
-                onClick={() => setBucketFilter(bucketFilter === 'blocking' ? 'all' : 'blocking')}
-              >
-                <i className="dot" aria-hidden="true" />
-                <span>Blocking</span>
-                <span className="mono">{blockingTotal}</span>
-              </button>
-              <button
-                type="button"
-                className={`spec-filter-pill tone-amber${bucketFilter === 'open' ? ' is-selected' : ''}`}
-                aria-pressed={bucketFilter === 'open'}
-                onClick={() => setBucketFilter(bucketFilter === 'open' ? 'all' : 'open')}
-              >
-                <i className="dot" aria-hidden="true" />
-                <span>Open</span>
-                <span className="mono">{openTotal}</span>
-              </button>
-              <button
-                type="button"
-                className={`spec-filter-pill tone-green${bucketFilter === 'resolved' ? ' is-selected' : ''}`}
-                aria-pressed={bucketFilter === 'resolved'}
-                onClick={() => setBucketFilter(bucketFilter === 'resolved' ? 'all' : 'resolved')}
-              >
-                <i className="dot" aria-hidden="true" />
-                <span>Resolved</span>
-                <span className="mono">{resolvedTotal}</span>
-              </button>
+            <div className="sv-ribbon">
+              <div className="sv-ribbon-left">
+                {effectiveBlocking > 0 ? (
+                  <Badge tone="red" dot>
+                    <ShieldAlert size={12} aria-hidden="true" />
+                    <span>{effectiveBlocking} blocking resolution required</span>
+                  </Badge>
+                ) : (
+                  <Badge tone="green" dot>
+                    <CheckCircle2 size={12} aria-hidden="true" />
+                    <span>No blocking uncertainties</span>
+                  </Badge>
+                )}
+              </div>
+              <div className="oq-triage-bar" role="group" aria-label="Filter open questions by state">
+                <button
+                  type="button"
+                  className={`spec-filter-pill${bucketFilter === 'all' ? ' is-selected' : ''}`}
+                  aria-pressed={bucketFilter === 'all'}
+                  onClick={() => setBucketFilter('all')}
+                >
+                  <span>All</span>
+                  <span className="mono">{questions.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`spec-filter-pill tone-red${bucketFilter === 'blocking' ? ' is-selected' : ''}`}
+                  aria-pressed={bucketFilter === 'blocking'}
+                  onClick={() => setBucketFilter(bucketFilter === 'blocking' ? 'all' : 'blocking')}
+                >
+                  <i className="dot" aria-hidden="true" />
+                  <span>Blocking</span>
+                  <span className="mono">{blockingTotal}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`spec-filter-pill tone-amber${bucketFilter === 'open' ? ' is-selected' : ''}`}
+                  aria-pressed={bucketFilter === 'open'}
+                  onClick={() => setBucketFilter(bucketFilter === 'open' ? 'all' : 'open')}
+                >
+                  <i className="dot" aria-hidden="true" />
+                  <span>Open</span>
+                  <span className="mono">{openTotal}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`spec-filter-pill tone-green${bucketFilter === 'resolved' ? ' is-selected' : ''}`}
+                  aria-pressed={bucketFilter === 'resolved'}
+                  onClick={() => setBucketFilter(bucketFilter === 'resolved' ? 'all' : 'resolved')}
+                >
+                  <i className="dot" aria-hidden="true" />
+                  <span>Resolved</span>
+                  <span className="mono">{resolvedTotal}</span>
+                </button>
+              </div>
             </div>
 
-            <div className="oq-cards-stack">
-              {visibleQuestions.length === 0 ? (
-                <p className="empty">No questions match this triage filter.</p>
-              ) : (
-                visibleQuestions.map(({row, bucket}, idx) => {
-                  const id = asText(row.id) ?? `OQ-${idx + 1}`;
-                  const prompt = asText(row.uncertainty) ?? asText(row.question) ?? id;
-                  const scopeVal = asText(row.scope);
-                  const sourceVal = asText(row.source);
-                  const statusVal = asText(row.status);
-                  const requiredResolution = asText(row.required_resolution);
-                  const resolutionText = asText(row.resolution);
-                  const options = Array.isArray(row.advised_options) ? row.advised_options : [];
-                  const extras = Object.entries(row).filter(
-                    ([k, v]) => !k.startsWith('__') && !QUESTION_CONSUMED_KEYS.has(k) && v !== undefined,
-                  );
-                  const linkedNodes = collectQuestionNodeLinks(specIndex, id);
-
+            {visibleEntries.length === 0 ? (
+              <p className="empty">No questions match this triage filter.</p>
+            ) : (
+              <div className="sv-groups-stack">
+                {QUESTION_BUCKET_ORDER.filter(b => (grouped.get(b)?.length ?? 0) > 0).map(bucket => {
+                  const entries = grouped.get(bucket)!;
+                  const meta = QUESTION_BUCKET_META[bucket];
+                  const BucketIcon =
+                    bucket === 'blocking' ? ShieldAlert : bucket === 'resolved' ? CheckCircle2 : HelpCircle;
                   return (
-                    <article key={id + idx} className={`oq-card is-${bucket}`} data-question-id={id}>
-                      <header className="oq-card-head">
-                        <Copyable value={id} className="mono" label={`Copy question ${id}`} />
-                        {bucket === 'blocking' ? (
-                          <Badge tone="red" dot>
-                            <ShieldAlert size={11} aria-hidden="true" />
-                            Blocking
-                          </Badge>
-                        ) : bucket === 'resolved' ? (
-                          <Badge tone="green" dot>
-                            <CheckCircle2 size={11} aria-hidden="true" />
-                            Resolved
-                          </Badge>
-                        ) : (
-                          <Badge tone="amber" dot>
-                            Non-blocking
-                          </Badge>
-                        )}
-                        {statusVal && statusVal !== 'resolved' && statusVal !== 'open' && (
-                          <Badge tone={statusTone(statusVal)}>{statusVal}</Badge>
-                        )}
-                        {scopeVal && <Chip mono>Scope: {scopeVal}</Chip>}
-                        {sourceVal && <Chip>Source: {sourceVal}</Chip>}
+                    <section key={bucket} className={`sv-stage-card is-${meta.tone}`} aria-label={meta.title}>
+                      <header className="sv-stage-head">
+                        <span className="sv-stage-title-group">
+                          <span className={`sv-stage-icon is-${meta.tone}`} aria-hidden="true">
+                            <BucketIcon size={14} />
+                          </span>
+                          <h5 className="sv-stage-title">{meta.title}</h5>
+                        </span>
+                        <Badge tone={meta.tone}>{entries.length}</Badge>
                       </header>
 
-                      <p className="oq-question-text">{prompt}</p>
+                      <div className="oq-cards-stack">
+                        {entries.map(({row}, idx) => {
+                          const id = asText(row.id) ?? `OQ-${idx + 1}`;
+                          const prompt = asText(row.uncertainty) ?? asText(row.question) ?? id;
+                          const scopeVal = asText(row.scope);
+                          const sourceVal = asText(row.source);
+                          const statusVal = asText(row.status);
+                          const requiredResolution = asText(row.required_resolution);
+                          const resolutionText = asText(row.resolution);
+                          const options = Array.isArray(row.advised_options) ? row.advised_options : [];
+                          const hasLongOption = options.some(o => {
+                            const txt = asText(o);
+                            return txt !== null && txt.length > 75;
+                          });
+                          const extras = Object.entries(row).filter(
+                            ([k, v]) => !k.startsWith('__') && !QUESTION_CONSUMED_KEYS.has(k) && v !== undefined,
+                          );
+                          const linkedNodes = collectQuestionNodeLinks(specIndex, id);
 
-                      {requiredResolution && (
-                        <div className="oq-resolution-target">
-                          <div className="oq-callout-eyebrow">
-                            <Target size={13} aria-hidden="true" />
-                            <span>Required resolution</span>
-                          </div>
-                          <p className="oq-callout-body">{requiredResolution}</p>
-                        </div>
-                      )}
+                          return (
+                            <article key={id + idx} className={`oq-card is-${bucket}`} data-question-id={id}>
+                              <span className={`sv-id-pill is-${meta.tone} mono`}>{id}</span>
+                              <div className="oq-card-body">
+                                <header className="oq-card-head">
+                                  <Badge tone={meta.tone} dot>
+                                    {meta.badgeText}
+                                  </Badge>
+                                  {statusVal && statusVal !== 'resolved' && statusVal !== 'open' && (
+                                    <Badge tone={statusTone(statusVal)}>{statusVal}</Badge>
+                                  )}
+                                  <CopyButton value={id} label={`Copy question ${id}`} />
+                                  {scopeVal && <Chip mono>Scope: {scopeVal}</Chip>}
+                                  {sourceVal && <Chip>Source: {sourceVal}</Chip>}
+                                </header>
 
-                      {options.length > 0 && (
-                        <div className="oq-options-block">
-                          <span className="structured-tile-label">Advised options</span>
-                          <div className="oq-options-grid">
-                            {options.map((opt, optIdx) => {
-                              const letter = String.fromCharCode(65 + (optIdx % 26));
-                              const text = asText(opt);
-                              return (
-                                <div key={optIdx} className="oq-option-card">
-                                  <span className="oq-option-letter mono" aria-hidden="true">
-                                    {letter}
-                                  </span>
-                                  <div className="oq-option-body">
-                                    {text ? (
-                                      <span>{text}</span>
-                                    ) : (
-                                      <StructuredValue value={opt} depth={2} ancestors={[row]} />
-                                    )}
+                                <p className="oq-question-text">{prompt}</p>
+
+                                {requiredResolution && (
+                                  <div className="oq-resolution-target">
+                                    <div className="oq-callout-eyebrow">
+                                      <Target size={13} aria-hidden="true" />
+                                      <span>Required resolution</span>
+                                    </div>
+                                    <p className="oq-callout-body">{requiredResolution}</p>
                                   </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+                                )}
 
-                      {resolutionText && (
-                        <div className="oq-resolved-banner">
-                          <div className="oq-callout-eyebrow">
-                            <CheckCircle2 size={13} aria-hidden="true" />
-                            <span>Recorded resolution</span>
-                          </div>
-                          <p className="oq-callout-body">{resolutionText}</p>
-                        </div>
-                      )}
+                                {options.length > 0 && (
+                                  <div className="oq-options-block">
+                                    <span className="structured-tile-label">Advised options</span>
+                                    <div className={hasLongOption ? 'oq-options-list' : 'oq-options-grid'}>
+                                      {options.map((opt, optIdx) => {
+                                        const letter = String.fromCharCode(65 + (optIdx % 26));
+                                        const text = asText(opt);
+                                        return (
+                                          <div key={optIdx} className="oq-option-card">
+                                            <span className="oq-option-letter mono" aria-hidden="true">
+                                              {letter}
+                                            </span>
+                                            <div className="oq-option-body">
+                                              {text ? (
+                                                <span>{text}</span>
+                                              ) : (
+                                                <StructuredValue value={opt} depth={2} ancestors={[row]} />
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
 
-                      {extras.length > 0 && (
-                        <div className="oq-extra-fields">
-                          {extras.map(([k, v]) => (
-                            <div key={k} className="structured-subblock" data-field-key={k}>
-                              <span className="structured-tile-label">{formatFieldLabel(k)}</span>
-                              <StructuredValue value={v} fieldKey={k} depth={1} ancestors={[row]} />
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                                {resolutionText && (
+                                  <div className="oq-resolved-banner">
+                                    <div className="oq-callout-eyebrow">
+                                      <CheckCircle2 size={13} aria-hidden="true" />
+                                      <span>Recorded resolution</span>
+                                    </div>
+                                    <p className="oq-callout-body">{resolutionText}</p>
+                                  </div>
+                                )}
 
-                      {linkedNodes.length > 0 && (
-                        <div className="req-inline-nodes">
-                          <span className="req-inline-nodes-label">
-                            <Network size={13} aria-hidden="true" />
-                            <span>Flowchart node attachments ({linkedNodes.length})</span>
-                          </span>
-                          <div className="flow-cross-links">
-                            {linkedNodes.map(n => (
-                              <button key={n.id} type="button" onClick={() => onOpenFlowNode(n.id, n.view)}>
-                                <span>{n.id}</span>
-                                <small className="mono">{n.view}</small>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </article>
+                                {extras.length > 0 && (
+                                  <div className="oq-extra-fields">
+                                    {extras.map(([k, v]) => (
+                                      <div key={k} className="structured-subblock" data-field-key={k}>
+                                        <span className="structured-tile-label">{formatFieldLabel(k)}</span>
+                                        <StructuredValue value={v} fieldKey={k} depth={1} ancestors={[row]} />
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {linkedNodes.length > 0 && (
+                                  <div className="req-inline-nodes">
+                                    <span className="req-inline-nodes-label">
+                                      <Network size={13} aria-hidden="true" />
+                                      <span>Flowchart node attachments ({linkedNodes.length})</span>
+                                    </span>
+                                    <div className="flow-cross-links">
+                                      {linkedNodes.map(n => (
+                                        <button key={n.id} type="button" onClick={() => onOpenFlowNode(n.id, n.view)}>
+                                          <span>{n.id}</span>
+                                          <small className="mono">{n.view}</small>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </section>
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </div>
         ) : (
           <p className="empty">No open questions recorded.</p>
@@ -614,24 +893,45 @@ export function OpenQuestionsTabView({
 
       {contextObj && (contextObj.rationale !== undefined || contextObj.alternatives !== undefined) && (
         <HudPanel id="spec-context-rationale" title="Rationale & alternatives" icon={FileText}>
-          <div className="oq-context-stack">
+          <section className="sv-stage-card is-cyan" aria-label="Rationale and alternatives">
             {contextObj.rationale !== undefined && (
-              <div className="oq-rationale-card">
-                <div className="structured-field-eyebrow">Rationale</div>
-                <div className="structured-field-body">
+              <div className="sv-hero-banner">
+                <div className="sv-eyebrow">
+                  <Compass size={14} aria-hidden="true" />
+                  <span>Rationale</span>
+                </div>
+                {typeof contextObj.rationale === 'string' ? (
+                  <p className="sv-hero-text">{contextObj.rationale.trim()}</p>
+                ) : (
                   <StructuredValue value={contextObj.rationale} fieldKey="rationale" />
-                </div>
+                )}
               </div>
             )}
-            {contextObj.alternatives !== undefined && (
-              <div className="oq-rationale-card">
-                <div className="structured-field-eyebrow">Alternatives considered</div>
-                <div className="oq-field-alternatives">
-                  <StructuredValue value={contextObj.alternatives} fieldKey="alternatives" />
-                </div>
+            {altItems.length > 0 && (
+              <div className="structured-subblock">
+                <span className="structured-tile-label">Alternatives considered</span>
+                <ol className="sv-numbered-list">
+                  {altItems.map((alt, altIdx) => {
+                    const text = asText(alt);
+                    return (
+                      <li key={altIdx} className="sv-numbered-card is-muted">
+                        <span className="sv-step-pill is-muted mono" aria-hidden="true">
+                          {String(altIdx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="sv-card-body">
+                          {text ? (
+                            <p className="sv-card-text">{text}</p>
+                          ) : (
+                            <StructuredValue value={alt} fieldKey="alternatives" />
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
             )}
-          </div>
+          </section>
         </HudPanel>
       )}
     </>
