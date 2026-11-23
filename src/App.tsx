@@ -21,6 +21,7 @@ import { useTheme } from './theme.ts';
 import type { PresentationSelection, PresentationDelivery } from '../shared/presentation.ts';
 import { connectPresentationPage, LatestNavigation, resolvePresentation, type NavigationRequest, type ResolvedPresentation } from './presentation.ts';
 import {InteractionStatus} from './components/InteractionStatus.tsx';
+import {InFlightSidebarPanel} from './components/InFlightSidebarPanel.tsx';
 import {parseChannelPath,type InteractionState} from '../shared/interaction.ts';
 const SemanticFlowController=lazy(()=>import('./components/flows/SemanticFlowController.tsx'));
 const KnowledgeScene=lazy(()=>import('./components/KnowledgeScene.tsx'));
@@ -83,9 +84,22 @@ export function LiveIndicator({capturedAt,failed,live,inFlight,toggle,refresh}:{
   </div>
  </div>;
 }
-function OperationalSidebar({workspace,refresh}:{workspace:WorkspaceData|undefined;refresh:string}){
+export function OperationalSidebar({
+ scope,
+ workspaces,
+ workspace,
+ refresh,
+ navigate,
+}:{
+ scope:'dashboard'|'workspace';
+ workspaces:readonly WorkspaceData[];
+ workspace:WorkspaceData|undefined;
+ refresh:string;
+ navigate:(p:Partial<Selection>)=>void;
+}){
  return <aside className="common-sidebar operational-sidebar" aria-label="Operational telemetry">
   <Clock/>
+  <InFlightSidebarPanel scope={scope} workspaces={workspaces} workspace={scope==='workspace'?workspace:undefined} navigate={navigate}/>
   <StoragePanel key={workspace?.id??'none'} workspaceId={workspace?.available?workspace.id:undefined} refresh={refresh}/>
  </aside>;
 }
@@ -217,7 +231,7 @@ export default function App(){
   <div className={bodyClasses}>
    {selectedView&&<WorkspaceConsole workspaces={snapshot?.workspaces} workspace={workspace} selection={selection} collapsed={railCollapsed} onToggleCollapse={toggleRail} navigate={navigate}/>}
    <main ref={main} id="main" tabIndex={-1} className="main-content" aria-busy={!ready||loading||linkBusy}>{(linkBusy||linkError)&&<div style={{position:'fixed',right:16,bottom:16,maxWidth:'min(460px, calc(100vw - 32px))',padding:'10px 14px',background:'var(--surface)',border:'1px solid var(--border)',borderRadius:6,zIndex:'var(--layer-viewer)'}}>{linkBusy&&<p role="status">Resolving admitted destination…</p>}{linkError&&<p role="alert" className="warning">{linkError}</p>}</div>}{error&&<p role="status" className="refresh-warning">{error}</p>}{!snapshot||!ready?<div className="content-loading skeleton"><h1>Reading selected observations…</h1></div>:selectedView?<Workspace workspace={workspace} selection={selection} navigate={navigate} onRead={read} refresh={snapshot.revision}/>:<Dashboard snapshot={snapshot} navigate={navigate} onRead={read}/>}</main>
-   {layoutMode==='operational'&&<OperationalSidebar workspace={workspace} refresh={snapshot?.revision??''}/>}
+   {layoutMode==='operational'&&<OperationalSidebar scope={selectedView?'workspace':'dashboard'} workspaces={snapshot?.workspaces??[]} workspace={workspace} refresh={snapshot?.revision??''} navigate={navigate}/>}
   </div>
   {viewer&&<div className="global-viewer-container"><ReadOnlyViewer target={{...viewer,workspaceId:viewer.workspaceId??(selection.workspaceId||undefined)}} onClose={closeViewer}/></div>}
  </div></WorkspaceInvalidationContext></LiveRefresh>;

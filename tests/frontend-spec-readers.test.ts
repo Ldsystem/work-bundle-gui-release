@@ -22,16 +22,15 @@ import {
   specTabForSection,
 } from '../src/components/workspace/SpecificationExplorer.tsx';
 import {AdmittedMarkdown, AdmittedYaml, isStructuredYamlContent} from '../src/components/ReadOnlyViewer.tsx';
+import {OperationalSidebar} from '../src/App.tsx';
+import {InFlightSidebarPanel} from '../src/components/InFlightSidebarPanel.tsx';
 import {
   Overview,
   overviewAttentionJump,
   overviewLifecycleJump,
   overviewOutcomeJump,
 } from '../src/components/workspace/Overview.tsx';
-import Dashboard, {
-  DashboardAttentionStrip,
-  aggregateDashboardAttention,
-} from '../src/components/dashboard/Dashboard.tsx';
+import Dashboard, {aggregateDashboardAttention} from '../src/components/dashboard/Dashboard.tsx';
 import {WorkspaceFleet} from '../src/components/dashboard/WorkspaceFleet.tsx';
 import {initialSelection, type Selection} from '../src/state.ts';
 
@@ -435,13 +434,13 @@ test('ReadOnlyViewer defaults YAML artifacts to StructuredYamlView, preserves Ma
   assertNoJsonLeak(structuredHtml, 'ReadOnlyViewer AdmittedYaml structured');
 });
 
-test('Overview renders SpecLifecycleBanner cards, In-Flight & Needs Attention, Recent Outcomes, and exact recordKey jumps', () => {
+test('Overview renders SpecLifecycleBanner cards and exact recordKey jumps while hiding Recent Outcomes and moving In-Flight out of main column', () => {
   const w = buildWorkspaceFixture();
   const lc = w.specLifecycles![0]!;
   const attItem = w.attention!.items[0]!;
   const outcome = w.attention!.recentOutcomes[0]!;
 
-  // Exact recordKey jumps
+  // Exact recordKey jumps remain intact
   assert.equal(overviewLifecycleJump(w.id, lc, 'spec').recordKey, RECORD_KEY_SPEC);
   assert.equal(overviewLifecycleJump(w.id, lc, 'plan').recordKey, RECORD_KEY_PLAN);
   assert.equal(overviewLifecycleJump(w.id, lc, 'task', 'task-readers').recordKey, RECORD_KEY_TASK);
@@ -451,15 +450,59 @@ test('Overview renders SpecLifecycleBanner cards, In-Flight & Needs Attention, R
   const html = renderToStaticMarkup(createElement(Overview, {workspace: w, navigate: () => {}}));
   assert.match(html, /Active specifications &amp; plans/);
   assert.match(html, /spec-lifecycle-banner/);
-  assert.match(html, /In-Flight &amp; Needs Attention/);
-  assert.match(html, /Recent Outcomes/);
-  assert.match(html, /Wave 1 backend contracts accepted/);
-  assert.match(html, /1 blocking open question/);
+  assert.doesNotMatch(html, /Recent Outcomes/i);
+  assert.doesNotMatch(html, /Wave 1 backend contracts accepted/);
+  assert.doesNotMatch(html, /In-Flight &amp; Needs Attention/);
   assertNoJsonLeak(html, 'Overview');
 });
 
-test('Dashboard and WorkspaceFleet surface O(summary) In-Flight / Needs Attention strip with blocking questions, active phase/task, divergence, and outcomes', () => {
+test('Dashboard hides Recent Outcomes globally while right-sidebar InFlightSidebarPanel and OperationalSidebar follow main view scope', () => {
   const w = buildWorkspaceFixture({projection: 'summary', artifacts: [], timelines: []});
+  const otherActive = buildWorkspaceFixture({
+    id: 'wb-beta',
+    slug: 'Beta Workspace',
+    projection: 'summary',
+    artifacts: [],
+    timelines: [],
+    specLifecycles: [],
+    attention: {
+      basis: 'summary',
+      inFlightCount: 1,
+      blockedCount: 0,
+      reviewingCount: 0,
+      executingCount: 1,
+      blockingOpenQuestions: 0,
+      activeTaskPlans: 0,
+      items: [
+        {
+          id: 'spec-beta-009',
+          title: 'Beta Streamline Ingestion',
+          family: 'specification',
+          stage: 'executing',
+          status: 'verified',
+          lifecycle: 'active',
+          path: '.work-bundle/orchestration/spec/active/spec-beta-009.spec.yaml',
+          planId: 'plan-beta-009',
+          activeTaskId: 'task-beta-ingest',
+          blockingOpenQuestions: 0,
+          stageCounts: {total: 3, planned: 1, inProgress: 1, completed: 0, blocked: 0, accepted: 1},
+          reason: 'Executing Beta ingestion slice',
+          lastUpdated: '2026-11-22',
+        },
+      ],
+      recentOutcomes: [
+        {
+          id: 'accepted-beta-1',
+          family: 'accepted-task-result',
+          title: 'Beta outcome hidden',
+          planId: 'plan-beta-009',
+          taskId: 'task-beta-init',
+          verdictOrStatus: 'accepted',
+          recordedAt: '2026-11-22T10:00:00Z',
+        },
+      ],
+    },
+  });
   const quiet = buildWorkspaceFixture({
     id: 'wb-quiet',
     slug: 'Quiet Workspace',
@@ -479,6 +522,25 @@ test('Dashboard and WorkspaceFleet surface O(summary) In-Flight / Needs Attentio
       recentOutcomes: [],
     },
   });
+  const onlyOutcomes = buildWorkspaceFixture({
+    id: 'wb-outcomes-only',
+    slug: 'Outcomes Only Workspace',
+    projection: 'summary',
+    artifacts: [],
+    timelines: [],
+    specLifecycles: [],
+    attention: {
+      basis: 'summary',
+      inFlightCount: 0,
+      blockedCount: 0,
+      reviewingCount: 0,
+      executingCount: 0,
+      blockingOpenQuestions: 0,
+      activeTaskPlans: 0,
+      items: [],
+      recentOutcomes: buildAttentionFixture().recentOutcomes,
+    },
+  });
 
   const rollup = aggregateDashboardAttention([w, quiet]);
   assert.equal(rollup.inFlightCount, 2);
@@ -491,7 +553,7 @@ test('Dashboard and WorkspaceFleet surface O(summary) In-Flight / Needs Attentio
   const snapshot: Snapshot = {
     revision: 'rev-1',
     capturedAt: '2026-11-21T14:00:00Z',
-    workspaces: [w, quiet],
+    workspaces: [w, otherActive, quiet],
     rules: [],
     defects: [],
     invocations: {
@@ -509,20 +571,73 @@ test('Dashboard and WorkspaceFleet surface O(summary) In-Flight / Needs Attentio
     diagnostics: [],
   };
 
+  // Dashboard main column neither shows Recent Outcomes nor duplicated main-column In-Flight strip
   const dashHtml = renderToStaticMarkup(createElement(Dashboard, {snapshot, navigate: () => {}, onRead: () => {}}));
-  assert.match(dashHtml, /In-Flight &amp; Needs Attention/);
-  assert.match(dashHtml, /1 blocking open question/);
-  assert.match(dashHtml, /1 amendment divergence/);
-  assert.match(dashHtml, /Phase: phase-focused-ui/);
-  assert.match(dashHtml, /Task: task-readers/);
-  assert.match(dashHtml, /Wave 1 backend contracts accepted/);
+  assert.doesNotMatch(dashHtml, /Recent outcomes/i);
+  assert.doesNotMatch(dashHtml, /Wave 1 backend contracts accepted/);
+  assert.doesNotMatch(dashHtml, /Beta outcome hidden/);
+  assert.doesNotMatch(dashHtml, /In-Flight &amp; Needs Attention/);
   assertNoJsonLeak(dashHtml, 'Dashboard');
 
-  // Quiet workspaces render no attention strip noise
-  const quietStripHtml = renderToStaticMarkup(
-    createElement(DashboardAttentionStrip, {workspaces: [quiet], navigate: () => {}}),
+  // Right sidebar in Dashboard scope aggregates all active workspaces and hides Recent Outcomes
+  const dashSidebarHtml = renderToStaticMarkup(
+    createElement(OperationalSidebar, {
+      scope: 'dashboard',
+      workspaces: snapshot.workspaces,
+      workspace: w,
+      refresh: snapshot.revision,
+      navigate: () => {},
+    }),
   );
-  assert.equal(quietStripHtml, '');
+  assert.match(dashSidebarHtml, /In-flight activities/);
+  assert.match(dashSidebarHtml, /All workspaces/);
+  assert.match(dashSidebarHtml, /WorkBundle Workspace/);
+  assert.match(dashSidebarHtml, /Beta Workspace/);
+  assert.match(dashSidebarHtml, /Beta Streamline Ingestion/);
+  assert.match(dashSidebarHtml, /1 blocking open question/);
+  assert.match(dashSidebarHtml, /1 amendment divergence/);
+  assert.match(dashSidebarHtml, /Phase: phase-focused-ui/);
+  assert.match(dashSidebarHtml, /Task: task-readers/);
+  assert.doesNotMatch(dashSidebarHtml, /Recent outcomes/i);
+  assert.doesNotMatch(dashSidebarHtml, /Wave 1 backend contracts accepted/);
+  assert.doesNotMatch(dashSidebarHtml, /Beta outcome hidden/);
+  assertNoJsonLeak(dashSidebarHtml, 'OperationalSidebar(dashboard)');
+
+  // Right sidebar in Workspace scope shows ONLY the selected workspace and hides Recent Outcomes
+  const wsSidebarHtml = renderToStaticMarkup(
+    createElement(OperationalSidebar, {
+      scope: 'workspace',
+      workspaces: snapshot.workspaces,
+      workspace: w,
+      refresh: snapshot.revision,
+      navigate: () => {},
+    }),
+  );
+  assert.match(wsSidebarHtml, /In-flight activities/);
+  assert.match(wsSidebarHtml, /WorkBundle Workspace/);
+  assert.match(wsSidebarHtml, /spec-20261121-002/);
+  assert.doesNotMatch(wsSidebarHtml, /All workspaces/);
+  assert.doesNotMatch(wsSidebarHtml, /Beta Workspace/);
+  assert.doesNotMatch(wsSidebarHtml, /Beta Streamline Ingestion/);
+  assert.doesNotMatch(wsSidebarHtml, /Recent outcomes/i);
+  assert.doesNotMatch(wsSidebarHtml, /Wave 1 backend contracts accepted/);
+  assertNoJsonLeak(wsSidebarHtml, 'OperationalSidebar(workspace)');
+
+  // Quiet workspaces and outcomes-only workspaces render no sidebar in-flight panel noise
+  const quietPanelHtml = renderToStaticMarkup(
+    createElement(InFlightSidebarPanel, {scope: 'workspace', workspaces: [quiet], workspace: quiet, navigate: () => {}}),
+  );
+  assert.equal(quietPanelHtml, '');
+
+  const outcomesOnlyPanelHtml = renderToStaticMarkup(
+    createElement(InFlightSidebarPanel, {
+      scope: 'workspace',
+      workspaces: [onlyOutcomes],
+      workspace: onlyOutcomes,
+      navigate: () => {},
+    }),
+  );
+  assert.equal(outcomesOnlyPanelHtml, '');
 
   // WorkspaceFleet shows compact attention indicators for active workspace and omits them for quiet workspace
   const fleetHtml = renderToStaticMarkup(

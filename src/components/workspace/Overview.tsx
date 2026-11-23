@@ -2,16 +2,13 @@ import {useRepositoryRead, type RepositorySummaryPage} from '../repository/Repos
 import {RepositoryInventoryMetric} from '../repository/RepositoryInventoryMetric.tsx';
 import {
   Activity,
-  AlertTriangle,
   ArrowUpRight,
   BookOpen,
-  CheckCircle2,
   ChevronRight,
   FileText,
   GitBranch,
   GitCommitHorizontal,
   KeyRound,
-  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type {
@@ -23,8 +20,8 @@ import type {
 import {countBy, repositoryState, ruleDistribution} from '../../dashboard.ts';
 import {orchestrationRoots} from '../../orchestration-roots.ts';
 import {clearExploration, type Selection} from '../../state.ts';
-import {formatCount, shortDate, statusTone} from '../dashboard/display.ts';
-import {SpecLifecycleBanner, lifecycleStageLabel, lifecycleStageTone} from '../SpecLifecycleBanner.tsx';
+import {formatCount, shortDate} from '../dashboard/display.ts';
+import {SpecLifecycleBanner} from '../SpecLifecycleBanner.tsx';
 import {Badge, Chip} from '../viz/Badge.tsx';
 import {Copyable, CopyButton} from '../viz/Copy.tsx';
 import {Clip} from '../viz/Clip.tsx';
@@ -334,122 +331,6 @@ function ActiveSpecLifecycles({
   );
 }
 
-function AttentionAndOutcomes({
-  workspace: w,
-  navigate,
-}: {
-  workspace: Workspace;
-  navigate: (p: Partial<Selection>) => void;
-}) {
-  const attention = w.attention;
-  if (!attention) return null;
-  const hasAttention =
-    attention.items.length > 0 ||
-    attention.inFlightCount > 0 ||
-    attention.blockedCount > 0 ||
-    attention.blockingOpenQuestions > 0;
-  const hasOutcomes = attention.recentOutcomes.length > 0;
-  if (!hasAttention && !hasOutcomes) return null;
-
-  return (
-    <div className="overview-attention-grid">
-      {hasAttention && (
-        <HudPanel
-          id="overview-attention"
-          title="In-Flight & Needs Attention"
-          icon={AlertTriangle}
-          aside={
-            <div className="attention-aside-badges">
-              {attention.inFlightCount > 0 && <Badge tone="cyan">{attention.inFlightCount} in flight</Badge>}
-              {attention.blockedCount > 0 && <Badge tone="red">{attention.blockedCount} blocked</Badge>}
-              {attention.reviewingCount > 0 && <Badge tone="amber">{attention.reviewingCount} reviewing</Badge>}
-              {attention.blockingOpenQuestions > 0 && (
-                <Badge tone="red">
-                  <ShieldAlert size={11} aria-hidden="true" /> {attention.blockingOpenQuestions} blocking Q
-                </Badge>
-              )}
-            </div>
-          }
-        >
-          {attention.items.length > 0 ? (
-            <ul className="bounded-list attention-list">
-              {attention.items.map(item => (
-                <li className="attention-item" key={`${item.family}:${item.path}`}>
-                  <div className="attention-item-main">
-                    <div className="attention-item-head">
-                      <Badge tone={lifecycleStageTone(item.stage)} dot>
-                        {lifecycleStageLabel(item.stage)}
-                      </Badge>
-                      <strong>{item.title}</strong>
-                      <Chip mono>{item.id}</Chip>
-                      {item.blockingOpenQuestions > 0 && (
-                        <Badge tone="red">{item.blockingOpenQuestions} blocking Q</Badge>
-                      )}
-                    </div>
-                    <p className="muted attention-reason">{item.reason}</p>
-                    {(item.activeTaskId || item.stageCounts.total > 0) && (
-                      <p className="attention-meta">
-                        {item.activeTaskId && <Chip mono>Task: {item.activeTaskId}</Chip>}
-                        {item.stageCounts.total > 0 && (
-                          <span className="muted mono">
-                            {item.stageCounts.accepted}/{item.stageCounts.total} accepted
-                            {item.stageCounts.blocked > 0 ? ` · ${item.stageCounts.blocked} blocked` : ''}
-                          </span>
-                        )}
-                      </p>
-                    )}
-                  </div>
-                  <button type="button" onClick={() => navigate(overviewAttentionJump(w.id, item))}>
-                    Open <ArrowUpRight size={13} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="empty">No individual items flagged.</p>
-          )}
-        </HudPanel>
-      )}
-
-      {hasOutcomes && (
-        <HudPanel
-          id="overview-outcomes"
-          title="Recent Outcomes"
-          icon={CheckCircle2}
-          aside={<Badge tone="green">{attention.recentOutcomes.length}</Badge>}
-        >
-          <ul className="bounded-list outcomes-list">
-            {attention.recentOutcomes.map(outcome => (
-              <li className="outcome-row" key={`${outcome.family}:${outcome.id}:${outcome.recordedAt ?? ''}`}>
-                <div className="outcome-main">
-                  <div className="outcome-head">
-                    <Chip mono>{outcome.family}</Chip>
-                    {outcome.verdictOrStatus && (
-                      <Badge tone={statusTone(outcome.verdictOrStatus)} dot>
-                        {outcome.verdictOrStatus}
-                      </Badge>
-                    )}
-                    <strong>{outcome.title}</strong>
-                  </div>
-                  <p className="muted outcome-meta">
-                    {outcome.taskId && <span className="mono">{outcome.taskId} · </span>}
-                    {outcome.recordedAt ? shortDate(outcome.recordedAt) : 'Timestamp unavailable'}
-                  </p>
-                </div>
-                {(outcome.recordKey || outcome.path) && (
-                  <button type="button" onClick={() => navigate(overviewOutcomeJump(w.id, outcome))}>
-                    Inspect <ArrowUpRight size={13} aria-hidden="true" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </HudPanel>
-      )}
-    </div>
-  );
-}
-
 export function Overview({
   workspace: w,
   navigate,
@@ -510,7 +391,6 @@ export function Overview({
       </dl>
 
       <ActiveSpecLifecycles workspace={w} navigate={navigate} />
-      <AttentionAndOutcomes workspace={w} navigate={navigate} />
 
       <div className="overview-grid">
         <Repositories workspace={w} navigate={navigate} refresh={refresh} />
