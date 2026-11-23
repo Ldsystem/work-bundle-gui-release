@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const hookDir = resolve('hooks/antigravity');
@@ -23,23 +24,30 @@ function runHook(stdin: string): { stdout: string; parsed: Record<string, unknow
   return { stdout, parsed };
 }
 
-test('hooks.json follows Antigravity hook schema and references local reminder script', async () => {
+function jsonl(entries: Array<Record<string, unknown>>): string {
+  return `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+}
+
+function assertContinueReminder(parsed: Record<string, unknown>): void {
+  assert.equal(parsed.decision, 'continue');
+  const reason = typeof parsed.reason === 'string' ? parsed.reason : '';
+  assert.match(reason, /WorkBundle GUI reminder/i);
+  assert.match(reason, /wb_gui_present/);
+  assert.match(reason, /\/p\/:channelId/);
+  assert.match(reason, /aux_pane/);
+  assert.match(reason, /unavailable/i);
+}
+
+test('hooks.json follows Antigravity Stop hook schema and references local reminder script', async () => {
   const config = JSON.parse(await readFile(hooksJsonPath, 'utf8')) as Record<string, any>;
   const entry = config['work-bundle-gui-presentation'];
   assert.ok(entry && typeof entry === 'object', 'named hook entry exists');
   assert.equal(entry.enabled, true);
+  assert.equal(entry.PostToolUse, undefined);
+  assert.equal(entry.PostInvocation, undefined);
 
-  assert.ok(Array.isArray(entry.PostToolUse) && entry.PostToolUse.length === 1);
-  assert.equal(entry.PostToolUse[0].matcher, 'run_command');
-  assert.ok(Array.isArray(entry.PostToolUse[0].hooks) && entry.PostToolUse[0].hooks.length === 1);
-  assert.deepEqual(entry.PostToolUse[0].hooks[0], {
-    type: 'command',
-    command: 'node ./remind-presentation.mjs',
-    timeout: 5,
-  });
-
-  assert.ok(Array.isArray(entry.PostInvocation) && entry.PostInvocation.length === 1);
-  assert.deepEqual(entry.PostInvocation[0], {
+  assert.ok(Array.isArray(entry.Stop) && entry.Stop.length === 1);
+  assert.deepEqual(entry.Stop[0], {
     type: 'command',
     command: 'node ./remind-presentation.mjs',
     timeout: 5,
@@ -48,156 +56,335 @@ test('hooks.json follows Antigravity hook schema and references local reminder s
   assert.equal((await stat(scriptPath)).isFile(), true);
 });
 
-test('remind-presentation.mjs exits 0 with {} on empty, malformed, non-object, and oversized stdin', () => {
+test('remind-presentation.mjs exits 0 with {} on empty, malformed, non-object, oversized, and non-Stop events', () => {
   for (const input of ['', '   \n', '{not-json', '[]', '"text"', '42', 'null', 'x'.repeat(100_000)]) {
     const { parsed } = runHook(input);
     assert.deepEqual(parsed, {});
   }
-});
 
-test('PostToolUse always returns {} non-blockingly per Antigravity contract', () => {
-  const { parsed } = runHook(
-    JSON.stringify({
-      hookEventName: 'PostToolUse',
-      toolCall: {
-        id: 'toolu_01',
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-20261121-002 --status qualified' },
-      },
-      stepIdx: 4,
-    }),
-  );
-  assert.deepEqual(parsed, {});
-});
-
-test('PostInvocation returns {} on ordinary non-milestone turns or errored turns', () => {
-  const ordinary = runHook(
-    JSON.stringify({
-      hookEventName: 'PostInvocation',
-      invocationNum: 2,
-      lastUserInput: 'Fix the typo in src/App.tsx',
-    }),
-  );
-  assert.deepEqual(ordinary.parsed, {});
-
-  const errored = runHook(
-    JSON.stringify({
-      hookEventName: 'PostInvocation',
-      invocationNum: 3,
-      lastUserInput: 'Settle the specification and verify the plan',
-      error: 'command failed',
-    }),
-  );
-  assert.deepEqual(errored.parsed, {});
-});
-
-test('PostInvocation emits a concise non-blocking reminder on orchestration milestones', () => {
-  const cases = [
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 5,
-      lastUserInput: 'Please finalize and verify the implementation plan',
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 6,
-      changedPaths: ['.work-bundle/orchestration/spec/active/spec-20261121-002.spec.yaml'],
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 7,
-      changedPaths: ['.work-bundle/orchestration/reviews/rev-001.yaml'],
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 8,
-      changedPaths: ['.work-bundle/orchestration/handoffs/hand-001.yaml'],
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 9,
-      changedPaths: ['.work-bundle/orchestration/outlines/out-001.yaml'],
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 10,
-      changedPaths: ['.work-bundle/orchestration/task-plans/tp-001.yaml'],
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 11,
-      toolCall: {
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-20261121-002 --status qualified' },
-      },
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 12,
-      toolCall: {
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py write-plan --title Demo --purpose P --component gui --content-file p.yaml --source-spec-id spec-1' },
-      },
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 13,
-      toolCall: {
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py write-accepted-task-result --id acc-1 --plan-id plan-1 --task-id t-1 --content-file a.yaml' },
-      },
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 14,
-      toolCall: {
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py finalize-reviewed-plan --plan-id plan-1 --final-review-id fwr-1' },
-      },
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 15,
-      toolCall: {
-        name: 'run_command',
-        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py write-agenda --workspace-root . --content-file agenda.yaml' },
-      },
-    },
-    {
-      hookEventName: 'PostInvocation',
-      invocationNum: 16,
-      changedPaths: ['.work-bundle/orchestration/agenda/active/agenda-20261121-da569193531d.agenda.yaml'],
-    },
-  ];
-
-  for (const payload of cases) {
-    const { parsed } = runHook(JSON.stringify(payload));
-    assert.equal(parsed.terminationBehavior, undefined);
-    const steps = parsed.injectSteps as Array<{ systemMessage?: { systemMessage?: string } }>;
-    assert.ok(Array.isArray(steps) && steps.length === 1, `expected reminder for ${JSON.stringify(payload)}`);
-    const message = steps[0]?.systemMessage?.systemMessage ?? '';
-    assert.match(message, /WorkBundle GUI reminder/i);
-    assert.match(message, /\/p\/:channelId/);
-    assert.match(message, /aux_pane/);
-    assert.match(message, /unavailable/i);
+  for (const hookEventName of ['PostToolUse', 'PostInvocation', 'PreInvocation']) {
+    const { parsed } = runHook(
+      JSON.stringify({
+        hookEventName,
+        lastUserInput: 'Finalize the specification and verify the plan',
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-1 --status qualified' },
+        },
+      }),
+    );
+    assert.deepEqual(parsed, {});
   }
 });
 
-test('PostInvocation stays quiet on read-only orch.py commands', () => {
+test('Stop allows stop silently on continuationActive, errors, and non-NO_TOOL_CALL terminations', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-hook-stop-guards-'));
+  try {
+    const transcriptPath = join(dir, 'transcript.jsonl');
+    await writeFile(
+      transcriptPath,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Finish task plan' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            {
+              name: 'run_command',
+              args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py archive-task-plan --id tp-1') },
+            },
+          ],
+        },
+      ]),
+    );
+
+    const continued = runHook(
+      JSON.stringify({
+        hookEventName: 'Stop',
+        executionNum: 2,
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: true,
+        transcriptPath,
+      }),
+    );
+    assert.deepEqual(continued.parsed, { decision: '' });
+
+    const errored = runHook(
+      JSON.stringify({
+        hookEventName: 'Stop',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+        error: 'command failed',
+        transcriptPath,
+      }),
+    );
+    assert.deepEqual(errored.parsed, { decision: '' });
+
+    for (const terminationReason of ['ERROR', 'USER_CANCELED', 'MAX_INVOCATIONS']) {
+      const terminated = runHook(
+        JSON.stringify({
+          hookEventName: 'Stop',
+          terminationReason,
+          continuationActive: false,
+          transcriptPath,
+        }),
+      );
+      assert.deepEqual(terminated.parsed, { decision: '' });
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Stop returns decision: "" on transcript turns with read-only orch.py, prior-turn milestones, or already presented artifacts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-hook-quiet-'));
+  try {
+    const readOnlyTranscript = join(dir, 'readonly.jsonl');
+    await writeFile(
+      readOnlyTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'List plans and finalize summary' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py list-plans') } },
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py read-task-plan --id tp-1') } },
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py related --id tp-1') } },
+          ],
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: readOnlyTranscript })).parsed,
+      { decision: '' },
+    );
+
+    const priorTurnTranscript = join(dir, 'prior-turn.jsonl');
+    await writeFile(
+      priorTurnTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Create spec' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-spec --id spec-1') } },
+          ],
+        },
+        { step_index: 3, type: 'USER_INPUT', content: 'Fix typo in button label' },
+        {
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'edit_file', args: { Path: JSON.stringify('/repo/src/App.tsx') } },
+          ],
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: priorTurnTranscript })).parsed,
+      { decision: '' },
+    );
+
+    const presentedViaMcpTool = join(dir, 'presented-mcp.jsonl');
+    await writeFile(
+      presentedViaMcpTool,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Finalize and archive task plan' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-task-plan --status completed') } },
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py archive-task-plan --id tp-1') } },
+          ],
+        },
+        {
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: { ServerName: JSON.stringify('wb_gui'), ToolName: JSON.stringify('wb_gui_present'), Arguments: '{}' },
+            },
+          ],
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: presentedViaMcpTool })).parsed,
+      { decision: '' },
+    );
+
+    const presentedViaNativeAuxPane = join(dir, 'presented-native.jsonl');
+    await writeFile(
+      presentedViaNativeAuxPane,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Settle spec' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-1 --status qualified' } },
+          ],
+        },
+        {
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'mcp_wb_gui_wb_gui_open_presentation_pane', args: {} },
+          ],
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: presentedViaNativeAuxPane })).parsed,
+      { decision: '' },
+    );
+
+    const symlinkTranscript = join(dir, 'link.jsonl');
+    await symlink(priorTurnTranscript, symlinkTranscript);
+    assert.deepEqual(
+      runHook(
+        JSON.stringify({
+          hookEventName: 'Stop',
+          terminationReason: 'NO_TOOL_CALL',
+          continuationActive: false,
+          transcriptPath: symlinkTranscript,
+          lastUserInput: 'Finalize specification',
+        }),
+      ).parsed,
+      { decision: '' },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Stop returns decision: "continue" on unpresented orchestration milestones in transcriptPath', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-hook-continue-'));
+  try {
+    const milestoneCommands = [
+      'uv run --python 3.13 --script scripts/orch.py write-task-plan --status completed',
+      'uv run --python 3.13 --script scripts/orch.py archive-task-plan --id task-plan-20261111-0d4e99e2',
+      'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-20261121-002 --status qualified',
+      'uv run --python 3.13 --script scripts/orch.py write-plan --title Demo --purpose P --component gui --content-file p.yaml --source-spec-id spec-1',
+      'uv run --python 3.13 --script scripts/orch.py write-agenda --workspace-root . --content-file agenda.yaml',
+    ];
+
+    for (let i = 0; i < milestoneCommands.length; i += 1) {
+      const p = join(dir, `cmd-${i}.jsonl`);
+      await writeFile(
+        p,
+        jsonl([
+          { step_index: 1, type: 'USER_INPUT', content: 'Proceed' },
+          {
+            step_index: 2,
+            type: 'PLANNER_RESPONSE',
+            tool_calls: [
+              { name: 'run_command', args: { CommandLine: JSON.stringify(milestoneCommands[i]) } },
+              { name: 'read_file', args: { Path: JSON.stringify('/Users/example/.gemini/antigravity/mcp/wb_gui/wb_gui_present.json') } },
+            ],
+          },
+        ]),
+      );
+      const { parsed } = runHook(
+        JSON.stringify({
+          hookEventName: 'Stop',
+          terminationReason: 'NO_TOOL_CALL',
+          continuationActive: false,
+          transcriptPath: p,
+        }),
+      );
+      assertContinueReminder(parsed);
+    }
+
+    const secondMilestoneTranscript = join(dir, 'second-milestone.jsonl');
+    await writeFile(
+      secondMilestoneTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Update plan then agenda' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-plan --id plan-1') } },
+          ],
+        },
+        {
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'call_mcp_tool', args: { ServerName: JSON.stringify('wb_gui'), ToolName: JSON.stringify('wb_gui_present') } },
+          ],
+        },
+        {
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-agenda --id ag-1') } },
+          ],
+        },
+      ]),
+    );
+    const secondRes = runHook(
+      JSON.stringify({
+        hookEventName: 'Stop',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+        transcriptPath: secondMilestoneTranscript,
+      }),
+    );
+    assertContinueReminder(secondRes.parsed);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Stop fallback path (no transcriptPath) handles legacy signals and stays quiet on read-only orch.py commands', () => {
+  const cases = [
+    {
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      lastUserInput: 'Please finalize and verify the implementation plan',
+    },
+    {
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      changedPaths: ['.work-bundle/orchestration/spec/active/spec-20261121-002.spec.yaml'],
+    },
+    {
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      toolCall: {
+        name: 'run_command',
+        args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-20261121-002 --status qualified' },
+      },
+    },
+  ];
+  for (const payload of cases) {
+    assertContinueReminder(runHook(JSON.stringify(payload)).parsed);
+  }
+
   for (const cmd of [
     'uv run --python 3.13 --script scripts/orch.py list-plans',
     'uv run --python 3.13 --script scripts/orch.py list-agendas',
   ]) {
     const readOnly = runHook(
       JSON.stringify({
-        hookEventName: 'PostInvocation',
-        invocationNum: 17,
+        hookEventName: 'Stop',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
         toolCall: {
           name: 'run_command',
           args: { CommandLine: cmd },
         },
       }),
     );
-    assert.deepEqual(readOnly.parsed, {});
+    assert.deepEqual(readOnly.parsed, { decision: '' });
   }
 });
