@@ -13,6 +13,7 @@ import {
   parseStructuredYaml,
   type KnownOrchestrationFamily,
 } from '../src/components/StructuredYamlView.tsx';
+import {TruthBasisVisual} from '../src/components/TruthBasisVisual.tsx';
 import {
   SpecLifecycleBanner,
   buildStageCountSegments,
@@ -600,4 +601,108 @@ test('LiveWorkersPanel renders unavailable states and available worker cards wit
     assert.doesNotMatch(tag, /\bopen\b/, `Details element must be collapsed by default: ${tag}`);
   }
   assertNoJsonLeak(html, 'LiveWorkersPanel available');
+});
+
+test('Specification with truth_basis renders TruthBasisVisual graphically without dl/table layout, zero JSON.stringify, and XSS safety', () => {
+  const truthBasisSource = readFileSync(resolve(import.meta.dirname, '../src/components/TruthBasisVisual.tsx'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  const structuredViewSource = readFileSync(resolve(import.meta.dirname, '../src/components/StructuredYamlView.tsx'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  assert.doesNotMatch(truthBasisSource, /\bJSON\.stringify\b/, 'TruthBasisVisual must never call JSON.stringify');
+  assert.doesNotMatch(structuredViewSource, /\bJSON\.stringify\b/, 'StructuredYamlView must never call JSON.stringify');
+  assert.doesNotMatch(truthBasisSource, /dangerouslySetInnerHTML/, 'TruthBasisVisual must render JSX text safely');
+
+  const specData: Record<string, unknown> = {
+    artifact_type: 'specification',
+    schema_version: 2,
+    id: 'spec-truth-basis-visual',
+    title: 'Graphic Truth Basis Presentation',
+    status: 'verified',
+    truth_basis: {
+      conflict_status: 'clear',
+      decision_authority: [
+        'AUTH-001',
+        'DEC-002 Keep full-width stacked canvas',
+      ],
+      purpose: 'Render Truth Basis as an expressive transformation flow rather than an unbalanced left-right dl.',
+      as_is_evidence: [
+        'Current specification renders truth_basis inside .structured-kv-row.',
+        {
+          id: 'EV-02',
+          path: 'src/components/StructuredYamlView.tsx',
+          summary: 'Narrow dt column leaves cramped prose on the right.',
+        },
+      ],
+      expected_delta: [
+        'Full-width TruthBasisVisual canvas with Governance Ribbon, Purpose spotlight, and Transformation connector.',
+        {id: 'DEL-02', summary: 'Zero <dl> or <table> layout inside Truth Basis.'},
+      ],
+      verification_note: 'Custom non-standard note preserved as stacked block.',
+      __internal_meta: 'must-remain-hidden',
+    },
+  };
+
+  const html = renderToStaticMarkup(createElement(StructuredYamlView, {data: specData}));
+  const tbSectionMatch = /<article class="structured-yaml-section is-graphic-section" data-section-id="truth-basis">([\s\S]*?)<\/article>/.exec(html);
+  assert.ok(tbSectionMatch, 'Specification truth-basis section should render with .is-graphic-section');
+  const tbSectionHtml = tbSectionMatch[1]!;
+
+  assert.match(tbSectionHtml, /data-component="truth-basis-visual"/);
+  assert.match(tbSectionHtml, /class="tb-ribbon"/);
+  assert.match(tbSectionHtml, /Conflict status: clear/);
+  assert.match(tbSectionHtml, /Decision authority/);
+  assert.match(tbSectionHtml, /AUTH-001/);
+  assert.match(tbSectionHtml, /class="tb-purpose-banner"/);
+  assert.match(tbSectionHtml, /Render Truth Basis as an expressive transformation flow/);
+  assert.match(tbSectionHtml, /class="tb-stage-card is-as-is"/);
+  assert.match(tbSectionHtml, /As-Is Evidence/);
+  assert.match(tbSectionHtml, /class="tb-evidence-card"/);
+  assert.match(tbSectionHtml, />01</);
+  assert.match(tbSectionHtml, />02</);
+  assert.match(tbSectionHtml, /EV-02/);
+  assert.match(tbSectionHtml, /class="tb-flow-connector"/);
+  assert.match(tbSectionHtml, /<svg\b[^>]*class="tb-flow-svg"/);
+  assert.match(tbSectionHtml, /Transformation · Delta/);
+  assert.match(tbSectionHtml, /class="tb-stage-card is-delta"/);
+  assert.match(tbSectionHtml, /Expected Delta/);
+  assert.match(tbSectionHtml, /class="tb-delta-card"/);
+  assert.match(tbSectionHtml, /DEL-02/);
+  assert.match(tbSectionHtml, /class="tb-extra-block" data-extra-key="verification_note"/);
+  assert.match(tbSectionHtml, /Custom non-standard note preserved as stacked block\./);
+
+  // Must NOT use <dl class="structured-kv">, <dt>Truth basis</dt>, or any <table>/<dl> inside Truth Basis
+  assert.doesNotMatch(tbSectionHtml, /<dl\b/);
+  assert.doesNotMatch(tbSectionHtml, /<dt>Truth basis<\/dt>/);
+  assert.doesNotMatch(tbSectionHtml, /<table\b/);
+  assert.doesNotMatch(tbSectionHtml, /must-remain-hidden/);
+  assertNoJsonLeak(html, 'Specification TruthBasisVisual');
+
+  // Standalone TruthBasisVisual covers conflict variants, string authority, circular refs, and XSS safety
+  const xssPayload = '<script>alert("tb-xss")</script>';
+  const cyclicRecord: Record<string, unknown> = {
+    conflict_status: 'escalate',
+    decision_authority: `AUTH-XSS ${xssPayload}`,
+    purpose: `Purpose ${xssPayload}`,
+    as_is_evidence: [`Evidence ${xssPayload}`],
+    expected_delta: [`Delta ${xssPayload}`],
+    extra_xss: xssPayload,
+  };
+  cyclicRecord.self_cycle = cyclicRecord;
+
+  const xssHtml = renderToStaticMarkup(createElement(TruthBasisVisual, {data: cyclicRecord}));
+  assert.match(xssHtml, /Conflict status: escalate/);
+  assert.match(xssHtml, /Circular reference omitted/);
+  assert.doesNotMatch(xssHtml, /<script>/);
+  assert.match(xssHtml, /&lt;script&gt;alert\(&quot;tb-xss&quot;\)&lt;\/script&gt;/);
+  assertNoJsonLeak(xssHtml, 'TruthBasisVisual XSS + cycle');
+
+  for (const status of ['conflict', 'blocked', 'custom-review'] as const) {
+    const statusHtml = renderToStaticMarkup(
+      createElement(TruthBasisVisual, {data: {conflict_status: status}}),
+    );
+    assert.match(statusHtml, new RegExp(`Conflict status: ${status}`));
+    assert.match(statusHtml, status === 'custom-review' ? /tone-amber/ : /tone-red/);
+  }
 });

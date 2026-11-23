@@ -7,6 +7,8 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {
  readLivePreference,
+ observationReady,
+ canRenderProgressively,
  WorkspaceInvalidationBus,
  LIVE_REFRESH_KEY,
 } from '../src/refresh.tsx';
@@ -22,7 +24,7 @@ import {
  DEFAULT_SOCKET_OPTIONS,
 } from '../src/presentation.ts';
 import {initialSelection} from '../src/state.ts';
-import type {Workspace} from '../shared/contracts.ts';
+import type {Snapshot,Workspace} from '../shared/contracts.ts';
 
 test('readLivePreference defaults to Event-Driven Live (true) when unset or unavailable, and honors explicit Paused (false)',()=>{
  assert.equal(readLivePreference({getItem:()=>null}),true);
@@ -203,4 +205,54 @@ test('App.tsx and SprintTimeline.tsx retire 10-second polling timers in favor of
  assert.doesNotMatch(appSrc,/setTimeout\(work,\s*10000\)/);
  assert.doesNotMatch(sprintSrc,/setTimeout\(work,\s*10000\)/);
  assert.match(appSrc,/refresh=\{snapshot\.revision\}/);
+});
+
+test('canRenderProgressively allows Overview at summary projection while keeping observationReady false and other unready views gated',()=>{
+ const overviewQuery={view:'workspace',workspaceId:'wb-a',operation:'overview'} as const;
+ assert.equal(canRenderProgressively(null,overviewQuery),false);
+
+ const dashboardSnapshot={
+  request:{view:'dashboard'},
+  workspaces:[{id:'wb-a',available:true,projection:'summary'}],
+ } as unknown as Snapshot;
+ assert.equal(observationReady(dashboardSnapshot,overviewQuery),false);
+ assert.equal(canRenderProgressively(dashboardSnapshot,overviewQuery),true);
+
+ for(const projection of ['overview','detail'] as const){
+  const snap={request:{view:'dashboard'},workspaces:[{id:'wb-a',available:true,projection}]} as unknown as Snapshot;
+  assert.equal(observationReady(snap,overviewQuery),false);
+  assert.equal(canRenderProgressively(snap,overviewQuery),true);
+ }
+
+ const registrySnapshot={
+  request:{view:'dashboard'},
+  workspaces:[{id:'wb-a',available:true,projection:'registry'}],
+ } as unknown as Snapshot;
+ assert.equal(canRenderProgressively(registrySnapshot,overviewQuery),false);
+
+ const unavailableSummary={
+  request:{view:'dashboard'},
+  workspaces:[{id:'wb-a',available:false,projection:'summary',reason:'Unavailable'}],
+ } as unknown as Snapshot;
+ assert.equal(observationReady(unavailableSummary,overviewQuery),false);
+ assert.equal(canRenderProgressively(unavailableSummary,overviewQuery),false);
+
+ for(const query of [
+  {view:'workspace',workspaceId:'wb-a',operation:'specifications'} as const,
+  {view:'workspace',workspaceId:'wb-a',operation:'knowledge'} as const,
+  {view:'workspace',workspaceId:'wb-a',operation:'rules'} as const,
+  {view:'workspace',workspaceId:'wb-a',operation:'specifications',detail:true} as const,
+ ]){
+  assert.equal(observationReady(dashboardSnapshot,query),false);
+  assert.equal(canRenderProgressively(dashboardSnapshot,query),false);
+ }
+
+ const overviewSnapshot={
+  request:{view:'workspace',workspaceId:'wb-a',operation:'overview'},
+  workspaces:[{id:'wb-a',available:true,projection:'overview'}],
+ } as unknown as Snapshot;
+ assert.equal(observationReady(overviewSnapshot,{view:'dashboard'}),false);
+ assert.equal(canRenderProgressively(overviewSnapshot,{view:'dashboard'}),false);
+ assert.equal(observationReady(overviewSnapshot,overviewQuery),true);
+ assert.equal(canRenderProgressively(overviewSnapshot,overviewQuery),true);
 });

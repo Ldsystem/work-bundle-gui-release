@@ -5,6 +5,7 @@ import {formatTimestamp} from '../format.ts';
 import {statusTone} from './dashboard/display.ts';
 import {Badge, Chip, type Tone} from './viz/Badge.tsx';
 import {Copyable} from './viz/Copy.tsx';
+import {TruthBasisVisual} from './TruthBasisVisual.tsx';
 
 export const ORCHESTRATION_ARTIFACT_FAMILIES = [
   'specification-v3',
@@ -711,6 +712,9 @@ export function StructuredValue({
   }
 
   if (isRecord(value)) {
+    if (fieldKey === 'truth_basis') {
+      return <TruthBasisVisual data={value} formatLabel={formatFieldLabel} />;
+    }
     if ((fieldKey === 'business_flow' || fieldKey === 'implementation_flow') && Array.isArray(value.nodes)) {
       return <FlowSummaryView flow={value} depth={depth} ancestors={ancestors} />;
     }
@@ -838,21 +842,37 @@ export function StructuredYamlView({
         </p>
       ) : (
         <div className="structured-yaml-sections">
-          {sections.map(section => (
-            <article key={section.id} className="structured-yaml-section" data-section-id={section.id}>
-              <h4 className="structured-section-heading">{section.title}</h4>
-              <dl className="structured-kv">
-                {section.fields.map(field => (
-                  <div key={field.key} className="structured-kv-row" data-field-key={field.key}>
-                    <dt>{field.label}</dt>
-                    <dd>
-                      <StructuredValue value={field.value} fieldKey={field.key} depth={0} ancestors={[parsed.data]} />
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </article>
-          ))}
+          {sections.map(section => {
+            const singleField = section.fields.length === 1 ? section.fields[0] : null;
+            const isTruthBasisSection =
+              singleField !== null && singleField.key === 'truth_basis' && isRecord(singleField.value);
+            return (
+              <article
+                key={section.id}
+                className={`structured-yaml-section${isTruthBasisSection ? ' is-graphic-section' : ''}`}
+                data-section-id={section.id}
+              >
+                <h4 className="structured-section-heading">{section.title}</h4>
+                {isTruthBasisSection ? (
+                  <TruthBasisVisual
+                    data={singleField.value as Record<string, unknown>}
+                    formatLabel={formatFieldLabel}
+                  />
+                ) : (
+                  <dl className="structured-kv">
+                    {section.fields.map(field => (
+                      <div key={field.key} className="structured-kv-row" data-field-key={field.key}>
+                        <dt>{field.label}</dt>
+                        <dd>
+                          <StructuredValue value={field.value} fieldKey={field.key} depth={0} ancestors={[parsed.data]} />
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </article>
+            );
+          })}
         </div>
       )}
     </section>

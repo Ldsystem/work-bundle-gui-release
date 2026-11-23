@@ -53,6 +53,7 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
   debounceMs:options.watchDebounceMs??250,
   onInvalidate(event,subscriberIds){
    if(disposed)return;
+   facade.reader.invalidate(event.workspaceId);
    for(const clientId of subscriberIds){
     if(!connectionAuthenticated({clientId})){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true);continue;}
     io.sockets.sockets.get(clientId)?.emit('workspace:invalidated',event);

@@ -100,3 +100,8 @@ export function observationReady(snapshot:Snapshot|null,query:BrowserObservation
  const kind=workspace.projection;
  return kind==='detail'||(query.detail!==true&&snapshot.request.operation===query.operation);
 }
+
+export function canRenderProgressively(snapshot:Snapshot|null,query:BrowserObservation):boolean{
+ if(observationReady(snapshot,query))return true;
+ return query.view==='workspace'&&query.operation==='overview'&&!!snapshot?.workspaces.some(w=>w.id===query.workspaceId&&w.available&&(w.projection==='summary'||w.projection==='overview'||w.projection==='detail'));
+}
