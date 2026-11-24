@@ -10,12 +10,18 @@ import {
 import {ChevronRight, Maximize2, Minimize2} from 'lucide-react';
 import type {FlowNode, FlowProjection} from '../../../shared/semantic-flows.ts';
 import {
+  attachFlowBranches,
   EDGE_LABEL_BOX,
   layoutSemanticFlow,
   roundedOrthogonalPath,
   type FlowLayout,
 } from '../../semanticFlowLayout.ts';
-import type {NodeAttributeBadge, ResolvedNodeAttributes} from '../../specFlowModel.ts';
+import {
+  resolveBranchItemsForBadge,
+  type FlowBranchItem,
+  type NodeAttributeBadge,
+  type ResolvedNodeAttributes,
+} from '../../specFlowModel.ts';
 import {Clip} from '../viz/Clip.tsx';
 
 interface Props {
@@ -24,6 +30,8 @@ interface Props {
   busy: boolean;
   focused?: boolean;
   nodeAttributes?: ReadonlyMap<string, ResolvedNodeAttributes>;
+  initialLayout?: FlowLayout;
+  initialExpandedBadges?: ReadonlySet<string>;
   onSelect: (id: string) => void;
   onBrowse: (id: string) => void;
 }
@@ -120,18 +128,103 @@ const kindLabel = (n: FlowNode, view: FlowProjection['scope']['view'], attrs?: R
   return n.kind ?? (view === 'business' ? 'Behavior' : 'Approach');
 };
 
-function NodeAttributePills({badges}: {badges: readonly NodeAttributeBadge[]}) {
+export function branchBadgeCompositeKey(nodeId: string, badgeKey: string): string {
+  return `${nodeId}::${badgeKey}`;
+}
+
+export function toggleBranchBadgeKeys(
+  current: ReadonlySet<string>,
+  nodeId: string,
+  badgeKeys: readonly string[],
+): Set<string> {
+  const next = new Set(current);
+  const keys = badgeKeys.map(k => branchBadgeCompositeKey(nodeId, k));
+  const allOpen = keys.length > 0 && keys.every(k => next.has(k));
+  for (const key of keys) {
+    if (allOpen) next.delete(key);
+    else next.add(key);
+  }
+  return next;
+}
+
+export function NodeAttributePills({
+  badges,
+  nodeId,
+  expandedBadges,
+  onToggleBadges,
+}: {
+  badges: readonly NodeAttributeBadge[];
+  nodeId?: string;
+  expandedBadges?: ReadonlySet<string>;
+  onToggleBadges?: (nodeId: string, badgeKeys: readonly string[]) => void;
+}) {
   if (!badges.length) return null;
   const visible = badges.slice(0, 4);
-  const overflow = badges.length - visible.length;
+  const overflow = badges.slice(4);
+  const interactive = Boolean(onToggleBadges && nodeId);
+  const overflowKeys = overflow.map(b => b.key);
+  const overflowLabels = overflow.map(b => b.label).join(', ');
+  const allOverflowActive =
+    interactive &&
+    overflowKeys.length > 0 &&
+    overflowKeys.every(k => expandedBadges?.has(branchBadgeCompositeKey(nodeId!, k)));
+
+  const stopKeys = (e: {key: string; stopPropagation: () => void}) => {
+    if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+  };
+
   return (
     <div className="flow-node-attrs">
-      {visible.map(badge => (
-        <span key={badge.key} className={`flow-node-attr-pill tone-${badge.tone}`}>
-          {badge.label}
-        </span>
-      ))}
-      {overflow > 0 && <span className="flow-node-attr-pill tone-muted">+{overflow}</span>}
+      {visible.map(badge => {
+        if (!interactive) {
+          return (
+            <span key={badge.key} className={`flow-node-attr-pill tone-${badge.tone}`}>
+              {badge.label}
+            </span>
+          );
+        }
+        const active = expandedBadges?.has(branchBadgeCompositeKey(nodeId!, badge.key)) ?? false;
+        return (
+          <button
+            key={badge.key}
+            type="button"
+            className={`flow-node-attr-pill is-interactive tone-${badge.tone}` + (active ? ' is-active' : '')}
+            aria-pressed={active}
+            aria-label={`${active ? 'Hide' : 'Show'} ${badge.label} branch nodes`}
+            title={`${active ? 'Hide' : 'Show'} ${badge.label} as branch nodes`}
+            onPointerDown={e => e.stopPropagation()}
+            onClick={e => {
+              e.stopPropagation();
+              onToggleBadges!(nodeId!, [badge.key]);
+            }}
+            onKeyDown={stopKeys}
+            onKeyUp={stopKeys}
+          >
+            {badge.label}
+          </button>
+        );
+      })}
+      {overflow.length > 0 &&
+        (interactive ? (
+          <button
+            type="button"
+            className={'flow-node-attr-pill is-interactive tone-muted' + (allOverflowActive ? ' is-active' : '')}
+            aria-pressed={allOverflowActive}
+            aria-label={`${allOverflowActive ? 'Hide' : 'Show'} ${overflowLabels} branch nodes`}
+            title={`${allOverflowActive ? 'Hide' : 'Show'} ${overflowLabels} as branch nodes`}
+            onPointerDown={e => e.stopPropagation()}
+            onClick={e => {
+              e.stopPropagation();
+              onToggleBadges!(nodeId!, overflowKeys);
+            }}
+            onKeyDown={stopKeys}
+            onKeyUp={stopKeys}
+          >
+            +{overflow.length}
+          </button>
+        ) : (
+          <span className="flow-node-attr-pill tone-muted">+{overflow.length}</span>
+        ))}
     </div>
   );
 }
@@ -142,17 +235,24 @@ export function SemanticFlow({
   busy,
   focused = false,
   nodeAttributes,
+  initialLayout,
+  initialExpandedBadges,
   onSelect,
   onBrowse,
 }: Props) {
-  const [arranged, setArranged] = useState<{projection: FlowProjection; scopeKey: string; layout: FlowLayout} | null>(null);
+  const scopeKey = flowGraphScopeKey(p);
+  const [arranged, setArranged] = useState<{projection: FlowProjection; scopeKey: string; layout: FlowLayout} | null>(() =>
+    initialLayout ? {projection: p, scopeKey, layout: initialLayout} : null,
+  );
   const [error, setError] = useState('');
   const [mode, setMode] = useState<'graph' | 'list'>('graph');
   const [zoom, setZoom] = useState(1);
   const [expanded, setExpanded] = useState(false);
   const [hoveredId, setHoveredId] = useState('');
+  const [hoveredBranch, setHoveredBranch] = useState<{id: string; parentNodeId: string} | null>(null);
+  const [expandedBadges, setExpandedBadges] = useState<Set<string>>(() => new Set(initialExpandedBadges ?? []));
+  const [expandedBranchId, setExpandedBranchId] = useState('');
   const [panning, setPanning] = useState(false);
-  const scopeKey = flowGraphScopeKey(p);
   // Keep the previous layout visible during same-scope revision updates so the canvas never blanks.
   const layout = arranged && (arranged.projection === p || arranged.scopeKey === scopeKey) ? arranged.layout : null;
   const viewport = useRef<HTMLDivElement>(null);
@@ -162,10 +262,50 @@ export function SemanticFlow({
   zoomRef.current = zoom;
   const pendingZoomAnchorRef = useRef<{graphX: number; graphY: number; clientX: number; clientY: number} | null>(null);
   const prevExpandedRef = useRef(expanded);
+  const initializedScopeRef = useRef(scopeKey);
   const fittedViewKey = useRef('');
   const marker = useId().replaceAll(':', '');
   const activeMarker = marker + '-active';
   const panRef = useRef<{startX: number; startY: number; scrollLeft: number; scrollTop: number} | null>(null);
+
+  useEffect(() => {
+    if (initializedScopeRef.current === scopeKey) return;
+    initializedScopeRef.current = scopeKey;
+    setExpandedBadges(new Set());
+    setExpandedBranchId('');
+    setHoveredBranch(null);
+  }, [scopeKey]);
+
+  const branchesByParentId = useMemo(() => {
+    const map = new Map<string, FlowBranchItem[]>();
+    if (!nodeAttributes || expandedBadges.size === 0) return map;
+    for (const node of p.nodes) {
+      const attrs = nodeAttributes.get(node.id);
+      if (!attrs) continue;
+      const items: FlowBranchItem[] = [];
+      for (const badge of attrs.badges) {
+        if (expandedBadges.has(branchBadgeCompositeKey(node.id, badge.key))) {
+          items.push(...resolveBranchItemsForBadge(node.id, badge.key, attrs, node));
+        }
+      }
+      if (items.length > 0) map.set(node.id, items);
+    }
+    return map;
+  }, [p.nodes, nodeAttributes, expandedBadges]);
+
+  const displayLayout = useMemo(
+    () => (layout ? attachFlowBranches(layout, branchesByParentId, expandedBranchId) : null),
+    [layout, branchesByParentId, expandedBranchId],
+  );
+
+  const handleToggleBadges = (nodeId: string, badgeKeys: readonly string[]) => {
+    setExpandedBadges(prev => toggleBranchBadgeKeys(prev, nodeId, badgeKeys));
+    setExpandedBranchId(curr => {
+      if (!curr) return '';
+      const prefixList = badgeKeys.map(k => `${nodeId}::${k}::`);
+      return prefixList.some(prefix => curr.startsWith(prefix)) ? '' : curr;
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -253,18 +393,19 @@ export function SemanticFlow({
       raf2 = requestAnimationFrame(() => {
         const el = viewport.current;
         if (!el) return;
+        const target = displayLayout ?? layout;
         const vw = Math.max(1, el.clientWidth - 48);
         const vh = el.clientHeight > 48 ? Math.max(1, el.clientHeight - 48) : undefined;
-        setZoom(initialGraphZoom(vw, layout.width, vh, layout.height));
+        setZoom(initialGraphZoom(vw, target.width, vh, target.height));
       });
     });
     return () => {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [expanded, layout]);
+  }, [expanded, layout, displayLayout]);
 
-  const focusId = hoveredId || selectedId;
+  const focusId = hoveredBranch?.parentNodeId || hoveredId || selectedId;
   const {connectedEdges, connectedNodes} = useMemo(() => {
     const edges = new Set<string>();
     const nodes = new Set<string>();
@@ -283,7 +424,7 @@ export function SemanticFlow({
   const title = (id: string) => p.nodes.find(n => n.id === id)?.title ?? id;
 
   const startPan = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest('.flow-node,button,a')) return;
+    if (e.button !== 0 || (e.target as HTMLElement).closest('.flow-node,.flow-branch-node,button,a')) return;
     const el = viewport.current;
     if (!el) return;
     panRef.current = {startX: e.clientX, startY: e.clientY, scrollLeft: el.scrollLeft, scrollTop: el.scrollTop};
@@ -325,6 +466,23 @@ export function SemanticFlow({
         </div>
         <span className="flow-scope muted">
           <b className="mono">{p.nodes.length}</b> nodes · <b className="mono">{p.relations.length}</b> relations
+          {displayLayout && displayLayout.branches.length > 0 && (
+            <>
+              {' '}
+              · <b className="mono">{displayLayout.branches.length}</b> expanded
+              <button
+                type="button"
+                className="link-button flow-collapse-branches"
+                onClick={() => {
+                  setExpandedBadges(new Set());
+                  setExpandedBranchId('');
+                  setHoveredBranch(null);
+                }}
+              >
+                Collapse all
+              </button>
+            </>
+          )}
           {partial && (
             <>
               {' '}
@@ -371,13 +529,13 @@ export function SemanticFlow({
           onPointerUp={endPan}
           onPointerCancel={endPan}
         >
-          {layout ? (
+          {displayLayout ? (
             <div className="flow-canvas-inner">
               <svg
                 ref={svgRef}
-                width={layout.width * zoom}
-                height={layout.height * zoom}
-                viewBox={`0 0 ${layout.width} ${layout.height}`}
+                width={displayLayout.width * zoom}
+                height={displayLayout.height * zoom}
+                viewBox={`0 0 ${displayLayout.width} ${displayLayout.height}`}
                 role="group"
                 aria-label="Directed semantic graph"
               >
@@ -389,7 +547,7 @@ export function SemanticFlow({
                     <path d="M 1 1.5 L 8.2 4.5 L 1 7.5 Z" fill="var(--accent)" />
                   </marker>
                 </defs>
-                {layout.edges.map(edge => {
+                {displayLayout.edges.map(edge => {
                   const active = connectedEdges.has(edge.relation.id);
                   const dim = !!focusId && !active;
                   return (
@@ -433,7 +591,21 @@ export function SemanticFlow({
                     </g>
                   );
                 })}
-                {layout.nodes.map(({node: n, x, y, width, height}) => {
+                {displayLayout.branchEdges.map(be => {
+                  const active = hoveredBranch ? hoveredBranch.id === be.branchId : !!focusId && be.parentNodeId === focusId;
+                  const dim = hoveredBranch ? hoveredBranch.id !== be.branchId : !!focusId && be.parentNodeId !== focusId;
+                  const endPt = be.points[be.points.length - 1];
+                  return (
+                    <g
+                      key={be.id}
+                      className={'flow-branch-edge tone-' + be.tone + (active ? ' is-active' : '') + (dim ? ' is-dimmed' : '')}
+                    >
+                      <path d={roundedOrthogonalPath(be.points, 8)} fill="none" />
+                      {endPt && <circle cx={endPt.x} cy={endPt.y} r="3" />}
+                    </g>
+                  );
+                })}
+                {displayLayout.nodes.map(({node: n, x, y, width, height}) => {
                   const attrs = nodeAttributes?.get(n.id);
                   const tone = kindTone(n, attrs);
                   const selected = selectedId === n.id;
@@ -489,7 +661,65 @@ export function SemanticFlow({
                           </div>
                           <strong>{n.title}</strong>
                           <span className="flow-node-summary">{n.summary}</span>
-                          {attrs && <NodeAttributePills badges={attrs.badges} />}
+                          {attrs && (
+                            <NodeAttributePills
+                              badges={attrs.badges}
+                              nodeId={n.id}
+                              expandedBadges={expandedBadges}
+                              onToggleBadges={handleToggleBadges}
+                            />
+                          )}
+                        </div>
+                      </foreignObject>
+                    </g>
+                  );
+                })}
+                {displayLayout.branches.map(({item, x, y, width, height, expanded: isExpanded}) => {
+                  const dim = hoveredBranch ? hoveredBranch.id !== item.id : !!focusId && item.parentNodeId !== focusId;
+                  return (
+                    <g
+                      key={item.id}
+                      className={
+                        'flow-branch-node tone-' +
+                        item.tone +
+                        (isExpanded ? ' is-expanded' : '') +
+                        (dim ? ' is-dimmed' : '')
+                      }
+                      transform={`translate(${x},${y})`}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isExpanded}
+                      aria-label={`${item.kindLabel}${item.code ? ' ' + item.code : ''}: ${item.title}`}
+                      onMouseEnter={() => setHoveredBranch({id: item.id, parentNodeId: item.parentNodeId})}
+                      onMouseLeave={() => setHoveredBranch(curr => (curr?.id === item.id ? null : curr))}
+                      onClick={() => setExpandedBranchId(curr => (curr === item.id ? '' : item.id))}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') setExpandedBranchId(curr => (curr === item.id ? '' : item.id));
+                        if (e.key === ' ') e.preventDefault();
+                      }}
+                      onKeyUp={e => {
+                        if (e.key === ' ') {
+                          e.preventDefault();
+                          setExpandedBranchId(curr => (curr === item.id ? '' : item.id));
+                        }
+                      }}
+                    >
+                      <rect className="flow-branch-box" width={width} height={height} rx="9" />
+                      <rect className="flow-branch-stripe" x="1" y="7" width="3.5" height={height - 14} rx="1.75" />
+                      <foreignObject x="12" y="8" width={width - 22} height={height - 16}>
+                        <div className={'flow-branch-content' + (item.summary ? '' : ' no-summary')}>
+                          <div className="flow-branch-head">
+                            <span className="flow-branch-kind">{item.kindLabel}</span>
+                            {item.code && <span className="flow-branch-code mono">{item.code}</span>}
+                          </div>
+                          <span className="flow-branch-title" title={item.title}>
+                            {item.title}
+                          </span>
+                          {item.summary && (
+                            <span className="flow-branch-summary" title={item.summary}>
+                              {item.summary}
+                            </span>
+                          )}
                         </div>
                       </foreignObject>
                     </g>

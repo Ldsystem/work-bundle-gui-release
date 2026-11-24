@@ -1,6 +1,6 @@
 import type {ELK, ElkNode} from 'elkjs/lib/elk-api.js';
 import type {FlowNode, FlowProjection, FlowRelation} from '../shared/semantic-flows.ts';
-import type {ResolvedNodeAttributes} from './specFlowModel.ts';
+import type {FlowBranchItem, ResolvedNodeAttributes} from './specFlowModel.ts';
 
 export const EDGE_LABEL_BOX = {
   width: 156,
@@ -14,6 +14,17 @@ export const FLOW_GEOMETRY = {
   padding: 36,
   columnGap: 76,
   rowGap: 68,
+} as const;
+
+export const BRANCH_GEOMETRY = {
+  indent: 34,
+  trunkOffset: 16,
+  topGap: 18,
+  itemGap: 12,
+  compactHeight: 78,
+  detailedHeight: 98,
+  maxExpandedHeight: 260,
+  rowClearance: 40,
 } as const;
 
 export interface FlowPosition {
@@ -35,6 +46,28 @@ export interface FlowLayout {
   height: number;
   nodes: FlowPosition[];
   edges: FlowEdge[];
+}
+
+export interface FlowBranchPosition {
+  item: FlowBranchItem;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  expanded: boolean;
+}
+
+export interface FlowBranchEdge {
+  id: string;
+  parentNodeId: string;
+  branchId: string;
+  tone: FlowBranchItem['tone'];
+  points: {x: number; y: number}[];
+}
+
+export interface FlowLayoutWithBranches extends FlowLayout {
+  branches: FlowBranchPosition[];
+  branchEdges: FlowBranchEdge[];
 }
 
 /** Convert an orthogonal polyline into an SVG path string with smoothly rounded bends. */
@@ -317,5 +350,255 @@ export async function layoutSemanticFlow(
       paths: (e.sections ?? []).map(s => [s.startPoint, ...(s.bendPoints ?? []), s.endPoint]),
       ...(e.labels?.[0] ? {label: {x: e.labels[0].x ?? 0, y: e.labels[0].y ?? 0}} : {}),
     })),
+  };
+}
+
+function estimateBranchHeight(item: FlowBranchItem, expanded: boolean): number {
+  const baseHeight = item.summary ? BRANCH_GEOMETRY.detailedHeight : BRANCH_GEOMETRY.compactHeight;
+  if (!expanded) return baseHeight;
+  const titleLines = Math.max(1, Math.ceil(item.title.length / 32));
+  const summaryLines = item.summary ? Math.ceil(item.summary.length / 34) : 0;
+  const estimated = titleLines * 16 + (summaryLines > 0 ? summaryLines * 15 + 6 : 0) + 48;
+  return Math.max(baseHeight, Math.min(BRANCH_GEOMETRY.maxExpandedHeight, estimated));
+}
+
+function overlapsHorizontally(a: FlowPosition, b: FlowPosition): boolean {
+  return !(a.x + a.width <= b.x || b.x + b.width <= a.x);
+}
+
+/**
+ * Pure synchronous post-layout decorator that attaches derived attribute branch cards directly
+ * beneath each parent node, shifts lower row/band nodes to preserve vertical clearance, and
+ * keeps cross-row connectors clear of expanded branch columns.
+ */
+export function attachFlowBranches(
+  baseLayout: FlowLayout,
+  branchesByParentId: ReadonlyMap<string, readonly FlowBranchItem[]>,
+  expandedBranchId = '',
+): FlowLayoutWithBranches {
+  const hasAnyBranches =
+    baseLayout.nodes.length > 0 &&
+    baseLayout.nodes.some(n => (branchesByParentId.get(n.node.id)?.length ?? 0) > 0);
+  if (!hasAnyBranches) {
+    return {...baseLayout, branches: [], branchEdges: []};
+  }
+
+  // 1. Precompute branch heights per parent node present in baseLayout
+  const branchHeightsByParent = new Map<string, {item: FlowBranchItem; height: number; expanded: boolean}[]>();
+  const branchExtentByParent = new Map<string, number>();
+  for (const pos of baseLayout.nodes) {
+    const items = branchesByParentId.get(pos.node.id);
+    if (!items || !items.length) continue;
+    const measured = items.map(item => {
+      const expanded = item.id === expandedBranchId;
+      return {item, height: estimateBranchHeight(item, expanded), expanded};
+    });
+    const totalHeight =
+      BRANCH_GEOMETRY.topGap +
+      measured.reduce((sum, entry) => sum + entry.height, 0) +
+      Math.max(0, measured.length - 1) * BRANCH_GEOMETRY.itemGap;
+    branchHeightsByParent.set(pos.node.id, measured);
+    branchExtentByParent.set(pos.node.id, totalHeight);
+  }
+
+  // 2. Partition nodes into horizontal Y-bands (preventing same-column X-overlapping nodes from sharing a band)
+  const sortedNodes = [...baseLayout.nodes].sort((a, b) => a.y - b.y || a.x - b.x);
+  const bands: FlowPosition[][] = [];
+  let bandMaxBottom = -Infinity;
+  for (const pos of sortedNodes) {
+    const currentBand = bands[bands.length - 1];
+    if (
+      currentBand &&
+      pos.y < bandMaxBottom &&
+      !currentBand.some(existing => overlapsHorizontally(existing, pos))
+    ) {
+      currentBand.push(pos);
+      bandMaxBottom = Math.max(bandMaxBottom, pos.y + pos.height);
+    } else {
+      bands.push([pos]);
+      bandMaxBottom = pos.y + pos.height;
+    }
+  }
+
+  // 3. Compute downward band shifts from upper-band branch extents
+  const bandIndexById = new Map<string, number>();
+  const bandMinTop: number[] = [];
+  const bandUnshiftedMaxBottom: number[] = [];
+  bands.forEach((band, idx) => {
+    let minTop = Infinity;
+    let maxBottom = -Infinity;
+    for (const pos of band) {
+      bandIndexById.set(pos.node.id, idx);
+      minTop = Math.min(minTop, pos.y);
+      const extra = branchExtentByParent.get(pos.node.id) ?? 0;
+      maxBottom = Math.max(maxBottom, pos.y + pos.height + extra);
+    }
+    bandMinTop.push(minTop);
+    bandUnshiftedMaxBottom.push(maxBottom);
+  });
+
+  const bandShift = new Array<number>(bands.length).fill(0);
+  for (let b = 1; b < bands.length; b++) {
+    const neededTop = bandUnshiftedMaxBottom[b - 1] + bandShift[b - 1] + BRANCH_GEOMETRY.rowClearance;
+    bandShift[b] = Math.max(bandShift[b - 1], neededTop - bandMinTop[b]);
+  }
+
+  // 4. Shift primary nodes
+  const origNodeById = new Map(baseLayout.nodes.map(n => [n.node.id, n]));
+  const shiftById = new Map<string, number>();
+  const shiftedNodes: FlowPosition[] = baseLayout.nodes.map(pos => {
+    const b = bandIndexById.get(pos.node.id) ?? 0;
+    const shift = bandShift[b] ?? 0;
+    shiftById.set(pos.node.id, shift);
+    return {...pos, y: pos.y + shift};
+  });
+  const shiftedNodeById = new Map(shiftedNodes.map(n => [n.node.id, n]));
+
+  // 5. Place derived branch cards & L-shaped elbow connectors beneath each parent
+  const branches: FlowBranchPosition[] = [];
+  const branchEdges: FlowBranchEdge[] = [];
+  for (const parent of shiftedNodes) {
+    const entries = branchHeightsByParent.get(parent.node.id);
+    if (!entries || !entries.length) continue;
+    const trunkX = parent.x + BRANCH_GEOMETRY.trunkOffset;
+    const branchX = parent.x + BRANCH_GEOMETRY.indent;
+    const branchWidth = Math.max(120, parent.width - BRANCH_GEOMETRY.indent);
+    const parentBottomY = parent.y + parent.height;
+    let cursorY = parentBottomY + BRANCH_GEOMETRY.topGap;
+    for (const entry of entries) {
+      branches.push({
+        item: entry.item,
+        x: branchX,
+        y: cursorY,
+        width: branchWidth,
+        height: entry.height,
+        expanded: entry.expanded,
+      });
+      const midY = cursorY + entry.height / 2;
+      branchEdges.push({
+        id: `branch-edge-${entry.item.id}`,
+        parentNodeId: parent.node.id,
+        branchId: entry.item.id,
+        tone: entry.item.tone,
+        points: [
+          {x: trunkX, y: parentBottomY},
+          {x: trunkX, y: midY},
+          {x: branchX, y: midY},
+        ],
+      });
+      cursorY += entry.height + BRANCH_GEOMETRY.itemGap;
+    }
+  }
+
+  // 6. Shift primary edges and route around expanded branch columns when exiting downwards across bands
+  const edges: FlowEdge[] = baseLayout.edges.map(edge => {
+    const srcShift = shiftById.get(edge.relation.source_id) ?? 0;
+    const dstShift = shiftById.get(edge.relation.target_id) ?? 0;
+    const origSrc = origNodeById.get(edge.relation.source_id);
+    const shiftedSrc = shiftedNodeById.get(edge.relation.source_id);
+    const shiftedDst = shiftedNodeById.get(edge.relation.target_id);
+    const srcHasBranches = (branchExtentByParent.get(edge.relation.source_id) ?? 0) > 0;
+    const firstPt = edge.paths[0]?.[0];
+    const exitsDownwards = origSrc && firstPt ? firstPt.y >= origSrc.y + origSrc.height - 2 : false;
+
+    if (srcShift !== dstShift && srcHasBranches && exitsDownwards && shiftedSrc && shiftedDst) {
+      const detourX = shiftedSrc.x + shiftedSrc.width + 24;
+      const startY = shiftedSrc.y + shiftedSrc.height / 2;
+      const approachY = shiftedDst.y - 20;
+      const targetCenterX = shiftedDst.x + shiftedDst.width / 2;
+      const detourPath = [
+        {x: shiftedSrc.x + shiftedSrc.width, y: startY},
+        {x: detourX, y: startY},
+        {x: detourX, y: approachY},
+        {x: targetCenterX, y: approachY},
+        {x: targetCenterX, y: shiftedDst.y},
+      ];
+      const label = edge.label
+        ? {
+            x: detourX - EDGE_LABEL_BOX.width / 2,
+            y: (startY + approachY) / 2 - EDGE_LABEL_BOX.height / 2,
+          }
+        : undefined;
+      return {
+        relation: edge.relation,
+        paths: [detourPath],
+        ...(label ? {label} : {}),
+      };
+    }
+
+    if (srcShift === dstShift) {
+      return {
+        relation: edge.relation,
+        paths: edge.paths.map(pts => pts.map(pt => ({x: pt.x, y: pt.y + srcShift}))),
+        ...(edge.label ? {label: {x: edge.label.x, y: edge.label.y + srcShift}} : {}),
+      };
+    }
+
+    const paths = edge.paths.map(pts => {
+      if (!pts.length) return [];
+      const origStartY = pts[0].y;
+      const origEndY = pts[pts.length - 1].y;
+      return pts.map((pt, i) => {
+        if (i === 0) return {x: pt.x, y: pt.y + srcShift};
+        if (i === pts.length - 1) return {x: pt.x, y: pt.y + dstShift};
+        const useSrc = Math.abs(pt.y - origStartY) <= Math.abs(pt.y - origEndY);
+        return {x: pt.x, y: pt.y + (useSrc ? srcShift : dstShift)};
+      });
+    });
+
+    const firstShifted = paths[0];
+    const label = edge.label
+      ? firstShifted && firstShifted.length >= 2
+        ? {
+            x: edge.label.x,
+            y: (firstShifted[0].y + firstShifted[firstShifted.length - 1].y) / 2 - EDGE_LABEL_BOX.height / 2,
+          }
+        : {x: edge.label.x, y: edge.label.y + srcShift}
+      : undefined;
+
+    return {
+      relation: edge.relation,
+      paths,
+      ...(label ? {label} : {}),
+    };
+  });
+
+  // 7. Recompute SVG bounds across all shifted primary nodes, branch cards, edge points, and edge labels
+  let maxX = 0;
+  let maxY = 0;
+  for (const n of shiftedNodes) {
+    maxX = Math.max(maxX, n.x + n.width);
+    maxY = Math.max(maxY, n.y + n.height);
+  }
+  for (const b of branches) {
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  for (const e of edges) {
+    for (const pts of e.paths) {
+      for (const pt of pts) {
+        maxX = Math.max(maxX, pt.x);
+        maxY = Math.max(maxY, pt.y);
+      }
+    }
+    if (e.label) {
+      maxX = Math.max(maxX, e.label.x + EDGE_LABEL_BOX.width);
+      maxY = Math.max(maxY, e.label.y + EDGE_LABEL_BOX.height);
+    }
+  }
+  for (const be of branchEdges) {
+    for (const pt of be.points) {
+      maxX = Math.max(maxX, pt.x);
+      maxY = Math.max(maxY, pt.y);
+    }
+  }
+
+  return {
+    width: Math.max(baseLayout.width, maxX + FLOW_GEOMETRY.padding),
+    height: Math.max(baseLayout.height, maxY + FLOW_GEOMETRY.padding),
+    nodes: shiftedNodes,
+    edges,
+    branches,
+    branchEdges,
   };
 }

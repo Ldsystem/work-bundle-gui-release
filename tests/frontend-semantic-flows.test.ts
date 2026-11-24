@@ -6,12 +6,17 @@ import {FlowReadSlot,mergeFlowPage,flowDiagnosticMessage} from '../src/semanticF
 import {
   FLOW_ZOOM_MAX,
   FLOW_ZOOM_MIN,
+  NodeAttributePills,
   SemanticFlow,
+  branchBadgeCompositeKey,
   fitGraphZoom,
   flowGraphViewKey,
   initialGraphZoom,
+  toggleBranchBadgeKeys,
   wheelZoomStep,
 } from '../src/components/flows/SemanticFlow.tsx';
+import {layoutSemanticFlow} from '../src/semanticFlowLayout.ts';
+import {resolveBranchItemsForBadge, type ResolvedNodeAttributes} from '../src/specFlowModel.ts';
 import {reconcileFlowGraph,sameFlowProjection,isDetailGenerationConflict} from '../src/components/flows/SemanticFlowController.tsx';
 import {SemanticFlowDetail} from '../src/components/flows/SemanticFlowDetail.tsx';
 import {flowReferences} from '../server/semantic-flows.ts';
@@ -153,4 +158,119 @@ test('SemanticFlow hides zoom button cluster, exposes container expand toggle, a
  assert.doesNotMatch(embeddedHtml,/is-edge-to-edge/);
  assert.doesNotMatch(embeddedHtml,/is-floating/);
  assert.match(embeddedHtml,/class="icon-button flow-expand-button"/);
+});
+
+test('resolveBranchItemsForBadge extracts all node attribute categories cleanly without JSON dumps',()=>{
+ const attrs:ResolvedNodeAttributes={
+  obligations:[{id:'REQ-01',kind:'requirement',text:'Validate S7 offsets before write',source:'node'}],
+  decisions:[{id:'DEC-01',title:'Use LZ4 compression',rationale:'Reduce Kafka broker payload size',scope:'node'}],
+  authority:[{id:'AUTH-01',constraint:'Never mutate immutable Flyway migrations',path:'sql/V1__init.sql',source:'source_knowledge'}],
+  knowledge:[],
+  evidence:[],
+  questions:[{id:'Q-01',uncertainty:'Confirm SEQ block length',scope:'SEQ PLC',blocking:true,required_resolution:'Inspect DB412'}],
+  observations:[],
+  gaps:[{id:'GAP-01',kind:'behavior-correction',targets:[{kind:'node',ids:['n1']}],summary:'Retry dead-letter batches',obligation_ids:['REQ-01']}],
+  references:[],
+  unresolvedIds:[],
+  ioItems:[{direction:'input',description:'Raw PLC frame',fromNodeId:'collector'},{direction:'output',id:'out-1',description:'Decoded struct event'}],
+  specNodeLinks:['imp-decoder'],
+  planMeta:{
+   kind:'outcome',
+   essentialChecks:['Run tsc --noEmit'],
+   optionalDiagnostics:[],
+   stoppingConditions:['Escalate on schema mismatch'],
+   outcome:{summary:'Stage 8A complete',controller_assessment:'Accepted after verification',validation_outcomes:['142 tests pass']},
+  },
+  badges:[],
+ };
+ assert.equal(resolveBranchItemsForBadge('n1','reqs',attrs)[0].kindLabel,'Requirement');
+ assert.equal(resolveBranchItemsForBadge('n1','decs',attrs)[0].summary,'Reduce Kafka broker payload size');
+ assert.equal(resolveBranchItemsForBadge('n1','auth',attrs)[0].summary,'sql/V1__init.sql');
+ assert.equal(resolveBranchItemsForBadge('n1','gaps',attrs)[0].kindLabel,'Behavior gap');
+ assert.equal(resolveBranchItemsForBadge('n1','blocking-q',attrs)[0].kindLabel,'Blocking Q');
+ assert.equal(resolveBranchItemsForBadge('n1','questions',attrs)[0].kindLabel,'Blocking Q');
+ assert.equal(resolveBranchItemsForBadge('n1','io',attrs).length,2);
+ assert.equal(resolveBranchItemsForBadge('n1','spec-links',attrs)[0].code,'imp-decoder');
+ assert.equal(resolveBranchItemsForBadge('n1','checks',attrs)[0].code,'CHK-1');
+ assert.equal(resolveBranchItemsForBadge('n1','stops',attrs)[0].code,'STOP-1');
+ assert.equal(resolveBranchItemsForBadge('n1','outcome',attrs).length,3);
+ const goalAttrs:ResolvedNodeAttributes={
+  ...attrs,
+  planMeta:{kind:'goal',sourceSpecId:null,scope:{write:['src/SemanticFlow.tsx']}},
+ };
+ assert.equal(resolveBranchItemsForBadge('goal','write-scope',goalAttrs)[0].kindLabel,'Write target');
+});
+
+test('toggleBranchBadgeKeys toggles individual badges and multi-badge overflow groups on and off',()=>{
+ const first=toggleBranchBadgeKeys(new Set(),'n1',['reqs']);
+ assert.equal(first.has(branchBadgeCompositeKey('n1','reqs')),true);
+ const toggledOff=toggleBranchBadgeKeys(first,'n1',['reqs']);
+ assert.equal(toggledOff.has(branchBadgeCompositeKey('n1','reqs')),false);
+
+ const partialOverflow=new Set([branchBadgeCompositeKey('n1','blocking-q')]);
+ const openAll=toggleBranchBadgeKeys(partialOverflow,'n1',['blocking-q','io']);
+ assert.equal(openAll.has(branchBadgeCompositeKey('n1','blocking-q')),true);
+ assert.equal(openAll.has(branchBadgeCompositeKey('n1','io')),true);
+ const closeAll=toggleBranchBadgeKeys(openAll,'n1',['blocking-q','io']);
+ assert.equal(closeAll.has(branchBadgeCompositeKey('n1','blocking-q')),false);
+ assert.equal(closeAll.has(branchBadgeCompositeKey('n1','io')),false);
+});
+
+test('SemanticFlow renders interactive attribute toggle pills and derived branch nodes without nesting list buttons',async()=>{
+ const projection=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
+ const targetId=projection.nodes[0].id;
+ const sampleAttrs:ResolvedNodeAttributes={
+  obligations:[{id:'REQ-1',kind:'requirement',text:'Requirement branch item',source:'node'}],
+  decisions:[{id:'DEC-1',title:'Decision branch item',rationale:'Decision rationale detail',scope:'node'}],
+  authority:[{id:'AUTH-1',constraint:'Authority branch constraint',source:'context'}],
+  knowledge:[],
+  evidence:[],
+  questions:[],
+  observations:[],
+  gaps:[{id:'GAP-1',kind:'behavior-correction',targets:[{kind:'node',ids:[targetId]}],summary:'Gap branch summary'}],
+  references:[],
+  ioItems:[{direction:'output',id:'OUT-1',description:'Overflow IO branch output'}],
+  unresolvedIds:[],
+  badges:[
+   {key:'reqs',label:'1 req',tone:'blue'},
+   {key:'decs',label:'1 dec',tone:'purple'},
+   {key:'auth',label:'1 auth',tone:'cyan'},
+   {key:'gaps',label:'1 gap',tone:'amber'},
+   {key:'io',label:'1 I/O',tone:'muted'},
+  ],
+ };
+ const nodeAttributes=new Map<string,ResolvedNodeAttributes>([[targetId,sampleAttrs]]);
+ const initialLayout=await layoutSemanticFlow(projection,nodeAttributes);
+ const closedHtml=renderToStaticMarkup(createElement(SemanticFlow,{
+  projection,
+  selectedId:'',
+  busy:false,
+  nodeAttributes,
+  initialLayout,
+  onSelect:()=>{},
+  onBrowse:()=>{},
+ }));
+ assert.match(closedHtml,/<button type="button" class="flow-node-attr-pill is-interactive tone-blue" aria-pressed="false" aria-label="Show 1 req branch nodes"/);
+ assert.match(closedHtml,/<button type="button" class="flow-node-attr-pill is-interactive tone-muted" aria-pressed="false" aria-label="Show 1 I\/O branch nodes"[^>]*>\+1<\/button>/);
+
+ const expandedHtml=renderToStaticMarkup(createElement(SemanticFlow,{
+  projection,
+  selectedId:'',
+  busy:false,
+  nodeAttributes,
+  initialLayout,
+  initialExpandedBadges:new Set([branchBadgeCompositeKey(targetId,'reqs'),branchBadgeCompositeKey(targetId,'io')]),
+  onSelect:()=>{},
+  onBrowse:()=>{},
+ }));
+ assert.match(expandedHtml,/aria-pressed="true" aria-label="Hide 1 req branch nodes"/);
+ assert.match(expandedHtml,/flow-branch-node tone-blue/);
+ assert.match(expandedHtml,/Requirement branch item/);
+ assert.match(expandedHtml,/Overflow IO branch output/);
+ assert.match(expandedHtml,/flow-collapse-branches/);
+
+ // List mode pills render non-interactive spans inside the outer selection button (never nested <button> elements)
+ const listPillsHtml=renderToStaticMarkup(createElement(NodeAttributePills,{badges:sampleAttrs.badges}));
+ assert.doesNotMatch(listPillsHtml,/<button/);
+ assert.match(listPillsHtml,/<span class="flow-node-attr-pill tone-blue">1 req<\/span>/);
 });

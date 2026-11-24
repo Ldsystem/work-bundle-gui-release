@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EDGE_LABEL_BOX, layoutSemanticFlow, roundedOrthogonalPath} from '../src/semanticFlowLayout.ts';
+import {EDGE_LABEL_BOX, attachFlowBranches, layoutSemanticFlow, roundedOrthogonalPath} from '../src/semanticFlowLayout.ts';
+import type {FlowBranchItem} from '../src/specFlowModel.ts';
 import {semanticExample} from './fixtures/semantic-flows.ts';
 import type {FlowProjection} from '../shared/semantic-flows.ts';
 
@@ -44,4 +45,60 @@ test('roundedOrthogonalPath emits straight 2-point segments and quadratic corner
  assert.equal(roundedOrthogonalPath([{x:0,y:0},{x:80,y:0}]),'M 0,0 L 80,0');
  const bent=roundedOrthogonalPath([{x:0,y:0},{x:50,y:0},{x:50,y:40},{x:100,y:40}],10);
  assert.match(bent,/^M 0,0 L 40,0 Q 50,0 50,10 L 50,30 Q 50,40 60,40 L 100,40$/);
+});
+test('attachFlowBranches returns empty branches on empty map and anchors multi-parent columns without overlap',async()=>{
+ const baseNodes=Array.from({length:3},(_,i)=>({id:`s${i}`,title:`Stage ${i}`,summary:`Summary ${i}`,repository_ids:[]}));
+ const baseRels=Array.from({length:2},(_,i)=>({id:`e${i}`,source_id:`s${i}`,target_id:`s${i+1}`,kind:'flow' as const,label:'next'}));
+ const baseLayout=await layoutSemanticFlow({nodes:baseNodes,relations:baseRels});
+ const empty=attachFlowBranches(baseLayout,new Map());
+ assert.equal(empty.branches.length,0);
+ assert.equal(empty.branchEdges.length,0);
+
+ const branchMap=new Map<string,FlowBranchItem[]>([
+  ['s0',[
+   {id:'s0::reqs::0',parentNodeId:'s0',badgeKey:'reqs',tone:'blue',kindLabel:'Requirement',code:'REQ-1',title:'Enforce idempotency',summary:''},
+   {id:'s0::decs::0',parentNodeId:'s0',badgeKey:'decs',tone:'purple',kindLabel:'Decision',code:'DEC-1',title:'Use Redis lock',summary:'Avoid duplicate dispatches during retries'},
+  ]],
+  ['s2',[
+   {id:'s2::auth::0',parentNodeId:'s2',badgeKey:'auth',tone:'cyan',kindLabel:'Authority',code:'AUTH-1',title:'Must validate schema before persistence',summary:'src/schema.ts'},
+  ]],
+ ]);
+ const withBranches=attachFlowBranches(baseLayout,branchMap);
+ assert.equal(withBranches.branches.length,3);
+ assert.equal(withBranches.branchEdges.length,3);
+ const allBoxes=[...withBranches.nodes,...withBranches.branches];
+ for(const branch of withBranches.branches){
+  const parent=withBranches.nodes.find(n=>n.node.id===branch.item.parentNodeId)!;
+  assert.ok(branch.x>parent.x&&branch.x+branch.width<=parent.x+parent.width);
+  assert.ok(branch.y>parent.y+parent.height);
+ }
+ for(let i=0;i<allBoxes.length;i++)for(const b of allBoxes.slice(i+1)){const a=allBoxes[i];assert.ok(a.x+a.width<=b.x||b.x+b.width<=a.x||a.y+a.height<=b.y||b.y+b.height<=a.y,'primary and branch boxes must not overlap');}
+});
+test('attachFlowBranches shifts lower serpentine rows, detours around expanded turn-source branches, and expands active card height',async()=>{
+ const nodes=Array.from({length:7},(_,i)=>({id:`n${i}`,title:`Node ${i}`,summary:`Summary ${i}`,repository_ids:[]}));
+ const relations=Array.from({length:6},(_,i)=>({id:`r${i}`,source_id:`n${i}`,target_id:`n${i+1}`,kind:'flow' as const,label:i===2?'turn':'next'}));
+ const layout=await layoutSemanticFlow({nodes,relations});
+ const longTitle='A'.repeat(160);
+ const longSummary='B'.repeat(140);
+ const branchMap=new Map<string,FlowBranchItem[]>([
+  ['n2',[
+   {id:'n2::reqs::0',parentNodeId:'n2',badgeKey:'reqs',tone:'blue',kindLabel:'Requirement',code:'REQ-2',title:longTitle,summary:longSummary},
+   {id:'n2::gaps::0',parentNodeId:'n2',badgeKey:'gaps',tone:'amber',kindLabel:'Behavior gap',code:'GAP-1',title:'Handle timeout path',summary:''},
+  ]],
+ ]);
+ const collapsed=attachFlowBranches(layout,branchMap);
+ const expanded=attachFlowBranches(layout,branchMap,'n2::reqs::0');
+ const n2=expanded.nodes.find(n=>n.node.id==='n2')!;
+ const n3=expanded.nodes.find(n=>n.node.id==='n3')!;
+ const baseN3=layout.nodes.find(n=>n.node.id==='n3')!;
+ assert.ok(n3.y>baseN3.y,'row 1 nodes should shift downward below row 0 branches');
+ const bCollapsed=collapsed.branches.find(b=>b.item.id==='n2::reqs::0')!;
+ const bExpanded=expanded.branches.find(b=>b.item.id==='n2::reqs::0')!;
+ assert.ok(bExpanded.expanded);
+ assert.ok(bExpanded.height>bCollapsed.height);
+ const turnEdge=expanded.edges.find(e=>e.relation.id==='r2')!;
+ assert.ok(turnEdge.paths[0].length===5,'turn edge from n2 with branches detours around right side of n2');
+ assert.ok(turnEdge.paths[0][1].x>n2.x+n2.width);
+ const allBoxes=[...expanded.nodes,...expanded.branches];
+ for(let i=0;i<allBoxes.length;i++)for(const b of allBoxes.slice(i+1)){const a=allBoxes[i];assert.ok(a.x+a.width<=b.x||b.x+b.width<=a.x||a.y+a.height<=b.y||b.y+b.height<=a.y,'expanded serpentine boxes must not overlap');}
 });

@@ -89,6 +89,24 @@ export type PlanNodeMeta =
       knowledgeDisposition?: Record<string, unknown>;
     };
 
+export interface ResolvedIoItem {
+  direction: 'input' | 'output';
+  id?: string;
+  description: string;
+  fromNodeId?: string;
+}
+
+export interface FlowBranchItem {
+  id: string;
+  parentNodeId: string;
+  badgeKey: string;
+  tone: BadgeTone;
+  kindLabel: string;
+  code?: string;
+  title: string;
+  summary: string;
+}
+
 export interface ResolvedNodeAttributes {
   obligations: ResolvedObligation[];
   authority: ResolvedAuthority[];
@@ -99,6 +117,7 @@ export interface ResolvedNodeAttributes {
   observations: FlowObservation[];
   gaps: FlowGap[];
   references: FlowEvidenceReference[];
+  ioItems?: ResolvedIoItem[];
   rationale?: string;
   alternatives?: string[];
   unresolvedIds: string[];
@@ -222,6 +241,249 @@ function normalizeFlowBasis(raw: unknown, fallbackRepos: string[], fallbackSumma
     summary: fallbackSummary,
     repository_ids: fallbackRepos,
   };
+}
+
+function collectIoItems(rawInputs: unknown, rawOutputs: unknown): ResolvedIoItem[] {
+  const items: ResolvedIoItem[] = [];
+  if (Array.isArray(rawInputs)) {
+    for (const rawIn of rawInputs) {
+      if (!isRecord(rawIn)) continue;
+      const description = asString(rawIn.description);
+      if (!description) continue;
+      const fromNodeId = isRecord(rawIn.from) ? asString(rawIn.from.node_id) : undefined;
+      items.push({direction: 'input', description, ...(fromNodeId ? {fromNodeId} : {})});
+    }
+  }
+  if (Array.isArray(rawOutputs)) {
+    for (const rawOut of rawOutputs) {
+      if (!isRecord(rawOut)) continue;
+      const description = asString(rawOut.description) ?? asString(rawOut.id);
+      if (!description) continue;
+      const id = asString(rawOut.id);
+      items.push({direction: 'output', ...(id ? {id} : {}), description});
+    }
+  }
+  return items;
+}
+
+function sentenceCaseKind(raw: string | undefined, fallback: string): string {
+  const clean = asString(raw);
+  if (!clean) return fallback;
+  const spaced = clean.replace(/[-_]+/g, ' ');
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function gapKindLabel(kind: FlowGap['kind'] | string | undefined): string {
+  switch (kind) {
+    case 'behavior-correction':
+      return 'Behavior gap';
+    case 'redundancy-reduction':
+      return 'Redundancy gap';
+    case 'node-or-branch-addition':
+      return 'Addition gap';
+    default:
+      return 'Gap';
+  }
+}
+
+/**
+ * Extracts derived branch card items for a single clicked attribute badge on a flowchart node.
+ * Keeps canonical node payloads untouched while surfacing underlying requirements, decisions,
+ * authority, gaps, questions, I/O contracts, and verification details directly on the canvas.
+ */
+export function resolveBranchItemsForBadge(
+  nodeId: string,
+  badgeKey: string,
+  attrs: ResolvedNodeAttributes | undefined,
+  parentNode?: FlowNode,
+): FlowBranchItem[] {
+  if (!attrs) return [];
+  const items: FlowBranchItem[] = [];
+  const push = (entry: Omit<FlowBranchItem, 'id' | 'parentNodeId' | 'badgeKey'>) => {
+    items.push({
+      id: `${nodeId}::${badgeKey}::${items.length}`,
+      parentNodeId: nodeId,
+      badgeKey,
+      ...entry,
+    });
+  };
+
+  switch (badgeKey) {
+    case 'reqs':
+      for (const o of attrs.obligations) {
+        push({
+          tone: 'blue',
+          kindLabel: sentenceCaseKind(o.kind, 'Requirement'),
+          code: o.id,
+          title: o.text || o.id,
+          summary: '',
+        });
+      }
+      break;
+    case 'decs':
+      for (const d of attrs.decisions) {
+        push({
+          tone: 'purple',
+          kindLabel: 'Decision',
+          code: d.id,
+          title: d.title,
+          summary: d.rationale && d.rationale !== d.title ? d.rationale : '',
+        });
+      }
+      break;
+    case 'auth':
+      for (const a of attrs.authority) {
+        push({
+          tone: 'cyan',
+          kindLabel: 'Authority',
+          code: a.id,
+          title: a.constraint,
+          summary: a.path ?? '',
+        });
+      }
+      break;
+    case 'gaps':
+      for (const g of attrs.gaps) {
+        push({
+          tone: 'amber',
+          kindLabel: gapKindLabel(g.kind),
+          code: g.id,
+          title: g.summary,
+          summary: g.obligation_ids?.length ? g.obligation_ids.join(', ') : '',
+        });
+      }
+      break;
+    case 'blocking-q': {
+      const blocking = attrs.questions.filter(isBlockingOpenQuestion);
+      const list = blocking.length > 0 ? blocking : attrs.questions;
+      for (const q of list) {
+        push({
+          tone: 'red',
+          kindLabel: 'Blocking Q',
+          ...(q.id ? {code: q.id} : {}),
+          title: q.question ?? q.uncertainty,
+          summary: q.required_resolution ?? (q.scope ? `Scope: ${q.scope}` : ''),
+        });
+      }
+      break;
+    }
+    case 'questions':
+      for (const q of attrs.questions) {
+        push({
+          tone: 'amber',
+          kindLabel: isBlockingOpenQuestion(q) ? 'Blocking Q' : 'Question',
+          ...(q.id ? {code: q.id} : {}),
+          title: q.question ?? q.uncertainty,
+          summary: q.required_resolution ?? (q.scope ? `Scope: ${q.scope}` : ''),
+        });
+      }
+      break;
+    case 'spec-links':
+      for (const linkId of attrs.specNodeLinks ?? []) {
+        push({
+          tone: 'green',
+          kindLabel: 'Spec link',
+          code: linkId,
+          title: linkId,
+          summary: 'Linked specification flow node',
+        });
+      }
+      break;
+    case 'io': {
+      const io = attrs.ioItems?.length ? attrs.ioItems : collectIoItems(parentNode?.inputs, parentNode?.outputs);
+      for (const entry of io) {
+        if (entry.direction === 'input') {
+          push({
+            tone: 'muted',
+            kindLabel: 'Input',
+            ...(entry.fromNodeId ? {code: `from ${entry.fromNodeId}`} : {}),
+            title: entry.description,
+            summary: '',
+          });
+        } else {
+          push({
+            tone: 'muted',
+            kindLabel: 'Output',
+            ...(entry.id ? {code: entry.id} : {}),
+            title: entry.description,
+            summary: '',
+          });
+        }
+      }
+      break;
+    }
+    case 'write-scope':
+      if (attrs.planMeta?.kind === 'goal') {
+        for (const targetPath of asStringList(attrs.planMeta.scope?.write)) {
+          push({
+            tone: 'muted',
+            kindLabel: 'Write target',
+            title: targetPath,
+            summary: '',
+          });
+        }
+      }
+      break;
+    case 'checks':
+      if (attrs.planMeta?.kind === 'outcome') {
+        attrs.planMeta.essentialChecks.forEach((text, i) => {
+          push({
+            tone: 'blue',
+            kindLabel: 'Essential check',
+            code: `CHK-${i + 1}`,
+            title: text,
+            summary: '',
+          });
+        });
+      }
+      break;
+    case 'stops':
+      if (attrs.planMeta?.kind === 'outcome') {
+        attrs.planMeta.stoppingConditions.forEach((text, i) => {
+          push({
+            tone: 'amber',
+            kindLabel: 'Stop guard',
+            code: `STOP-${i + 1}`,
+            title: text,
+            summary: '',
+          });
+        });
+      }
+      break;
+    case 'outcome':
+      if (attrs.planMeta?.kind === 'outcome' && attrs.planMeta.outcome) {
+        const outcomeRec = attrs.planMeta.outcome;
+        const summaryText = asString(outcomeRec.summary);
+        if (summaryText) {
+          push({
+            tone: 'green',
+            kindLabel: 'Outcome',
+            title: summaryText,
+            summary: '',
+          });
+        }
+        const assessment = asString(outcomeRec.controller_assessment);
+        if (assessment) {
+          push({
+            tone: 'green',
+            kindLabel: 'Assessment',
+            title: assessment,
+            summary: '',
+          });
+        }
+        for (const validation of asStringList(outcomeRec.validation_outcomes)) {
+          push({
+            tone: 'green',
+            kindLabel: 'Validation',
+            title: validation,
+            summary: '',
+          });
+        }
+      }
+      break;
+  }
+
+  return items;
 }
 
 function buildNodeBadges(input: {
@@ -596,7 +858,8 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
         }
       }
 
-      const ioCount = (Array.isArray(rawNode.inputs) ? rawNode.inputs.length : 0) + (Array.isArray(rawNode.outputs) ? rawNode.outputs.length : 0);
+      const ioItems = collectIoItems(rawNode.inputs, rawNode.outputs);
+      const ioCount = ioItems.length;
       const badges = buildNodeBadges({obligations, decisions, authority, gaps, questions, ioCount});
 
       byNodeId.set(nodeId, {
@@ -609,6 +872,7 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
         observations,
         gaps,
         references,
+        ...(ioItems.length ? {ioItems} : {}),
         ...(nodeCtx && asString(nodeCtx.rationale) ? {rationale: asString(nodeCtx.rationale)} : {}),
         ...(nodeCtx && asStringList(nodeCtx.alternatives).length ? {alternatives: asStringList(nodeCtx.alternatives)} : {}),
         unresolvedIds,
@@ -744,7 +1008,8 @@ export function resolveProjectionNodeAttributes(
   const observations = projection.observations ?? [];
   const gaps = projection.gaps ?? [];
   const unresolvedIds = [...ownedIds].filter(id => !resolvedIds.has(id));
-  const ioCount = (detail.inputs?.length ?? 0) + (detail.outputs?.length ?? 0);
+  const ioItems = collectIoItems(detail.inputs, detail.outputs);
+  const ioCount = ioItems.length;
 
   return {
     obligations,
@@ -756,6 +1021,7 @@ export function resolveProjectionNodeAttributes(
     observations,
     gaps,
     references: detail.context?.references ?? [],
+    ...(ioItems.length ? {ioItems} : {}),
     ...(detail.context?.rationale ? {rationale: detail.context.rationale} : {}),
     ...(detail.context?.alternatives?.length ? {alternatives: detail.context.alternatives} : {}),
     unresolvedIds,
