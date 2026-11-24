@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {FlowReadSlot,mergeFlowPage,flowDiagnosticMessage} from '../src/semanticFlowState.ts';
-import {fitGraphZoom,flowGraphViewKey,initialGraphZoom,SemanticFlow} from '../src/components/flows/SemanticFlow.tsx';
+import {
+  FLOW_ZOOM_MAX,
+  FLOW_ZOOM_MIN,
+  SemanticFlow,
+  fitGraphZoom,
+  flowGraphViewKey,
+  initialGraphZoom,
+  wheelZoomStep,
+} from '../src/components/flows/SemanticFlow.tsx';
 import {reconcileFlowGraph,sameFlowProjection,isDetailGenerationConflict} from '../src/components/flows/SemanticFlowController.tsx';
 import {SemanticFlowDetail} from '../src/components/flows/SemanticFlowDetail.tsx';
 import {flowReferences} from '../server/semantic-flows.ts';
@@ -80,10 +88,20 @@ test('supported legacy specs remain visible and render their existing detail wit
  const detail=render(true);assert.match(detail,/Retained original purpose/);assert.match(detail,/Read specification/);
 });
 
-test('explicit Fit graph fits wide graphs without clamping while initial scale stays readable and pagination keeps zoom key stable',()=>{
+test('fitGraphZoom handles 2D bounds, initialGraphZoom keeps legible minimum scale, and wheelZoomStep clamps cleanly',()=>{
  assert.equal(fitGraphZoom(400,1200),400/1200);
  assert.equal(fitGraphZoom(900,600),1);
- assert.equal(initialGraphZoom(400,1200),0.52);
+ assert.equal(fitGraphZoom(900,600,300,600),0.5);
+ assert.equal(fitGraphZoom(900,600,800,600),1);
+ assert.equal(initialGraphZoom(400,1200),0.65);
+ assert.equal(initialGraphZoom(900,600,300,600),0.65);
+ assert.ok(wheelZoomStep(1,-120)>1);
+ assert.ok(wheelZoomStep(1,120)<1);
+ assert.equal(wheelZoomStep(1,0),1);
+ assert.ok(wheelZoomStep(1,-6,1)>1);
+ assert.ok(wheelZoomStep(1,1,2)<1);
+ assert.equal(wheelZoomStep(FLOW_ZOOM_MAX,-180),FLOW_ZOOM_MAX);
+ assert.equal(wheelZoomStep(FLOW_ZOOM_MIN,180),FLOW_ZOOM_MIN);
  const first=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
  const edgePage=structuredClone(semanticScaleExample.projections.deferred_edges) as FlowProjection;
  const merged=mergeFlowPage(first,edgePage);
@@ -120,13 +138,19 @@ test('revision-keyed flow reconciliation preserves unchanged graph reference, av
  assert.equal(isDetailGenerationConflict(nextGen,'scope|rev-2|0',{projection:base,epoch:'scope|rev-2|0'}),true);
 });
 
-test('SemanticFlow renders edge-to-edge canvas and floating toolbar in focused mode',()=>{
+test('SemanticFlow hides zoom button cluster, exposes container expand toggle, and keeps focused layout classes',()=>{
  const projection=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
  const focusedHtml=renderToStaticMarkup(createElement(SemanticFlow,{projection,selectedId:'',busy:false,focused:true,onSelect:()=>{},onBrowse:()=>{}}));
  assert.match(focusedHtml,/flow-stage hud-panel is-focused/);
  assert.match(focusedHtml,/flow-stage-tools is-floating/);
  assert.match(focusedHtml,/flow-canvas is-edge-to-edge/);
+ assert.match(focusedHtml,/class="icon-button flow-expand-button"/);
+ assert.match(focusedHtml,/aria-pressed="false"/);
+ assert.match(focusedHtml,/aria-label="Expand flow graph"/);
+ assert.match(focusedHtml,/Scroll to zoom/);
+ assert.doesNotMatch(focusedHtml,/Zoom controls|Zoom out|Zoom in|Reset zoom to 100%|flow-zoom/);
  const embeddedHtml=renderToStaticMarkup(createElement(SemanticFlow,{projection,selectedId:'',busy:false,focused:false,onSelect:()=>{},onBrowse:()=>{}}));
  assert.doesNotMatch(embeddedHtml,/is-edge-to-edge/);
  assert.doesNotMatch(embeddedHtml,/is-floating/);
+ assert.match(embeddedHtml,/class="icon-button flow-expand-button"/);
 });
