@@ -8,7 +8,12 @@ import {useWorkspaceInvalidation} from '../refresh.tsx';
 import {formatTimestamp} from '../format.ts';
 import {parseMarkdownDocument} from '../markdown.ts';
 import DocumentMetadata from './DocumentMetadata.tsx';
-import {StructuredYamlView, parseStructuredYaml} from './StructuredYamlView.tsx';
+import {
+  StructuredYamlView,
+  detectStructuredFormat,
+  parseStructuredContent,
+  type StructuredSourceFormat,
+} from './StructuredYamlView.tsx';
 import {Clip} from './viz/Clip.tsx';
 import {Copyable, CopyButton} from './viz/Copy.tsx';
 import {useViewerDrag} from './viewerDrag.ts';
@@ -25,14 +30,22 @@ export interface ViewerTarget {
 
 export type YamlViewMode = 'structured' | 'raw';
 
+/** Resolve source format ('json' vs 'yaml') for a structured content payload. */
+export function structuredContentFormat(content: Content, targetLabel = ''): StructuredSourceFormat {
+  return detectStructuredFormat(content.path ?? targetLabel, content.text);
+}
+
 /** Return true when admitted content should open in StructuredYamlView by default. */
 export function isStructuredYamlContent(content: Content, targetLabel = ''): boolean {
   if (content.description !== undefined) return false;
   const candidate = content.path ?? targetLabel;
   if (/\.(md|markdown)$/i.test(candidate)) return false;
   if (/\.(yaml|yml)$/i.test(candidate)) return true;
+  if (/\.json$/i.test(candidate)) {
+    return parseStructuredContent(content.text, 'json').ok;
+  }
   if (content.kind === 'artifact') {
-    return parseStructuredYaml(content.text).ok;
+    return parseStructuredContent(content.text).ok;
   }
   return false;
 }
@@ -73,11 +86,14 @@ export function AdmittedYaml({
   content,
   family,
   viewMode,
+  sourceFormat,
 }: {
   content: Content;
   family?: string;
   viewMode: YamlViewMode;
+  sourceFormat?: StructuredSourceFormat;
 }) {
+  const format = sourceFormat ?? structuredContentFormat(content, content.title);
   if (viewMode === 'raw') {
     return (
       <Suspense fallback={<div className="viewer-loading">Loading code viewer…</div>}>
@@ -85,7 +101,7 @@ export function AdmittedYaml({
       </Suspense>
     );
   }
-  return <StructuredYamlView rawYaml={content.text} title={content.title} family={family} />;
+  return <StructuredYamlView rawYaml={content.text} sourceFormat={format} title={content.title} family={family} />;
 }
 
 export function AdmittedLinks({
@@ -301,6 +317,7 @@ export default function ReadOnlyViewer({
 
   const md = content ? content.description !== undefined || /\.(md|markdown)$/i.test(content.path ?? activeTarget.label) : false;
   const structuredYaml = content ? !md && isStructuredYamlContent(content, activeTarget.label) : false;
+  const structuredFormat: StructuredSourceFormat = content ? structuredContentFormat(content, activeTarget.label) : 'yaml';
   const usesCodeLayout = Boolean(content && (mode !== 'current' || (!md && (!structuredYaml || yamlView === 'raw'))));
   const stop = (event: React.SyntheticEvent) => event.stopPropagation();
 
@@ -359,7 +376,7 @@ export default function ReadOnlyViewer({
           </p>
         </div>
         {structuredYaml && mode === 'current' && (
-          <div className="segmented viewer-yaml-toggle" role="group" aria-label="YAML view mode" onPointerDown={stop}>
+          <div className="segmented viewer-yaml-toggle" role="group" aria-label="Structured view mode" onPointerDown={stop}>
             <button
               type="button"
               aria-pressed={yamlView === 'structured'}
@@ -372,7 +389,7 @@ export default function ReadOnlyViewer({
               aria-pressed={yamlView === 'raw'}
               onClick={() => setYamlView('raw')}
             >
-              <Code2 size={12} aria-hidden="true" /> Raw YAML
+              <Code2 size={12} aria-hidden="true" /> {structuredFormat === 'json' ? 'Raw JSON' : 'Raw YAML'}
             </button>
           </div>
         )}
@@ -502,7 +519,7 @@ export default function ReadOnlyViewer({
             ) : md ? (
               <AdmittedMarkdown content={content} />
             ) : structuredYaml ? (
-              <AdmittedYaml content={content} family={activeTarget.type} viewMode={yamlView} />
+              <AdmittedYaml content={content} family={activeTarget.type} viewMode={yamlView} sourceFormat={structuredFormat} />
             ) : (
               <Suspense fallback={<div className="viewer-loading">Loading code viewer…</div>}>
                 <CodeViewer text={content.text} path={content.path ?? content.title} />

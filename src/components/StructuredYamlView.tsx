@@ -20,6 +20,19 @@ import {statusTone} from './dashboard/display.ts';
 import {Badge, Chip, type Tone} from './viz/Badge.tsx';
 import {Copyable} from './viz/Copy.tsx';
 import {
+  ArtifactLineageRibbon,
+  ExecutionOutcomeVisual,
+  GraphicInlineFlowVisual,
+  GraphicPipelineVisual,
+  InterfaceDataflowVisual,
+  MetricGaugeVisual,
+  ReviewScorecardVisual,
+  SmartDataGridVisual,
+  VerificationGuardrailsVisual,
+  detectHomogeneousTable,
+  isMetricCountRecord,
+} from './ArtifactGraphicSections.tsx';
+import {
   KnowledgeAuthorityVisual,
   PurposeOverviewVisual,
   ScopeBoundariesVisual,
@@ -74,9 +87,12 @@ export interface StructuredSectionModel {
   fields: StructuredFieldEntry[];
 }
 
+export type StructuredSourceFormat = 'yaml' | 'json';
+
 export interface StructuredYamlViewProps {
   data?: Record<string, unknown> | null;
   rawYaml?: string;
+  sourceFormat?: StructuredSourceFormat;
   family?: string;
   title?: string;
   showRawToggle?: boolean;
@@ -98,6 +114,24 @@ const FAMILY_LABELS: Record<OrchestrationArtifactFamily, string> = {
   'final-workflow-review': 'Final Workflow Review',
   unknown: 'Structured YAML',
 };
+
+/** Detect whether raw structured text/path represents JSON or YAML without failing on partial inputs. */
+export function detectStructuredFormat(pathOrLabel?: string, text?: string): StructuredSourceFormat {
+  if (pathOrLabel && /\.json(?:c)?$/i.test(pathOrLabel)) return 'json';
+  if (pathOrLabel && /\.(?:yaml|yml|md|markdown)$/i.test(pathOrLabel)) return 'yaml';
+  if (typeof text === 'string') {
+    const trimmed = text.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (isRecord(parsed) || Array.isArray(parsed)) return 'json';
+      } catch {
+        // Fall through to YAML
+      }
+    }
+  }
+  return 'yaml';
+}
 
 const FAMILY_ALIASES: Record<string, KnownOrchestrationFamily> = {
   specification: 'specification-v3',
@@ -186,6 +220,37 @@ function asNonEmptyString(value: unknown): string | null {
 function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+/** Safely parse a YAML or JSON document into a plain record with alias bounds and cycle protection. */
+export function parseStructuredContent(
+  rawText: string,
+  formatHint?: StructuredSourceFormat,
+): ParsedYamlResult {
+  if (!rawText || !rawText.trim()) {
+    return {ok: false, data: null, error: 'Structured content is empty.'};
+  }
+  const trimmed = rawText.trim();
+  const format = formatHint ?? detectStructuredFormat(undefined, trimmed);
+  if (format === 'json' || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsedJson = JSON.parse(trimmed);
+      if (isRecord(parsedJson)) {
+        return {ok: true, data: parsedJson};
+      }
+      if (Array.isArray(parsedJson)) {
+        return {ok: true, data: {items: parsedJson}};
+      }
+      if (format === 'json') {
+        return {ok: false, data: null, error: 'JSON root must be an object or array.'};
+      }
+    } catch {
+      if (format === 'json') {
+        return {ok: false, data: null, error: 'JSON could not be parsed cleanly. Switch to Raw JSON to inspect the source.'};
+      }
+    }
+  }
+  return parseStructuredYaml(rawText);
 }
 
 /** Safely parse a YAML document into a plain record with alias bounds and cycle protection. */
@@ -689,66 +754,14 @@ function FlowSummaryView({
   depth: number;
   ancestors: readonly unknown[];
 }) {
-  const nodes = Array.isArray(flow.nodes) ? flow.nodes : [];
-  const gaps = Array.isArray(flow.gaps) ? flow.gaps : [];
-  const observations = Array.isArray(flow.observations) ? flow.observations : [];
-  const relations = Array.isArray(flow.relations) ? flow.relations : [];
   const nextAncestors = [...ancestors, flow];
-
   return (
-    <div className="structured-flow-summary">
-      <div className="structured-flow-counts">
-        <Chip>{nodes.length} node{nodes.length === 1 ? '' : 's'}</Chip>
-        {gaps.length > 0 && <Badge tone="amber">{gaps.length} gap{gaps.length === 1 ? '' : 's'}</Badge>}
-        {observations.length > 0 && <Chip>{observations.length} observation{observations.length === 1 ? '' : 's'}</Chip>}
-        <Chip>{relations.length} relation{relations.length === 1 ? '' : 's'}</Chip>
-      </div>
-      {nodes.length > 0 && (
-        <ul className="structured-card-list">
-          {nodes.map((node, index) => (
-            <li key={index}>
-              <StructuredValue value={node} fieldKey="nodes" depth={depth + 1} ancestors={nextAncestors} />
-            </li>
-          ))}
-        </ul>
+    <GraphicInlineFlowVisual
+      flow={flow}
+      renderValue={(val, key) => (
+        <StructuredValue value={val} fieldKey={key} depth={depth + 1} ancestors={nextAncestors} />
       )}
-      {gaps.length > 0 && (
-        <details className="structured-disclosure">
-          <summary>Gaps ({gaps.length})</summary>
-          <ul className="structured-card-list">
-            {gaps.map((gap, index) => (
-              <li key={index}>
-                <StructuredValue value={gap} fieldKey="gaps" depth={depth + 1} ancestors={nextAncestors} />
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {observations.length > 0 && (
-        <details className="structured-disclosure">
-          <summary>Observations ({observations.length})</summary>
-          <ul className="structured-card-list">
-            {observations.map((obs, index) => (
-              <li key={index}>
-                <StructuredValue value={obs} fieldKey="observations" depth={depth + 1} ancestors={nextAncestors} />
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {relations.length > 0 && (
-        <details className="structured-disclosure">
-          <summary>Relations ({relations.length})</summary>
-          <ul className="structured-card-list">
-            {relations.map((rel, index) => (
-              <li key={index}>
-                <StructuredValue value={rel} fieldKey="relations" depth={depth + 1} ancestors={nextAncestors} />
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </div>
+    />
   );
 }
 
@@ -818,6 +831,23 @@ export function StructuredValue({
       );
     }
 
+    if (
+      fieldKey !== 'steps' &&
+      fieldKey !== 'stages' &&
+      fieldKey !== 'phase_index' &&
+      fieldKey !== 'task_index' &&
+      fieldKey !== 'findings' &&
+      detectHomogeneousTable(value)
+    ) {
+      return (
+        <SmartDataGridVisual
+          items={value}
+          formatLabel={formatFieldLabel}
+          caption={fieldKey ? formatFieldLabel(fieldKey) : 'Structured records'}
+        />
+      );
+    }
+
     const list = (
       <ul className="structured-card-list">
         {value.map((item, idx) => (
@@ -860,8 +890,16 @@ export function StructuredValue({
         />
       );
     }
-    if ((fieldKey === 'business_flow' || fieldKey === 'implementation_flow') && Array.isArray(value.nodes)) {
+    if (
+      (fieldKey === 'business_flow' ||
+        fieldKey === 'implementation_flow' ||
+        (Array.isArray(value.nodes) && Array.isArray(value.relations))) &&
+      Array.isArray(value.nodes)
+    ) {
       return <FlowSummaryView flow={value} depth={depth} ancestors={ancestors} />;
+    }
+    if (isMetricCountRecord(value)) {
+      return <MetricGaugeVisual record={value} formatLabel={formatFieldLabel} />;
     }
 
     const card = <StructuredObjectCard record={value} depth={depth} ancestors={nextAncestors} />;
@@ -883,20 +921,33 @@ export function StructuredValue({
 function sectionIconFor(sectionId: string) {
   if (/purpose|goal/.test(sectionId)) return Compass;
   if (/scope/.test(sectionId)) return ShieldAlert;
-  if (/obligations|checks|validation/.test(sectionId)) return ListChecks;
+  if (/obligations|checks|validation|risks/.test(sectionId)) return ListChecks;
   if (/truth/.test(sectionId)) return GitCompareArrows;
-  if (/context|decision|verdict|authority/.test(sectionId)) return Scale;
-  if (/flow|phase/.test(sectionId)) return Network;
+  if (/context|decision|verdict|authority|findings|review/.test(sectionId)) return Scale;
+  if (/flow|phase|stage|task|step|interface/.test(sectionId)) return Network;
   if (/knowledge/.test(sectionId)) return BookOpen;
-  if (/execution|profile/.test(sectionId)) return Cpu;
+  if (/execution|profile|outcome|evidence|change/.test(sectionId)) return Cpu;
   return Layers;
+}
+
+function sectionItemCount(section: StructuredSectionModel): number {
+  return section.fields.reduce((acc, f) => {
+    if (Array.isArray(f.value)) return acc + f.value.length;
+    if (isRecord(f.value) && Array.isArray(f.value.nodes)) return acc + f.value.nodes.length;
+    return acc + 1;
+  }, 0);
 }
 
 function renderGraphicSection(
   section: StructuredSectionModel,
+  family: OrchestrationArtifactFamily,
+  header: ArtifactHeaderModel,
   renderValue: (value: unknown, fieldKey?: string) => ReactNode,
 ): ReactNode | null {
-  if (section.id === 'purpose-overview') {
+  if (
+    section.id === 'purpose-overview' ||
+    (family === 'outline-specification-v2' && section.id === 'purpose-outcomes')
+  ) {
     const handled = new Set([
       'purpose',
       'initial_user_purpose',
@@ -920,7 +971,7 @@ function renderGraphicSection(
       />
     );
   }
-  if (section.id === 'knowledge') {
+  if (section.id === 'knowledge' && family === 'specification-v3') {
     const handled = new Set(['knowledge_disposition', 'source_knowledge', 'related_handoffs']);
     const findVal = (key: string) => section.fields.find(f => f.key === key)?.value;
     const extraFields = section.fields.filter(f => !handled.has(f.key));
@@ -935,12 +986,120 @@ function renderGraphicSection(
       />
     );
   }
+  if (section.id === 'stages' && family === 'outline-specification-v2') {
+    const stagesVal = section.fields.find(f => f.key === 'stages')?.value;
+    if (Array.isArray(stagesVal)) {
+      return (
+        <GraphicPipelineVisual
+          kind="stage"
+          items={stagesVal}
+          extraFields={section.fields.filter(f => f.key !== 'stages')}
+          renderValue={renderValue}
+          formatLabel={formatFieldLabel}
+        />
+      );
+    }
+  }
+  if (section.id === 'phases' && family === 'plan-v2') {
+    const phasesVal = section.fields.find(f => f.key === 'phase_index')?.value;
+    const depField = section.fields.find(f => f.key === 'dependency_graph');
+    if (Array.isArray(phasesVal)) {
+      return (
+        <GraphicPipelineVisual
+          kind="phase"
+          items={phasesVal}
+          summaryFields={depField ? [depField] : []}
+          extraFields={section.fields.filter(f => f.key !== 'phase_index' && f.key !== 'dependency_graph')}
+          renderValue={renderValue}
+          formatLabel={formatFieldLabel}
+        />
+      );
+    }
+  }
+  if (section.id === 'tasks' && family === 'phase-v3') {
+    const tasksVal = section.fields.find(f => f.key === 'task_index')?.value;
+    if (Array.isArray(tasksVal)) {
+      return (
+        <GraphicPipelineVisual
+          kind="task"
+          items={tasksVal}
+          extraFields={section.fields.filter(f => f.key !== 'task_index')}
+          renderValue={renderValue}
+          formatLabel={formatFieldLabel}
+        />
+      );
+    }
+  }
+  if (section.id === 'steps' && (family === 'task-v5' || family === 'task-plan-v3')) {
+    const stepsVal = section.fields.find(f => f.key === 'steps')?.value;
+    if (Array.isArray(stepsVal)) {
+      return (
+        <GraphicPipelineVisual
+          kind="step"
+          items={stepsVal}
+          extraFields={section.fields.filter(f => f.key !== 'steps')}
+          renderValue={renderValue}
+          formatLabel={formatFieldLabel}
+        />
+      );
+    }
+  }
+  if (section.id === 'files-interfaces' && family === 'task-v5') {
+    return <InterfaceDataflowVisual fields={section.fields} renderValue={renderValue} />;
+  }
+  if (
+    (family === 'task-plan-v3' && section.id === 'checks') ||
+    (family === 'plan-v2' && section.id === 'risks-validation')
+  ) {
+    return <VerificationGuardrailsVisual fields={section.fields} renderValue={renderValue} />;
+  }
+  if (family === 'implementation-review' && (section.id === 'findings' || section.id === 'observations')) {
+    return (
+      <ReviewScorecardVisual
+        mode="implementation"
+        verdict={section.id === 'findings' ? header.status : null}
+        fields={section.fields}
+        renderValue={renderValue}
+        formatLabel={formatFieldLabel}
+      />
+    );
+  }
+  if (
+    family === 'final-workflow-review' &&
+    (section.id === 'verdict' || section.id === 'coverage-tests' || section.id === 'accepted')
+  ) {
+    return (
+      <ReviewScorecardVisual
+        mode="final"
+        verdict={section.id === 'verdict' ? header.status : null}
+        fields={section.fields}
+        renderValue={renderValue}
+        formatLabel={formatFieldLabel}
+      />
+    );
+  }
+  if (
+    family === 'executor-result' &&
+    (section.id === 'changes' || section.id === 'validation' || section.id === 'blockers' || section.id === 'knowledge')
+  ) {
+    return <ExecutionOutcomeVisual mode="executor" fields={section.fields} renderValue={renderValue} />;
+  }
+  if (
+    family === 'accepted-task-result' &&
+    (section.id === 'evidence' || section.id === 'validation' || section.id === 'knowledge')
+  ) {
+    return <ExecutionOutcomeVisual mode="accepted" fields={section.fields} renderValue={renderValue} />;
+  }
+  if (family === 'task-plan-v3' && section.id === 'outcome') {
+    return <ExecutionOutcomeVisual mode="outcome" fields={section.fields} renderValue={renderValue} />;
+  }
   return null;
 }
 
 export function StructuredYamlView({
   data: providedData,
   rawYaml,
+  sourceFormat,
   family: familyHint,
   title: fallbackTitle,
   showRawToggle = false,
@@ -950,20 +1109,27 @@ export function StructuredYamlView({
 }: StructuredYamlViewProps) {
   const [viewMode, setViewMode] = useState<'structured' | 'raw'>(defaultView);
 
+  const resolvedFormat: StructuredSourceFormat =
+    sourceFormat ?? (rawYaml !== undefined ? detectStructuredFormat(fallbackTitle, rawYaml) : 'yaml');
+
   const parsed: ParsedYamlResult = providedData
     ? {ok: true, data: providedData}
     : rawYaml !== undefined
-      ? parseStructuredYaml(rawYaml)
-      : {ok: false, data: null, error: 'No YAML data provided.'};
+      ? parseStructuredContent(rawYaml, resolvedFormat)
+      : {ok: false, data: null, error: 'No structured content provided.'};
 
   const canToggleRaw = showRawToggle && rawYaml !== undefined;
+  const rawLabel = resolvedFormat === 'json' ? 'Raw JSON' : 'Raw YAML';
 
   if (!parsed.ok || !parsed.data) {
     return (
-      <section className={`structured-yaml-view is-error${className ? ' ' + className : ''}`} aria-label="Structured YAML view">
+      <section
+        className={`structured-yaml-view is-error${className ? ' ' + className : ''}`}
+        aria-label={resolvedFormat === 'json' ? 'Structured JSON view' : 'Structured YAML view'}
+      >
         <div role="alert" className="warning structured-yaml-alert">
           <AlertTriangle size={15} aria-hidden="true" />
-          <span>{parsed.error ?? 'Unable to render structured YAML.'}</span>
+          <span>{parsed.error ?? 'Unable to render structured content.'}</span>
         </div>
         {rawYaml !== undefined && (
           <pre className="structured-yaml-raw">{rawYaml}</pre>
@@ -974,6 +1140,7 @@ export function StructuredYamlView({
 
   const family = detectOrchestrationFamily(parsed.data, familyHint);
   const header = extractArtifactHeader(parsed.data, family, fallbackTitle);
+  const displayFamilyLabel = family === 'unknown' && resolvedFormat === 'json' ? 'Structured JSON' : header.familyLabel;
   const allSections = buildStructuredSections(parsed.data, family);
   const sections = excludeSectionIds?.length
     ? allSections.filter(section => !excludeSectionIds.includes(section.id))
@@ -982,19 +1149,21 @@ export function StructuredYamlView({
   const renderRootValue = (val: unknown, key?: string) => (
     <StructuredValue value={val} fieldKey={key} depth={0} ancestors={[rootData]} />
   );
+  const sectionSummaries = sections.map(s => ({id: s.id, title: s.title, count: sectionItemCount(s)}));
 
   return (
     <section
       className={`structured-yaml-view${className ? ' ' + className : ''}`}
-      aria-label={`${header.familyLabel} structured view`}
+      aria-label={`${displayFamilyLabel} structured view`}
       data-artifact-family={family}
+      data-source-format={resolvedFormat}
     >
       <header className="structured-yaml-header">
         <div className="structured-yaml-title-block">
           <div className="structured-yaml-badges">
             <Badge tone="blue">
               <Layers size={11} aria-hidden="true" />
-              {header.familyLabel}
+              {displayFamilyLabel}
             </Badge>
             {header.status && (
               <Badge tone={statusTone(header.status)} dot>
@@ -1026,7 +1195,7 @@ export function StructuredYamlView({
         </div>
 
         {canToggleRaw && (
-          <div className="segmented" role="group" aria-label="YAML display mode">
+          <div className="segmented" role="group" aria-label="Structured display mode">
             <button
               type="button"
               aria-pressed={viewMode === 'structured'}
@@ -1039,11 +1208,19 @@ export function StructuredYamlView({
               aria-pressed={viewMode === 'raw'}
               onClick={() => setViewMode('raw')}
             >
-              <Code2 size={13} aria-hidden="true" /> Raw YAML
+              <Code2 size={13} aria-hidden="true" /> {rawLabel}
             </button>
           </div>
         )}
       </header>
+
+      {viewMode !== 'raw' && (
+        <ArtifactLineageRibbon
+          parentRefs={header.parentRefs}
+          repositoryIds={header.repositoryIds}
+          sections={sectionSummaries}
+        />
+      )}
 
       {viewMode === 'raw' && rawYaml !== undefined ? (
         <pre className="structured-yaml-raw" data-testid="raw-yaml-view">{rawYaml}</pre>
@@ -1055,7 +1232,7 @@ export function StructuredYamlView({
         <div className="structured-yaml-sections">
           {sections.map(section => {
             const SectionIcon = sectionIconFor(section.id);
-            const graphicNode = renderGraphicSection(section, renderRootValue);
+            const graphicNode = renderGraphicSection(section, family, header, renderRootValue);
             const singleField = section.fields.length === 1 ? section.fields[0] : null;
             const isSingleGraphic =
               singleField !== null &&

@@ -10,6 +10,8 @@ import {
   StructuredYamlView,
   buildStructuredSections,
   detectOrchestrationFamily,
+  detectStructuredFormat,
+  parseStructuredContent,
   parseStructuredYaml,
   type KnownOrchestrationFamily,
 } from '../src/components/StructuredYamlView.tsx';
@@ -349,9 +351,13 @@ test('StructuredYamlView renders all 10 orchestration artifact families cleanly 
   const tabPanelsSource = readFileSync(resolve(import.meta.dirname, '../src/components/workspace/SpecTabPanels.tsx'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
+  const graphicSectionsSource = readFileSync(resolve(import.meta.dirname, '../src/components/ArtifactGraphicSections.tsx'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
   assert.doesNotMatch(readerSource, /\bJSON\.stringify\b/, 'StructuredYamlView must never call JSON.stringify');
   assert.doesNotMatch(visualSectionsSource, /\bJSON\.stringify\b/, 'SpecVisualSections must never call JSON.stringify');
   assert.doesNotMatch(tabPanelsSource, /\bJSON\.stringify\b/, 'SpecTabPanels must never call JSON.stringify');
+  assert.doesNotMatch(graphicSectionsSource, /\bJSON\.stringify\b/, 'ArtifactGraphicSections must never call JSON.stringify');
   assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 10);
 
   for (const family of ORCHESTRATION_ARTIFACT_FAMILIES) {
@@ -842,4 +848,68 @@ test('StructuredYamlView PurposeOverviewVisual and KnowledgeAuthorityVisual rend
   assert.doesNotMatch(longHtml, /<script>/);
   assert.match(longHtml, /&lt;script&gt;alert\(&quot;long-xss&quot;\)&lt;\/script&gt;/);
   assertNoJsonLeak(longHtml, 'StructuredYamlView long initial_user_purpose disclosure');
+});
+
+test('StructuredYamlView renders graphic pipelines, dataflows, scorecards, gauges, tables, and JSON documents expressively', () => {
+  const planHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: ARTIFACT_FIXTURES['plan-v2'].data}));
+  assert.match(planHtml, /data-graphic="artifact-lineage-ribbon"/);
+  assert.match(planHtml, /data-graphic="pipeline"/);
+  assert.match(planHtml, /data-graphic="verification-guardrails"/);
+
+  const taskHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: ARTIFACT_FIXTURES['task-v5'].data}));
+  assert.match(taskHtml, /data-graphic="pipeline"/);
+  assert.match(taskHtml, /data-graphic="interface-dataflow"/);
+
+  const specHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: ARTIFACT_FIXTURES['specification-v3'].data}));
+  assert.match(specHtml, /data-graphic="inline-flow"/);
+  assert.match(specHtml, /Directed flow relations/);
+
+  const reviewHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: ARTIFACT_FIXTURES['final-workflow-review'].data}));
+  assert.match(reviewHtml, /data-graphic="review-scorecard"/);
+  assert.match(reviewHtml, /data-graphic="metric-gauge"/);
+
+  const acceptedHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: ARTIFACT_FIXTURES['accepted-task-result'].data}));
+  assert.match(acceptedHtml, /data-graphic="execution-outcome"/);
+  assert.match(acceptedHtml, /Acceptance verification lineage/);
+
+  // JSON object + homogeneous array table + numeric metric gauge + XSS safety
+  const reportJson = JSON.stringify({
+    title: 'Pipeline Verification Matrix',
+    status: 'passed',
+    summary_counts: {passed: 18, failed: 0, skipped: 2},
+    suites: [
+      {suite: 'typecheck', status: 'passed', duration_ms: 420},
+      {suite: 'frontend', status: 'passed', duration_ms: 4900},
+    ],
+    note: '<script>alert("json-xss")</script>',
+  }, null, 2);
+  assert.equal(detectStructuredFormat('report.json', reportJson), 'json');
+  assert.equal(parseStructuredContent(reportJson, 'json').ok, true);
+  const jsonHtml = renderToStaticMarkup(
+    createElement(StructuredYamlView, {rawYaml: reportJson, sourceFormat: 'json', showRawToggle: true}),
+  );
+  assert.match(jsonHtml, /data-source-format="json"/);
+  assert.match(jsonHtml, /Structured JSON/);
+  assert.match(jsonHtml, /Raw JSON/);
+  assert.match(jsonHtml, /data-graphic="metric-gauge"/);
+  assert.match(jsonHtml, /data-graphic="smart-data-grid"/);
+  assert.match(jsonHtml, /<table class="ag-data-table"/);
+  assert.doesNotMatch(jsonHtml, /<script>/);
+  assert.match(jsonHtml, /&lt;script&gt;alert\(&quot;json-xss&quot;\)&lt;\/script&gt;/);
+  assertNoJsonLeak(jsonHtml, 'StructuredYamlView JSON report');
+
+  // Root JSON array wraps cleanly into Items SmartDataGridVisual
+  const rootArrayJson = JSON.stringify([
+    {service: 'ingest', state: 'healthy', port: 8081},
+    {service: 'biz', state: 'healthy', port: 8082},
+  ]);
+  const rootArrayParsed = parseStructuredContent(rootArrayJson, 'json');
+  assert.equal(rootArrayParsed.ok, true);
+  const rootArrayHtml = renderToStaticMarkup(
+    createElement(StructuredYamlView, {rawYaml: rootArrayJson, sourceFormat: 'json', title: 'Services'}),
+  );
+  assert.match(rootArrayHtml, /data-graphic="smart-data-grid"/);
+  assert.match(rootArrayHtml, /ingest/);
+  assert.match(rootArrayHtml, /biz/);
+  assertNoJsonLeak(rootArrayHtml, 'StructuredYamlView root JSON array');
 });

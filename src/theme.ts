@@ -7,7 +7,7 @@ type PreferenceStorage=Pick<Storage,'getItem'|'setItem'>;
 
 export const THEME_STORAGE_KEY='workbundle.theme';
 const SYSTEM_LIGHT='(prefers-color-scheme: light)';
-export const THEME_COLOR:Record<ColorScheme,string>={dark:'#020817',light:'#FFFFFF'};
+export const THEME_COLOR:Record<ColorScheme,string>={dark:'#060B14',light:'#F8FAFC'};
 
 export const parsePreference=(value:unknown):ThemePreference=>value==='light'||value==='dark'?value:null;
 export const resolveTheme=(preference:ThemePreference,systemLight:boolean):ColorScheme=>preference??(systemLight?'light':'dark');

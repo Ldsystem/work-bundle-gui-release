@@ -21,7 +21,12 @@ import {
   resolveInitialSpecTab,
   specTabForSection,
 } from '../src/components/workspace/SpecificationExplorer.tsx';
-import {AdmittedMarkdown, AdmittedYaml, isStructuredYamlContent} from '../src/components/ReadOnlyViewer.tsx';
+import {
+  AdmittedMarkdown,
+  AdmittedYaml,
+  isStructuredYamlContent,
+  structuredContentFormat,
+} from '../src/components/ReadOnlyViewer.tsx';
 import {OperationalSidebar} from '../src/App.tsx';
 import {InFlightSidebarPanel} from '../src/components/InFlightSidebarPanel.tsx';
 import {
@@ -457,6 +462,30 @@ test('ReadOnlyViewer defaults YAML artifacts to StructuredYamlView, preserves Ma
   assert.match(structuredHtml, /data-artifact-family="specification-v3"/);
   assert.match(structuredHtml, /Eliminate raw JSON pills/);
   assertNoJsonLeak(structuredHtml, 'ReadOnlyViewer AdmittedYaml structured');
+
+  // JSON files are also admitted into StructuredYamlView as Structured JSON with tables/gauges
+  const jsonContent = {
+    kind: 'project-file' as const,
+    title: 'metrics.json',
+    path: 'reports/metrics.json',
+    text: JSON.stringify({
+      title: 'Execution Metrics',
+      counts: {total: 5, passed: 5},
+      checks: [
+        {name: 'lint', status: 'passed'},
+        {name: 'unit', status: 'passed'},
+      ],
+    }),
+  };
+  assert.equal(isStructuredYamlContent(jsonContent), true);
+  assert.equal(structuredContentFormat(jsonContent), 'json');
+  const jsonHtml = renderToStaticMarkup(
+    createElement(AdmittedYaml, {content: jsonContent, viewMode: 'structured', sourceFormat: 'json'}),
+  );
+  assert.match(jsonHtml, /Structured JSON/);
+  assert.match(jsonHtml, /data-graphic="metric-gauge"/);
+  assert.match(jsonHtml, /data-graphic="smart-data-grid"/);
+  assertNoJsonLeak(jsonHtml, 'ReadOnlyViewer AdmittedYaml json');
 });
 
 test('Overview renders SpecLifecycleBanner cards and exact recordKey jumps while hiding Recent Outcomes and moving In-Flight out of main column', () => {

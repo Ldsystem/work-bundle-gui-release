@@ -69,7 +69,7 @@ function Workspace({workspace,selection,navigate,onRead,refresh}:{workspace:Work
 }
 function Brand(){return <div className="brand"><span className="brand-mark" aria-hidden="true"><Terminal size={20}/></span><span>WorkBundle</span></div>;}
 function ThemeToggle(){const {scheme,toggle}=useTheme();const label=scheme==='dark'?'Switch to light theme':'Switch to dark theme';return <button className="icon-button" aria-label={label} title={label} onClick={toggle}>{scheme==='dark'?<Sun size={16} aria-hidden="true"/>:<Moon size={16} aria-hidden="true"/>}</button>;}
-function Backdrop(){return <div className="app-backdrop" aria-hidden="true">{Array.from({length:8},(_,i)=><i key={i}/>)}</div>;}
+function Backdrop(){return <div className="app-backdrop" aria-hidden="true"/>;}
 export function LiveIndicator({capturedAt,failed,live,inFlight,toggle,refresh}:{capturedAt?:string;failed:boolean;live:boolean;inFlight:boolean;toggle:()=>void;refresh:()=>void}){
  const control=refreshControl({live,inFlight});
  const stateClass=failed?'failed':live?'live':'manual';
