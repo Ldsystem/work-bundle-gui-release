@@ -338,9 +338,23 @@ const STAGE_PRIORITY: Record<LifecycleStage, number> = {
   archived: 6,
 };
 
+const SUPERSEDED_STATUS_RE = /^(superseded|deprecated|retired|obsolete)$/i;
+const TERMINAL_TASK_PLAN_STATUS_RE =
+  /^(completed|complete|stopped|superseded|archived|cancelled|canceled|abandoned|closed|deprecated|retired|obsolete)$/i;
+
+function isSupersededStatus(status: string | null | undefined): boolean {
+  return SUPERSEDED_STATUS_RE.test((status ?? '').trim());
+}
+
+function isTerminalTaskPlanStatus(status: string | null | undefined): boolean {
+  return TERMINAL_TASK_PLAN_STATUS_RE.test((status ?? '').trim());
+}
+
 function selectPreferredPlanEntry(entries: readonly PlanExecutionStatusEntry[]): PlanExecutionStatusEntry | undefined {
   if (!entries.length) return undefined;
   return [...entries].sort((a, b) => {
+    const supDiff = Number(isSupersededStatus(a.planStatus)) - Number(isSupersededStatus(b.planStatus));
+    if (supDiff !== 0) return supDiff;
     if (a.state !== b.state) return a.state === 'active' ? -1 : 1;
     const stageDiff = STAGE_PRIORITY[a.lifecycleStage] - STAGE_PRIORITY[b.lifecycleStage];
     if (stageDiff !== 0) return stageDiff;
@@ -351,6 +365,8 @@ function selectPreferredPlanEntry(entries: readonly PlanExecutionStatusEntry[]):
 function selectPreferredPlanArtifact(plans: readonly Artifact[]): Artifact | undefined {
   if (!plans.length) return undefined;
   return [...plans].sort((a, b) => {
+    const supDiff = Number(isSupersededStatus(a.status)) - Number(isSupersededStatus(b.status));
+    if (supDiff !== 0) return supDiff;
     if (a.lifecycle !== b.lifecycle) return a.lifecycle === 'active' ? -1 : 1;
     return artifactStamp(b).localeCompare(artifactStamp(a)) || a.id.localeCompare(b.id);
   })[0];
@@ -480,8 +496,17 @@ export function buildSpecLifecycles(
         ? tasks.find(t => t.id === statusPlan.activeTaskId)
         : undefined;
 
+      const specSuperseded = isSupersededStatus(spec.status);
       const stage: LifecycleStage =
-        spec.lifecycle === 'archived' ? 'archived' : statusPlan.lifecycleStage;
+        spec.lifecycle === 'archived' || specSuperseded
+          ? 'archived'
+          : isSupersededStatus(statusPlan.planStatus)
+            ? baseBlocking > 0
+              ? 'blocked'
+              : spec.status === 'verified'
+                ? 'settled'
+                : 'drafting'
+            : statusPlan.lifecycleStage;
 
       summaries.push({
         specificationId: spec.id,
@@ -639,8 +664,13 @@ export function buildSpecLifecycles(
         }
       }
 
+      const specSuperseded = isSupersededStatus(spec.status);
       let stage: LifecycleStage;
-      if (spec.lifecycle === 'archived' || planArtifact.lifecycle === 'archived') {
+      if (spec.lifecycle === 'archived' || specSuperseded) {
+        stage = 'archived';
+      } else if (isSupersededStatus(planArtifact.status)) {
+        stage = baseBlocking > 0 ? 'blocked' : spec.status === 'verified' ? 'settled' : 'drafting';
+      } else if (planArtifact.lifecycle === 'archived') {
         stage = 'archived';
       } else if (
         planFinals.some(f => f.data.verdict === 'accept') ||
@@ -697,9 +727,12 @@ export function buildSpecLifecycles(
 
     if (indexHint) {
       const c = indexHint.stageCounts;
+      const specSuperseded = isSupersededStatus(spec.status);
       let stage: LifecycleStage;
-      if (spec.lifecycle === 'archived') {
+      if (spec.lifecycle === 'archived' || specSuperseded) {
         stage = 'archived';
+      } else if (isSupersededStatus(indexHint.planStatus)) {
+        stage = baseBlocking > 0 ? 'blocked' : spec.status === 'verified' ? 'settled' : 'drafting';
       } else if (indexHint.finalAccepted || (c.total > 0 && c.accepted === c.total)) {
         stage = 'accepted';
       } else if (baseBlocking > 0 || c.blocked > 0) {
@@ -745,8 +778,9 @@ export function buildSpecLifecycles(
     const outlineCompleted =
       family === 'outline-specification' &&
       (spec.data.completion as Record<string, unknown> | undefined)?.state === 'completed';
+    const specSuperseded = isSupersededStatus(spec.status);
     let stage: LifecycleStage;
-    if (spec.lifecycle === 'archived') stage = 'archived';
+    if (spec.lifecycle === 'archived' || specSuperseded) stage = 'archived';
     else if (outlineCompleted) stage = 'accepted';
     else if (baseBlocking > 0) stage = 'blocked';
     else if (spec.status === 'verified') stage = 'settled';
@@ -896,7 +930,7 @@ export function buildWorkspaceAttention(input: BuildWorkspaceAttentionInput): Wo
   for (const tp of input.taskPlans ?? []) {
     if (tp.family !== 'task-plan') continue;
     if (tp.lifecycle !== 'active') continue;
-    if (tp.status === 'completed' || tp.status === 'stopped' || tp.status === 'superseded') continue;
+    if (isTerminalTaskPlanStatus(tp.status)) continue;
     activeTaskPlans++;
     const stage: LifecycleStage = tp.status === 'active' ? 'executing' : 'drafting';
     if (stage === 'executing') executingCount++;

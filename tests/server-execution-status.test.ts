@@ -14,7 +14,8 @@ import {
   readPlanExecutionStatusWith,
   validatePlanExecutionStatus,
 } from '../server/execution-status.ts';
-import { buildRelationships, buildTimelines } from '../server/orchestration.ts';
+import { buildRelationships, buildTimelines, readPlanIndexSummary } from '../server/orchestration.ts';
+import type { Catalog } from '../server/orchestration.ts';
 import { ObservationFacade } from '../server/facade.ts';
 import { WorkspaceWatcher } from '../server/workspace-watcher.ts';
 import { artifact, createTaskPlanIntegrationFixture, familyCatalog, plan, phase, specification, task } from './fixtures.ts';
@@ -567,6 +568,130 @@ test('WorkspaceWatcher debounces burst edits, ref-counts subscribers, rejects sy
       watcher.close();
       assert.equal(watcher.activeWatcherCount(), 0);
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('superseded specs, root-plans, and terminal task-plans do not inflate spans, lifecycle, or attention', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-superseded-check-'));
+  try {
+    const planIdxDir = join(root, '.work-bundle/orchestration/plan');
+    await mkdir(planIdxDir, { recursive: true });
+    await writeFile(
+      join(planIdxDir, 'index.jsonl'),
+      [
+        JSON.stringify({
+          id: 'plan-old-superseded',
+          source_spec_id: 'spec-verified-archived',
+          status: 'superseded',
+          date_created: '2026-10-28',
+          last_updated: '2026-11-23',
+        }),
+        JSON.stringify({
+          id: 'plan-active-ok',
+          source_spec_id: 'spec-active-ok',
+          status: 'verified',
+          date_created: '2026-11-10',
+          last_updated: '2026-11-12',
+        }),
+      ].join('\n') + '\n',
+    );
+    const catalog = {
+      ...familyCatalog,
+      families: familyCatalog.families.map(f =>
+        f.name === 'root-plan'
+          ? { ...f, index: { path: '.work-bundle/orchestration/plan/index.jsonl' } }
+          : f,
+      ),
+    } as Catalog;
+
+    const indexSummary = await readPlanIndexSummary(root, catalog);
+    assert.equal(indexSummary.spans.get('spec-verified-archived'), undefined, 'superseded root-plan must not stretch spec span');
+    assert.deepEqual(indexSummary.spans.get('spec-active-ok'), { start: '2026-11-10', end: '2026-11-12' });
+    assert.equal(indexSummary.planHints.get('spec-verified-archived'), undefined);
+
+    const specActiveSuperseded = {
+      ...artifact('specification', 'spec-active-superseded', { status: 'superseded', last_updated: '2026-11-23' }),
+      status: 'superseded',
+      lifecycle: 'active',
+    };
+    const specWithPref = {
+      ...artifact('specification', 'spec-prefer-verified', { status: 'verified', last_updated: '2026-11-15' }),
+      status: 'verified',
+      lifecycle: 'active',
+    };
+    const oldSupPlan = {
+      ...artifact('root-plan', 'plan-sup-newer-stamp', {
+        source_spec_id: 'spec-prefer-verified',
+        status: 'superseded',
+        last_updated: '2026-11-23',
+      }),
+      status: 'superseded',
+      lifecycle: 'archived',
+    };
+    const curVerPlan = {
+      ...artifact('root-plan', 'plan-ver-older-stamp', {
+        source_spec_id: 'spec-prefer-verified',
+        status: 'verified',
+        last_updated: '2026-11-14',
+      }),
+      status: 'verified',
+      lifecycle: 'active',
+    };
+    const specOnlySupPlan = {
+      ...artifact('specification', 'spec-only-sup-plan', { status: 'verified', last_updated: '2026-11-10' }),
+      status: 'verified',
+      lifecycle: 'active',
+    };
+    const onlySupPlan = {
+      ...artifact('root-plan', 'plan-only-sup', {
+        source_spec_id: 'spec-only-sup-plan',
+        status: 'superseded',
+        last_updated: '2026-11-23',
+      }),
+      status: 'superseded',
+      lifecycle: 'archived',
+    };
+
+    const lifecycles = buildSpecLifecycles([
+      specActiveSuperseded,
+      specWithPref,
+      oldSupPlan,
+      curVerPlan,
+      specOnlySupPlan,
+      onlySupPlan,
+    ]);
+    const byId = new Map(lifecycles.map(s => [s.specificationId, s]));
+    assert.equal(byId.get('spec-active-superseded')?.stage, 'archived');
+    assert.equal(byId.get('spec-prefer-verified')?.planId, 'plan-ver-older-stamp');
+    assert.equal(byId.get('spec-prefer-verified')?.stage, 'settled');
+    assert.equal(byId.get('spec-only-sup-plan')?.stage, 'settled');
+
+    const tpSupCase = {
+      ...artifact('task-plan', 'tp-sup-case', { status: 'Superseded', last_updated: '2026-11-23' }),
+      status: 'Superseded',
+      lifecycle: 'active',
+    };
+    const tpCancelled = {
+      ...artifact('task-plan', 'tp-canceled', { status: 'cancelled', last_updated: '2026-11-23' }),
+      status: 'cancelled',
+      lifecycle: 'active',
+    };
+    const tpLive = {
+      ...artifact('task-plan', 'tp-live', { status: 'active', last_updated: '2026-11-24' }),
+      status: 'active',
+      lifecycle: 'active',
+    };
+    const attention = buildWorkspaceAttention({
+      lifecycles,
+      taskPlans: [tpSupCase, tpCancelled, tpLive],
+      basis: 'overview',
+    });
+    assert.deepEqual(
+      attention.items.map(i => i.id),
+      ['tp-live', 'spec-prefer-verified', 'spec-only-sup-plan'],
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

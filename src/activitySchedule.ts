@@ -2,8 +2,17 @@ import type {ActivityRoot,Artifact,Workspace} from '../shared/contracts.ts';
 import {workspacesByRecentActivity} from './dashboard.ts';
 
 export type ScheduleMode='month'|'week';
+export type ScheduleItemState='pending'|'completed'|'stopped'|'superseded';
 export const WORKSPACE_COLOR_SLOTS=10;
 const DAY_MS=86_400_000;
+
+export function classifyScheduleState(status:string|null|undefined,lifecycle:string|null|undefined):ScheduleItemState{
+ const s=(status??'').trim().toLowerCase();
+ if(lifecycle==='superseded'||/^(superseded|deprecated|retired|obsolete)$/.test(s))return 'superseded';
+ if(/^(stopped|cancelled|canceled|abandoned|rejected)$/.test(s))return 'stopped';
+ if(lifecycle==='archived'||/^(completed|complete|accepted|done|closed|resolved|merged)$/.test(s))return 'completed';
+ return 'pending';
+}
 
 /** Parse an ISO calendar date (or ISO timestamp prefix) as UTC epoch day without local time-zone drift. */
 export function parseIsoDay(value:unknown):number|null{
@@ -51,7 +60,9 @@ export function formatSchedulePeriod(periodStart:string,periodEnd:string,mode:Sc
 function rootFromArtifact(a:Artifact):ActivityRoot|null{
  if(a.family!=='specification'&&a.family!=='outline-specification'&&a.family!=='task-plan')return null;
  const created=parseIsoDay(a.data.date_created),updated=parseIsoDay(a.data.last_updated);
- const days=[created,updated].filter((d):d is number=>d!==null).sort((x,y)=>x-y);
+ const days=classifyScheduleState(a.status,a.lifecycle)==='superseded'
+  ?(created!==null?[created]:updated!==null?[updated]:[])
+  :[created,updated].filter((d):d is number=>d!==null).sort((x,y)=>x-y);
  if(!days.length)return null;
  const sourceSpecId=typeof a.data.source_spec_id==='string'?a.data.source_spec_id:a.data.source_spec_id===null?null:undefined;
  return {id:a.id,title:a.title,family:a.family,status:a.status,lifecycle:a.lifecycle,path:a.path,startDate:formatIsoDay(days[0]),endDate:formatIsoDay(days[days.length-1]),...(sourceSpecId!==undefined?{sourceSpecId}:{})};
@@ -96,6 +107,7 @@ export interface ScheduleItem {
  family:ActivityRoot['family'];
  status:string|null;
  lifecycle:string;
+ state:ScheduleItemState;
  path:string;
  startDate:string;
  endDate:string;
@@ -172,10 +184,10 @@ export interface ScheduleView {
  legend:WorkspaceColorEntry[];
  timeByWorkspace:WorkspaceTimeRow[];
  specsByWorkspace:WorkspaceSpecRow[];
- totals:{items:number;specs:number;taskPlans:number;activeDays:number;itemDays:number;unavailableWorkspaces:number};
+ totals:{items:number;specs:number;taskPlans:number;activeDays:number;itemDays:number;superseded:number;unavailableWorkspaces:number};
 }
 
-export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:string,mode:ScheduleMode,todayDate:string,filterWorkspaceId:string|null=null):ScheduleView{
+export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:string,mode:ScheduleMode,todayDate:string,filterWorkspaceId:string|null=null,options:{includeSuperseded?:boolean}={}):ScheduleView{
  const todayDay=parseIsoDay(todayDate)??Math.trunc(Date.now()/DAY_MS);
  const anchorDay=parseIsoDay(anchorDate)??todayDay;
  const anchorIso=formatIsoDay(anchorDay);
@@ -198,8 +210,7 @@ export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:str
  const colorMap=new Map<string,{slug:string;available:boolean;colorIndex:number;order:number}>();
  ordered.forEach((w,index)=>colorMap.set(w.id,{slug:w.slug,available:w.available,colorIndex:index%WORKSPACE_COLOR_SLOTS,order:index}));
 
- const allItems:ScheduleItem[]=[];
- let latestDay:number|null=null;
+ const rawItems:ScheduleItem[]=[];
  for(const w of ordered){
   if(!w.available)continue;
   const meta=colorMap.get(w.id)!;
@@ -207,8 +218,8 @@ export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:str
    const s=parseIsoDay(root.startDate),e=parseIsoDay(root.endDate);
    if(s===null||e===null)continue;
    const startDay=Math.min(s,e),endDay=Math.max(s,e);
-   if(latestDay===null||endDay>latestDay)latestDay=endDay;
-   allItems.push({
+   const state=classifyScheduleState(root.status,root.lifecycle);
+   rawItems.push({
     key:`${w.id}:${root.family}:${root.path}`,
     workspaceId:w.id,
     workspaceSlug:w.slug,
@@ -218,6 +229,7 @@ export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:str
     family:root.family,
     status:root.status,
     lifecycle:root.lifecycle,
+    state,
     path:root.path,
     startDate:formatIsoDay(startDay),
     endDate:formatIsoDay(endDay),
@@ -226,6 +238,13 @@ export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:str
     spanDays:endDay-startDay+1,
    });
   }
+ }
+
+ const supersededInPeriod=rawItems.filter(item=>item.state==='superseded'&&item.endDay>=periodStartDay&&item.startDay<=periodEndDay).length;
+ const allItems=options.includeSuperseded?rawItems:rawItems.filter(item=>item.state!=='superseded');
+ let latestDay:number|null=null;
+ for(const item of allItems){
+  if(latestDay===null||item.endDay>latestDay)latestDay=item.endDay;
  }
 
  // Period-scoped workspace analytics (always computed across all available workspaces so legend & charts stay informative).
@@ -289,6 +308,8 @@ export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:str
   const overlapping=visibleItems
    .filter(item=>item.endDay>=weekMon&&item.startDay<=weekSun)
    .sort((a,b)=>{
+    const supDiff=Number(a.state==='superseded')-Number(b.state==='superseded');
+    if(supDiff!==0)return supDiff;
     const aStart=Math.max(a.startDay,weekMon),bStart=Math.max(b.startDay,weekMon);
     if(aStart!==bStart)return aStart-bStart;
     const aLen=Math.min(a.endDay,weekSun)-aStart,bLen=Math.min(b.endDay,weekSun)-bStart;
@@ -354,6 +375,7 @@ export function buildScheduleView(workspaces:readonly Workspace[],anchorDate:str
    taskPlans:totalTaskPlans,
    activeDays:unionActiveDays.size,
    itemDays:totalItemDays,
+   superseded:supersededInPeriod,
    unavailableWorkspaces:workspaces.filter(w=>!w.available).length,
   },
  };

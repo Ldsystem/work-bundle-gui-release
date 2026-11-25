@@ -294,7 +294,7 @@ function ActiveSpecLifecycles({
   workspace: Workspace;
   navigate: (p: Partial<Selection>) => void;
 }) {
-  const lifecycles = (w.specLifecycles ?? []).filter(item => item.stage !== 'archived');
+  const lifecycles = (w.specLifecycles ?? []).filter(item => item.stage !== 'archived' && item.specStatus !== 'superseded');
   if (!lifecycles.length) return null;
   return (
     <HudPanel

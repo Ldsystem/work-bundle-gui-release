@@ -114,6 +114,11 @@ function validCalendarDay(value:unknown):string|null{
  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===day?day:null;
 }
 
+const SUPERSEDED_STATUS_RE=/^(superseded|deprecated|retired|obsolete)$/i;
+function isSupersededArtifact(status:string|null|undefined,lifecycle?:string|null):boolean{
+ return lifecycle==='superseded'||SUPERSEDED_STATUS_RE.test((status??'').trim());
+}
+
 /** Fold derived plan/task/result index rows onto their declared specification ID without opening task files. */
 export async function readPlanIndexSummary(root:string,catalog:Catalog):Promise<{spans:Map<string,{start:string;end:string}>;planHints:Map<string,PlanIndexSummaryHint>;recentOutcomes:WorkspaceRecentOutcome[]}>{
  const spans=new Map<string,{start:string;end:string}>(),planToSpec=new Map<string,string>();
@@ -125,11 +130,13 @@ export async function readPlanIndexSummary(root:string,catalog:Catalog):Promise<
   try{const text=await safeRead(root,indexPath);const rows:Record<string,unknown>[]=[];for(const line of text.split('\n').filter(Boolean)){const parsed=JSON.parse(line);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))rows.push(parsed as Record<string,unknown>);}return rows;}catch{return [];}
  };
  for(const row of await readLines('root-plan')){
+  const planStatus=typeof row.status==='string'?row.status:null;
+  if(isSupersededArtifact(planStatus))continue;
   if(typeof row.id==='string'&&typeof row.source_spec_id==='string'&&row.source_spec_id){
    planToSpec.set(row.id,row.source_spec_id);
    record(row.source_spec_id,row.date_created);record(row.source_spec_id,row.last_updated);
    const lastUpdated=typeof row.last_updated==='string'?row.last_updated:typeof row.date_created==='string'?row.date_created:null;
-   planMeta.set(row.id,{sourceSpecId:row.source_spec_id,planStatus:typeof row.status==='string'?row.status:null,lastUpdated,tasks:new Map(),results:new Map(),reviews:new Map(),accepted:new Set(),hasReviews:false,finalAccepted:false});
+   planMeta.set(row.id,{sourceSpecId:row.source_spec_id,planStatus,lastUpdated,tasks:new Map(),results:new Map(),reviews:new Map(),accepted:new Set(),hasReviews:false,finalAccepted:false});
   }
  }
  if(!planToSpec.size)return {spans,planHints:new Map(),recentOutcomes};
@@ -200,8 +207,14 @@ export function buildActivityRoots(artifacts:readonly Artifact[],planSpans?:Read
  for(const a of artifacts){
   if(a.family!=='specification'&&a.family!=='outline-specification'&&a.family!=='task-plan')continue;
   const created=validCalendarDay(a.data.date_created),updated=validCalendarDay(a.data.last_updated);
-  const dates=[created,updated].filter((d):d is string=>d!==null);
-  if(a.family!=='task-plan'){const span=planSpans?.get(a.id);if(span){dates.push(span.start,span.end);}}
+  let dates:string[];
+  if(isSupersededArtifact(a.status,a.lifecycle)){
+   // Superseded records often receive later cleanup last_updated stamps; anchor to creation date instead of stretching across weeks.
+   dates=created?[created]:updated?[updated]:[];
+  }else{
+   dates=[created,updated].filter((d):d is string=>d!==null);
+   if(a.family!=='task-plan'){const span=planSpans?.get(a.id);if(span){dates.push(span.start,span.end);}}
+  }
   if(!dates.length)continue;
   dates.sort();
   const startDate=dates[0],endDate=dates[dates.length-1];

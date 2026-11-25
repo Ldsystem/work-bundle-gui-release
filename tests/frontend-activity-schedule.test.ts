@@ -6,6 +6,7 @@ import type {Artifact, Workspace} from '../shared/contracts.ts';
 import {buildActivityRoots} from '../server/orchestration.ts';
 import {
  buildScheduleView,
+ classifyScheduleState,
  inclusiveActivitySeries,
  parseIsoDay,
  shiftScheduleAnchor,
@@ -170,4 +171,72 @@ test('SchedulePanel and ActivityPanel render workspace-colored bars, legend, and
  ]){
   assert.ok(scheduleHtml.includes(expected),`missing expected text: ${expected}`);
  }
+});
+
+test('superseded, archived, and stopped artifacts anchor cleanly, exclude superseded by default, and style non-pending states accurately',()=>{
+ assert.equal(classifyScheduleState('superseded','archived'),'superseded');
+ assert.equal(classifyScheduleState('superseded','active'),'superseded');
+ assert.equal(classifyScheduleState('deprecated','active'),'superseded');
+ assert.equal(classifyScheduleState('stopped','archived'),'stopped');
+ assert.equal(classifyScheduleState('completed','archived'),'completed');
+ assert.equal(classifyScheduleState('verified','archived'),'completed');
+ assert.equal(classifyScheduleState('active','active'),'pending');
+ assert.equal(classifyScheduleState('draft','active'),'pending');
+ assert.equal(classifyScheduleState('verified','active'),'pending');
+
+ const supersededTp=makeArtifact('task-plan-dev-default-smoke-repair-20261024-6ed9291f','task-plan','Integrated-default deployment smoke repair','2026-10-27','2026-11-23','superseded');
+ const supersededSpec=makeArtifact('spec-20261102-001','specification','Superseded edge optimization','2026-11-02','2026-11-23','superseded');
+ const archivedSpec=makeArtifact('spec-20261028-001','specification','Interactive page ownership','2026-10-28','2026-10-28','verified');
+ const stoppedTp=makeArtifact('task-plan-stopped','task-plan','Stopped bridge change','2026-11-05','2026-11-05','stopped');
+ const completedTp=makeArtifact('task-plan-done','task-plan','Completed warehouse delivery','2026-11-06','2026-11-08','completed');
+ const activeTp={...makeArtifact('task-plan-active','task-plan','Active live investigation','2026-11-10','2026-11-12','active'),lifecycle:'active'};
+
+ const planSpans=new Map<string,{start:string;end:string}>([
+  ['spec-20261102-001',{start:'2026-11-02',end:'2026-11-23'}],
+  ['spec-20261028-001',{start:'2026-10-28',end:'2026-10-28'}],
+ ]);
+ const roots=buildActivityRoots([supersededTp,supersededSpec,archivedSpec,stoppedTp,completedTp,activeTp],planSpans);
+ const supTpRoot=roots.find(r=>r.id==='task-plan-dev-default-smoke-repair-20261024-6ed9291f')!;
+ const supSpecRoot=roots.find(r=>r.id==='spec-20261102-001')!;
+ assert.equal(supTpRoot.startDate,'2026-10-27');
+ assert.equal(supTpRoot.endDate,'2026-10-27','superseded task-plan anchors to date_created rather than stretching to cleanup last_updated');
+ assert.equal(supSpecRoot.startDate,'2026-11-02');
+ assert.equal(supSpecRoot.endDate,'2026-11-02','superseded spec ignores cleanup last_updated and planSpans');
+
+ const wb={
+  ...makeWorkspace('wb-brew','brewing-efficiency-workspace',[]),
+  activityRoots:roots,
+ };
+ const novDefault=buildScheduleView([wb],'2026-11-25','month','2026-11-25');
+ assert.equal(novDefault.totals.superseded,1,'spec-20261102-001 falls in November while Oct 27 supTp falls outside Nov period');
+ assert.equal(novDefault.totals.items,3,'excludes superseded items by default');
+ assert.equal(novDefault.totals.taskPlans,3);
+ assert.equal(novDefault.totals.specs,0,'archived non-superseded spec is in Oct; superseded Nov spec excluded by default');
+ const wNov2=novDefault.weeks.find(w=>w.weekKey==='2026-11-02')!;
+ assert.equal(wNov2.segments.find(s=>s.item.id==='task-plan-stopped')?.item.state,'stopped');
+ assert.equal(wNov2.segments.find(s=>s.item.id==='task-plan-done')?.item.state,'completed');
+ assert.ok(!wNov2.segments.some(s=>s.item.id==='spec-20261102-001'));
+
+ const octDefault=buildScheduleView([wb],'2026-10-27','month','2026-11-25');
+ assert.equal(octDefault.totals.superseded,1,'anchored Oct 27 superseded task-plan falls in October only');
+ assert.equal(octDefault.totals.items,1,'archived verified spec-20261028-001 only');
+
+ const novWithSup=buildScheduleView([wb],'2026-11-25','month','2026-11-25',null,{includeSuperseded:true});
+ assert.equal(novWithSup.totals.items,4);
+ const supSeg=novWithSup.weeks.find(w=>w.weekKey==='2026-11-02')!.segments.find(s=>s.item.id==='spec-20261102-001')!;
+ assert.equal(supSeg.item.state,'superseded');
+ assert.equal(supSeg.item.spanDays,1);
+
+ const html=renderToStaticMarkup(createElement(SchedulePanel,{
+  workspaces:[wb],
+  endDay:'2026-11-25',
+  anchorDate:'2026-11-25',
+  onAnchorChange:()=>{},
+  onOpenItem:()=>{},
+ }));
+ assert.match(html,/Show 1 superseded/);
+ assert.match(html,/cal-bar ws-c0 is-completed is-archived is-task-plan/);
+ assert.match(html,/cal-bar ws-c0 is-stopped is-archived is-task-plan/);
+ assert.match(html,/cal-bar ws-c0 is-pending is-task-plan/);
+ assert.doesNotMatch(html,/Superseded edge optimization/);
 });

@@ -9,8 +9,9 @@ import {
  type ScheduleMode,
 } from '../../activitySchedule.ts';
 import {Clip} from '../viz/Clip.tsx';
+import {Badge} from '../viz/Badge.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
-import {formatCount, shortDate} from './display.ts';
+import {formatCount, shortDate, statusTone} from './display.ts';
 
 const WEEKDAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'] as const;
 const MONTH_DEFAULT_LANES=4;
@@ -32,11 +33,12 @@ export interface SchedulePanelProps {
 export function SchedulePanel({workspaces,endDay,anchorDate,onAnchorChange,onOpenItem}:SchedulePanelProps){
  const [mode,setMode]=useState<ScheduleMode>('month');
  const [filterWorkspaceId,setFilterWorkspaceId]=useState<string|null>(null);
+ const [showSuperseded,setShowSuperseded]=useState(false);
  const [expandedWeeks,setExpandedWeeks]=useState<Record<string,boolean>>({});
  const [focusedItem,setFocusedItem]=useState<ScheduleItem|null>(null);
 
  const activeFilter=filterWorkspaceId&&workspaces.some(w=>w.id===filterWorkspaceId&&w.available)?filterWorkspaceId:null;
- const view=buildScheduleView(workspaces,anchorDate,mode,endDay,activeFilter);
+ const view=buildScheduleView(workspaces,anchorDate,mode,endDay,activeFilter,{includeSuperseded:showSuperseded});
  const periodLabel=formatSchedulePeriod(view.periodStart,view.periodEnd,mode);
  const defaultLaneCap=mode==='month'?MONTH_DEFAULT_LANES:WEEK_DEFAULT_LANES;
  const filteredSlug=activeFilter?view.legend.find(w=>w.id===activeFilter)?.slug:undefined;
@@ -73,6 +75,9 @@ export function SchedulePanel({workspaces,endDay,anchorDate,onAnchorChange,onOpe
      {filteredSlug&&<button type="button" className="schedule-filter-chip" onClick={()=>setFilterWorkspaceId(null)} aria-label={`Clear workspace filter ${filteredSlug}`}>
       <span>Workspace: <b>{filteredSlug}</b></span><X size={12} aria-hidden="true"/>
      </button>}
+     {(view.totals.superseded>0||showSuperseded)&&<button type="button" className="schedule-superseded-toggle" aria-pressed={showSuperseded} onClick={()=>setShowSuperseded(v=>!v)}>
+      {showSuperseded?`Hide superseded (${formatCount(view.totals.superseded)})`:`Show ${formatCount(view.totals.superseded)} superseded`}
+     </button>}
      {view.totals.items===0&&view.latestActivityDate&&view.latestActivityDate<view.periodStart&&<button type="button" className="link-button schedule-jump" onClick={()=>onAnchorChange(view.latestActivityDate!)}>
       Jump to latest ({shortDate(view.latestActivityDate)})
      </button>}
@@ -101,12 +106,14 @@ export function SchedulePanel({workspaces,endDay,anchorDate,onAnchorChange,onOpe
          {visibleSegments.map(seg=>{
           const item=seg.item;
           const spanText=item.startDate===item.endDate?shortDate(item.startDate):`${shortDate(item.startDate)} – ${shortDate(item.endDate)}`;
-          const tip=`${item.workspaceSlug} · ${familyLabel(item.family)}: ${item.title} (${spanText}, ${plural(item.spanDays,'day')})`;
+          const stateText=item.status??item.state;
+          const lifecycleText=item.lifecycle==='archived'?', archived':'';
+          const tip=`${item.workspaceSlug} · ${familyLabel(item.family)} (${stateText}${lifecycleText}): ${item.title} (${spanText}, ${plural(item.spanDays,'day')})`;
           const showSpanBadge=item.spanDays>1||mode==='week'||seg.endCol>seg.startCol;
           return <button
            key={seg.key}
            type="button"
-           className={'cal-bar ws-c'+item.colorIndex+(item.family==='task-plan'?' is-task-plan':item.family==='outline-specification'?' is-outline':'')+(seg.continuesBefore?' is-cont-start':'')+(seg.continuesAfter?' is-cont-end':'')}
+           className={'cal-bar ws-c'+item.colorIndex+' is-'+item.state+(item.lifecycle==='archived'?' is-archived':'')+(item.family==='task-plan'?' is-task-plan':item.family==='outline-specification'?' is-outline':'')+(seg.continuesBefore?' is-cont-start':'')+(seg.continuesAfter?' is-cont-end':'')}
            style={{gridColumn:`${seg.startCol+1} / ${seg.endCol+2}`,gridRow:seg.lane+1}}
            title={tip}
            aria-label={tip}
@@ -120,6 +127,8 @@ export function SchedulePanel({workspaces,endDay,anchorDate,onAnchorChange,onOpe
            {item.family==='task-plan'&&<span className="cal-bar-kind">Plan</span>}
            {item.family==='outline-specification'&&<span className="cal-bar-kind">Outline</span>}
            <span className="cal-bar-title">{item.title}</span>
+           {item.state==='superseded'&&<span className="cal-bar-state">Superseded</span>}
+           {item.state==='stopped'&&<span className="cal-bar-state">Stopped</span>}
            {showSpanBadge&&<span className="cal-bar-span mono">{item.spanDays}d</span>}
            {seg.continuesAfter&&<span className="cal-bar-cont" aria-hidden="true">›</span>}
           </button>;
@@ -139,6 +148,8 @@ export function SchedulePanel({workspaces,endDay,anchorDate,onAnchorChange,onOpe
      {focusedItem?<>
       <span className={'ws-pill ws-c'+focusedItem.colorIndex}><i className="ws-swatch" aria-hidden="true"/>{focusedItem.workspaceSlug}</span>
       <span className="chip">{familyLabel(focusedItem.family)}</span>
+      <Badge tone={statusTone(focusedItem.status??focusedItem.state)} dot>{focusedItem.status??focusedItem.state}</Badge>
+      <span className="chip">{focusedItem.lifecycle}</span>
       <strong className="schedule-inspect-title">{focusedItem.title}</strong>
       <span className="schedule-inspect-span mono">
        {focusedItem.startDate===focusedItem.endDate?focusedItem.startDate:`${focusedItem.startDate} → ${focusedItem.endDate}`} · {plural(focusedItem.spanDays,'day')}
@@ -221,7 +232,7 @@ export function SchedulePanel({workspaces,endDay,anchorDate,onAnchorChange,onOpe
    </aside>
   </div>
   <p className="panel-foot">
-   Observed timespans from <code className="mono">date_created</code> through <code className="mono">last_updated</code> (and bound plan/result index dates for specifications) across admitted specifications, outlines, and lightweight <code className="mono">task-plan</code> records in {shortDate(view.periodStart)} – {shortDate(view.periodEnd)}.
+   Observed timespans from <code className="mono">date_created</code> through <code className="mono">last_updated</code> (and non-superseded bound plan/result index dates for specifications) across admitted specifications, outlines, and lightweight <code className="mono">task-plan</code> records in {shortDate(view.periodStart)} – {shortDate(view.periodEnd)}. Superseded records are excluded by default and anchored to <code className="mono">date_created</code> when shown.
    {view.totals.unavailableWorkspaces>0&&` ${plural(view.totals.unavailableWorkspaces,'unavailable workspace')} omitted.`}
   </p>
  </HudPanel>;
