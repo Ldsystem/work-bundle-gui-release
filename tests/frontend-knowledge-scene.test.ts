@@ -13,12 +13,19 @@ import {
 } from '../src/components/knowledgeAtlas.ts';
 
 test('knowledgeAtlas computes monotonic perspective depth metrics, shelf-packs deterministically, and picks front-most box', () => {
-  const near = computeKnowledgeDepthMetrics(60, 35);
-  const far = computeKnowledgeDepthMetrics(60, 120);
+  const near = computeKnowledgeDepthMetrics(60, 35, true);
+  const far = computeKnowledgeDepthMetrics(60, 120, true);
   assert.ok(near.depthScale > far.depthScale);
   assert.ok(near.depthOpacity > far.depthOpacity);
   assert.ok(near.depthFog < far.depthFog);
   assert.ok(near.zIndex > far.zIndex);
+
+  const nearLight = computeKnowledgeDepthMetrics(60, 35, false);
+  const farLight = computeKnowledgeDepthMetrics(60, 120, false);
+  assert.ok(nearLight.depthScale > farLight.depthScale);
+  assert.ok(nearLight.depthOpacity > farLight.depthOpacity);
+  assert.ok(nearLight.depthFog < farLight.depthFog);
+  assert.ok(farLight.depthOpacity > far.depthOpacity, 'light mode preserves firmer minimum readability for deeper notes');
 
   const pages = packKnowledgeAtlas(
     [

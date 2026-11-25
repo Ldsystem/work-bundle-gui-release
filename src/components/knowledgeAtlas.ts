@@ -101,15 +101,18 @@ export function truncateLabel(text: string, maxChars: number): string {
 export function computeKnowledgeDepthMetrics(
   baseDistance: number,
   camDist: number,
+  isDark = true,
 ): {depthScale: number; depthOpacity: number; depthFog: number; zIndex: number} {
   const minRatio = 0.48;
   const maxRatio = 1.72;
   const depthRatio = clampNumber(baseDistance / Math.max(12, camDist), minRatio, maxRatio);
   const depthT = clampNumber((depthRatio - minRatio) / (maxRatio - minRatio), 0, 1);
+  const minOpacity = isDark ? 0.24 : 0.36;
+  const maxFog = isDark ? 0.58 : 0.38;
   return {
     depthScale: round2(clampNumber(0.52 + Math.pow(depthT, 1.12) * 0.86, 0.52, 1.38)),
-    depthOpacity: round2(clampNumber(0.24 + Math.pow(depthT, 1.3) * 0.76, 0.24, 1.0)),
-    depthFog: round2(clampNumber(Math.pow(1 - depthT, 1.55) * 0.58, 0, 0.58)),
+    depthOpacity: round2(clampNumber(minOpacity + Math.pow(depthT, 1.3) * (1 - minOpacity), minOpacity, 1.0)),
+    depthFog: round2(clampNumber(Math.pow(1 - depthT, 1.55) * maxFog, 0, maxFog)),
     zIndex: Math.round(depthRatio * 100),
   };
 }
@@ -199,6 +202,7 @@ attribute float aAlpha;
 
 uniform vec2 uViewport;
 uniform float uBaseDistance;
+uniform float uIsDark;
 
 varying vec2 vUv;
 varying float vOpacity;
@@ -219,11 +223,13 @@ void main() {
   float depthRatio = clamp(uBaseDistance / max(12.0, camDist), minRatio, maxRatio);
   float depthT = clamp((depthRatio - minRatio) / (maxRatio - minRatio), 0.0, 1.0);
 
+  float minOpacity = uIsDark > 0.5 ? 0.24 : 0.36;
+  float maxFog = uIsDark > 0.5 ? 0.58 : 0.38;
   float depthScale = clamp(0.52 + safePow(depthT, 1.12) * 0.86, 0.52, 1.38);
-  float depthOpacity = clamp(0.24 + safePow(depthT, 1.3) * 0.76, 0.24, 1.0);
+  float depthOpacity = clamp(minOpacity + safePow(depthT, 1.3) * (1.0 - minOpacity), minOpacity, 1.0);
 
   vOpacity = depthOpacity * aAlpha;
-  vFog = clamp(safePow(1.0 - depthT, 1.55) * 0.58, 0.0, 0.58);
+  vFog = clamp(safePow(1.0 - depthT, 1.55) * maxFog, 0.0, maxFog);
   vNearLift = smoothstep(0.68, 1.0, depthT);
 
   vec4 clipPos = projectionMatrix * mvPosition;
@@ -361,7 +367,7 @@ export function buildKnowledgeAtlasPages(
     const isTag = item.kind === 'tag';
     const isArchiveOrDeprecated =
       item.status === 'archived' || item.status === 'deprecated' || item.status === 'superseded';
-    const fontWeight = item.selected || item.emphasized ? 600 : isTag ? 500 : 450;
+    const fontWeight = item.selected || item.emphasized ? 600 : isTag ? (options.isDark ? 500 : 560) : options.isDark ? 460 : 520;
     const fontStyle = isArchiveOrDeprecated ? 'italic ' : '';
     const fontFamily = isTag ? FONT_TAG : FONT_NOTE;
     const fontSpec = `${fontStyle}${fontWeight} ${item.fontSize}px ${fontFamily}`;
@@ -403,8 +409,10 @@ export function buildKnowledgeAtlasPages(
   }
 
   const packedPages = packKnowledgeAtlas(packInputs, 2048, 4);
-  const strokeStyle = colorWithAlpha(options.haloColor, options.isDark ? 0.78 : 0.9);
-  const fogUniform = normalizedRgb(options.fogColor, options.isDark ? [0.043, 0.078, 0.118] : [0.933, 0.953, 0.973]);
+  const strokeStyle = options.isDark
+    ? colorWithAlpha(options.haloColor, 0.8)
+    : 'rgba(248, 250, 252, 0.96)';
+  const fogUniform = normalizedRgb(options.fogColor, options.isDark ? [0.027, 0.067, 0.114] : [0.957, 0.969, 0.988]);
   const pages: KnowledgeAtlasPage[] = [];
 
   for (const packed of packedPages) {
@@ -438,13 +446,20 @@ export function buildKnowledgeAtlasPages(
 
       if (item.kind === 'tag') {
         drawRoundedRectPath(ctx, 1, 1, cssW - 2, cssH - 2, (cssH - 2) / 2);
+        if (!options.isDark) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+          ctx.fill();
+        }
         ctx.fillStyle = colorWithAlpha(
           item.color,
-          item.emphasized || item.selected ? (options.isDark ? 0.22 : 0.16) : options.isDark ? 0.12 : 0.1,
+          item.emphasized || item.selected ? (options.isDark ? 0.22 : 0.16) : options.isDark ? 0.12 : 0.08,
         );
         ctx.fill();
-        ctx.lineWidth = item.emphasized || item.selected ? 1.5 : 1.0;
-        ctx.strokeStyle = colorWithAlpha(item.color, item.emphasized || item.selected ? 0.85 : 0.45);
+        ctx.lineWidth = item.emphasized || item.selected ? 1.5 : options.isDark ? 1.0 : 1.2;
+        ctx.strokeStyle = colorWithAlpha(
+          item.color,
+          item.emphasized || item.selected ? 0.85 : options.isDark ? 0.45 : 0.42,
+        );
         ctx.stroke();
 
         ctx.font = fontSpec;
@@ -458,7 +473,7 @@ export function buildKnowledgeAtlasPages(
         if (countBadge) {
           ctx.font = countFontSpec;
           ctx.textAlign = 'right';
-          ctx.fillStyle = colorWithAlpha(item.color, 0.78);
+          ctx.fillStyle = colorWithAlpha(item.color, options.isDark ? 0.78 : 0.82);
           ctx.fillText(countBadge, cssW - padX, midY);
         }
       } else {
@@ -468,7 +483,7 @@ export function buildKnowledgeAtlasPages(
 
         if (item.selected || item.emphasized) {
           drawRoundedRectPath(ctx, 1, 1, cssW - 2, cssH - 2, 7);
-          ctx.fillStyle = colorWithAlpha(item.color, options.isDark ? 0.16 : 0.12);
+          ctx.fillStyle = colorWithAlpha(item.color, options.isDark ? 0.16 : 0.11);
           ctx.fill();
           ctx.lineWidth = 1.25;
           ctx.strokeStyle = colorWithAlpha(item.color, 0.72);
@@ -479,16 +494,16 @@ export function buildKnowledgeAtlasPages(
           ctx.moveTo(padX + dotGap, cssH - 2.5);
           ctx.lineTo(cssW - padX, cssH - 2.5);
           ctx.lineWidth = 1.1;
-          ctx.strokeStyle = colorWithAlpha(item.color, 0.6);
+          ctx.strokeStyle = colorWithAlpha(item.color, 0.65);
           ctx.stroke();
           ctx.setLineDash([]);
         }
 
         // Small status dot at leading edge of note title
         ctx.beginPath();
-        ctx.arc(padX + 2.5, midY, 2.6, 0, Math.PI * 2);
+        ctx.arc(padX + 2.5, midY, options.isDark ? 2.6 : 2.8, 0, Math.PI * 2);
         if (isDraft) {
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.3;
           ctx.strokeStyle = item.color;
           ctx.stroke();
         } else {
@@ -502,7 +517,7 @@ export function buildKnowledgeAtlasPages(
         const textX = padX + dotGap;
         ctx.lineJoin = 'round';
         ctx.miterLimit = 2;
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = options.isDark ? 2.4 : 3.6;
         ctx.strokeStyle = strokeStyle;
         ctx.strokeText(displayLabel, textX, midY);
         ctx.fillStyle = item.color;
@@ -631,6 +646,7 @@ export function updateKnowledgeAtlasPages(
   camera.updateMatrixWorld();
 
   for (const page of pages) {
+    const isDark = (page.material.uniforms.uIsDark?.value ?? 1.0) > 0.5;
     page.material.uniforms.uViewport.value[0] = Math.max(1, viewport.width);
     page.material.uniforms.uViewport.value[1] = Math.max(1, viewport.height);
     page.material.uniforms.uBaseDistance.value = baseDistance;
@@ -657,7 +673,7 @@ export function updateKnowledgeAtlasPages(
       const inFront = _projScratch.z >= -1 && _projScratch.z <= 1;
       const px = round2((_projScratch.x * 0.5 + 0.5) * viewport.width);
       const py = round2((-_projScratch.y * 0.5 + 0.5) * viewport.height);
-      const {depthScale, zIndex} = computeKnowledgeDepthMetrics(baseDistance, camDist);
+      const {depthScale, zIndex} = computeKnowledgeDepthMetrics(baseDistance, camDist, isDark);
       const halfW = entry.halfW * depthScale;
       const halfH = entry.halfH * depthScale;
 

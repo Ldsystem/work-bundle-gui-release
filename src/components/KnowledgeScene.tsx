@@ -72,6 +72,17 @@ const sceneTokens = {
 } as const;
 
 const PERSPECTIVE_TOKENS = [
+  '--kb-p0',
+  '--kb-p1',
+  '--kb-p2',
+  '--kb-p3',
+  '--kb-p4',
+  '--kb-p5',
+  '--kb-p6',
+  '--kb-p7',
+] as const;
+
+const FALLBACK_PERSPECTIVE_TOKENS = [
   '--ws-fg-0',
   '--ws-fg-1',
   '--ws-fg-2',
@@ -355,7 +366,10 @@ export default function KnowledgeScene({
         : document.documentElement.dataset.theme === 'dark'
           ? true
           : !window.matchMedia?.('(prefers-color-scheme: light)').matches;
-    const perspectiveColors = PERSPECTIVE_TOKENS.map(tok => readToken(tok)).filter(isPlainCssColor);
+    const kbPerspective = PERSPECTIVE_TOKENS.map(tok => readToken(tok)).filter(isPlainCssColor);
+    const perspectiveColors = kbPerspective.length
+      ? kbPerspective
+      : FALLBACK_PERSPECTIVE_TOKENS.map(tok => readToken(tok)).filter(isPlainCssColor);
 
     const surface = document.createElement('div');
     surface.style.position = 'absolute';
@@ -473,37 +487,78 @@ export default function KnowledgeScene({
       disposables.push(rGeo, rMat);
     }
 
-    // Build 3D edge geometry (directed related_notes in Notes, radial spokes in focused Tags)
-    const edges: {source: string; target: string; material: THREE.LineBasicMaterial; cone?: THREE.Mesh}[] = [];
+    // Build 3D edge geometry (vertex-colored gradient edges + camera-scaled open chevrons)
+    interface SceneEdgeRef {
+      source: string;
+      target: string;
+      material: THREE.LineBasicMaterial;
+      chevron?: THREE.LineSegments;
+      chevronMat?: THREE.LineBasicMaterial;
+      targetPos: THREE.Vector3;
+      direction: THREE.Vector3;
+      length: number;
+    }
+    const edges: SceneEdgeRef[] = [];
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const edgeStartCol = new THREE.Color(palette.edge);
+    const edgeEndCol = new THREE.Color(palette.edgeRelated);
+    // Slender crossed open V-chevron geometry pointing +Y at local origin
+    const sharedChevronGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(-0.24, -0.72, 0),
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0.24, -0.72, 0),
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, -0.72, -0.24),
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, -0.72, 0.24),
+    ]);
+    disposables.push(sharedChevronGeo);
+
     const addEdge = (a: THREE.Vector3, b: THREE.Vector3, related: boolean, source: string, target: string) => {
       const geometry = new THREE.BufferGeometry().setFromPoints([a, b]);
-      const material = new THREE.LineBasicMaterial({
-        color: related ? palette.edgeRelated : palette.edge,
-        transparent: true,
-        opacity: related ? 0.42 : 0.26,
-      });
+      const delta = b.clone().sub(a);
+      const length = delta.length();
+      const direction = length > 0.01 ? delta.clone().divideScalar(length) : upVec.clone();
+
+      let material: THREE.LineBasicMaterial;
+      if (related) {
+        geometry.setAttribute(
+          'color',
+          new THREE.Float32BufferAttribute(
+            [edgeStartCol.r, edgeStartCol.g, edgeStartCol.b, edgeEndCol.r, edgeEndCol.g, edgeEndCol.b],
+            3,
+          ),
+        );
+        material = new THREE.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: isDark ? 0.44 : 0.38,
+        });
+      } else {
+        material = new THREE.LineBasicMaterial({
+          color: palette.edge,
+          transparent: true,
+          opacity: isDark ? 0.28 : 0.26,
+        });
+      }
       scene.add(new THREE.Line(geometry, material));
       disposables.push(geometry, material);
 
-      let cone: THREE.Mesh | undefined;
-      if (related) {
-        const direction = b.clone().sub(a);
-        if (direction.length() > 0.01) {
-          direction.normalize();
-          const coneGeo = new THREE.ConeGeometry(0.18, 0.65, 8);
-          const arrowMat = new THREE.MeshBasicMaterial({
-            color: palette.edgeRelated,
-            transparent: true,
-            opacity: 0.72,
-          });
-          cone = new THREE.Mesh(coneGeo, arrowMat);
-          cone.position.copy(b).addScaledVector(direction, -1.1);
-          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
-          scene.add(cone);
-          disposables.push(coneGeo, arrowMat);
-        }
+      let chevron: THREE.LineSegments | undefined;
+      let chevronMat: THREE.LineBasicMaterial | undefined;
+      if (related && length > 0.25) {
+        chevronMat = new THREE.LineBasicMaterial({
+          color: palette.edgeRelated,
+          transparent: true,
+          opacity: isDark ? 0.34 : 0.3,
+        });
+        chevron = new THREE.LineSegments(sharedChevronGeo, chevronMat);
+        chevron.quaternion.setFromUnitVectors(upVec, direction);
+        scene.add(chevron);
+        disposables.push(chevronMat);
       }
-      edges.push({source, target, material, cone});
+      edges.push({source, target, material, chevron, chevronMat, targetPos: b, direction, length});
     };
 
     if (mode === 'notes') {
@@ -601,7 +656,7 @@ export default function KnowledgeScene({
     const reticleMat = new THREE.LineBasicMaterial({
       color: palette.noteSelected,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.68,
     });
     const reticleRing = new THREE.LineLoop(reticleGeo, reticleMat);
     reticleRing.visible = false;
@@ -615,7 +670,10 @@ export default function KnowledgeScene({
       const activeId = hoveredRef.current || selectedRef.current || '';
       const selPos = selectedRef.current ? positions.get(selectedRef.current) : undefined;
       if (selPos) {
+        const selDist = camera.position.distanceTo(selPos);
+        const ringScale = Math.min(1.0, Math.max(0.24, selDist * 0.02));
         reticleRing.position.copy(selPos);
+        reticleRing.scale.setScalar(ringScale);
         reticleRing.visible = true;
       } else {
         reticleRing.visible = false;
@@ -650,9 +708,24 @@ export default function KnowledgeScene({
 
       for (const edge of edges) {
         const incident = !!activeId && (edge.source === activeId || edge.target === activeId);
-        edge.material.opacity = activeId ? (incident ? 0.96 : 0.1) : mode === 'notes' ? 0.42 : 0.26;
-        if (edge.cone) {
-          (edge.cone.material as THREE.MeshBasicMaterial).opacity = activeId ? (incident ? 1.0 : 0.14) : 0.72;
+        edge.material.opacity = activeId
+          ? incident
+            ? 0.94
+            : 0.08
+          : mode === 'notes'
+            ? isDark
+              ? 0.44
+              : 0.36
+            : isDark
+              ? 0.28
+              : 0.26;
+        if (edge.chevron && edge.chevronMat) {
+          const camDist = camera.position.distanceTo(edge.targetPos);
+          const chevronScale = Math.min(0.68, Math.max(0.11, camDist * 0.014));
+          const pullback = Math.min(edge.length * 0.34, chevronScale * 2.3);
+          edge.chevron.scale.setScalar(chevronScale);
+          edge.chevron.position.copy(edge.targetPos).addScaledVector(edge.direction, -pullback);
+          edge.chevronMat.opacity = activeId ? (incident ? 0.95 : 0.08) : isDark ? 0.34 : 0.28;
         }
       }
 
