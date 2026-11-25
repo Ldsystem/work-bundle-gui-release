@@ -5,16 +5,20 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import {ChevronRight, Maximize2, Minimize2} from 'lucide-react';
 import type {FlowNode, FlowProjection} from '../../../shared/semantic-flows.ts';
 import {
   attachFlowBranches,
+  computeNodePopoverPlacement,
   EDGE_LABEL_BOX,
   layoutSemanticFlow,
   roundedOrthogonalPath,
   type FlowLayout,
+  type NodePopoverPosition,
 } from '../../semanticFlowLayout.ts';
 import {
   resolveBranchItemsForBadge,
@@ -32,6 +36,11 @@ interface Props {
   nodeAttributes?: ReadonlyMap<string, ResolvedNodeAttributes>;
   initialLayout?: FlowLayout;
   initialExpandedBadges?: ReadonlySet<string>;
+  nodePopover?: ReactNode;
+  selectedTitle?: string;
+  mode?: 'graph' | 'list';
+  onModeChange?: (mode: 'graph' | 'list') => void;
+  onDismissSelection?: () => void;
   onSelect: (id: string) => void;
   onBrowse: (id: string) => void;
 }
@@ -237,6 +246,11 @@ export function SemanticFlow({
   nodeAttributes,
   initialLayout,
   initialExpandedBadges,
+  nodePopover,
+  selectedTitle,
+  mode: controlledMode,
+  onModeChange,
+  onDismissSelection,
   onSelect,
   onBrowse,
 }: Props) {
@@ -245,7 +259,12 @@ export function SemanticFlow({
     initialLayout ? {projection: p, scopeKey, layout: initialLayout} : null,
   );
   const [error, setError] = useState('');
-  const [mode, setMode] = useState<'graph' | 'list'>('graph');
+  const [internalMode, setInternalMode] = useState<'graph' | 'list'>('graph');
+  const mode = controlledMode ?? internalMode;
+  const setMode = (next: 'graph' | 'list') => {
+    setInternalMode(next);
+    onModeChange?.(next);
+  };
   const [zoom, setZoom] = useState(1);
   const [expanded, setExpanded] = useState(false);
   const [hoveredId, setHoveredId] = useState('');
@@ -253,10 +272,14 @@ export function SemanticFlow({
   const [expandedBadges, setExpandedBadges] = useState<Set<string>>(() => new Set(initialExpandedBadges ?? []));
   const [expandedBranchId, setExpandedBranchId] = useState('');
   const [panning, setPanning] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<NodePopoverPosition>({placement: 'right', x: 24, y: 56, arrowOffset: 36});
   // Keep the previous layout visible during same-scope revision updates so the canvas never blanks.
   const layout = arranged && (arranged.projection === p || arranged.scopeKey === scopeKey) ? arranged.layout : null;
+  const stageRef = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const selectedNodeElRef = useRef<SVGGElement | null>(null);
   const expandBtnRef = useRef<HTMLButtonElement>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
@@ -266,7 +289,7 @@ export function SemanticFlow({
   const fittedViewKey = useRef('');
   const marker = useId().replaceAll(':', '');
   const activeMarker = marker + '-active';
-  const panRef = useRef<{startX: number; startY: number; scrollLeft: number; scrollTop: number} | null>(null);
+  const panRef = useRef<{startX: number; startY: number; scrollLeft: number; scrollTop: number; moved: boolean; onCanvas: boolean} | null>(null);
 
   useEffect(() => {
     if (initializedScopeRef.current === scopeKey) return;
@@ -372,16 +395,23 @@ export function SemanticFlow({
   }, [zoom]);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded && !selectedId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      e.preventDefault();
-      setExpanded(false);
-      requestAnimationFrame(() => expandBtnRef.current?.focus());
+      if (selectedId && nodePopover) {
+        e.preventDefault();
+        (onDismissSelection ?? (() => onSelect('')))();
+        return;
+      }
+      if (expanded) {
+        e.preventDefault();
+        setExpanded(false);
+        requestAnimationFrame(() => expandBtnRef.current?.focus());
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded]);
+  }, [expanded, selectedId, nodePopover, onDismissSelection, onSelect]);
 
   useEffect(() => {
     if (prevExpandedRef.current === expanded) return;
@@ -423,11 +453,56 @@ export function SemanticFlow({
 
   const title = (id: string) => p.nodes.find(n => n.id === id)?.title ?? id;
 
+  useLayoutEffect(() => {
+    if (mode !== 'graph' || !selectedId || !nodePopover) return;
+    const updatePosition = () => {
+      const stage = stageRef.current;
+      const nodeEl = selectedNodeElRef.current;
+      if (!stage || !nodeEl) return;
+      const stageRect = stage.getBoundingClientRect();
+      const nodeRect = nodeEl.getBoundingClientRect();
+      const popRect = popoverRef.current?.getBoundingClientRect();
+      const popSize = {
+        width: popRect && popRect.width > 120 ? popRect.width : Math.min(400, Math.max(280, stageRect.width - 32)),
+        height: popRect && popRect.height > 120 ? popRect.height : Math.min(460, Math.max(240, stageRect.height - 96)),
+      };
+      const nextPos = computeNodePopoverPlacement(
+        {
+          left: nodeRect.left - stageRect.left,
+          top: nodeRect.top - stageRect.top,
+          width: nodeRect.width,
+          height: nodeRect.height,
+        },
+        {width: stageRect.width, height: stageRect.height},
+        popSize,
+      );
+      const minTop = (viewport.current?.offsetTop ?? 44) + 8;
+      const maxTop = Math.max(minTop, stageRect.height - popSize.height - 12);
+      const clampedY = Math.round(Math.min(maxTop, Math.max(minTop, nextPos.y)));
+      const nodeCenterY = nodeRect.top - stageRect.top + nodeRect.height / 2;
+      const arrowOffset =
+        nextPos.placement === 'left' || nextPos.placement === 'right'
+          ? Math.round(Math.min(Math.max(20, popSize.height - 20), Math.max(20, nodeCenterY - clampedY)))
+          : nextPos.arrowOffset;
+      setPopoverPos({...nextPos, y: clampedY, arrowOffset});
+    };
+    updatePosition();
+    const raf = requestAnimationFrame(updatePosition);
+    const vp = viewport.current;
+    vp?.addEventListener('scroll', updatePosition, {passive: true});
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      cancelAnimationFrame(raf);
+      vp?.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [mode, selectedId, nodePopover, displayLayout, zoom, expanded]);
+
   const startPan = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest('.flow-node,.flow-branch-node,button,a')) return;
+    if (e.button !== 0 || (e.target as HTMLElement).closest('.flow-node,.flow-branch-node,.flow-node-popover,button,a')) return;
     const el = viewport.current;
     if (!el) return;
-    panRef.current = {startX: e.clientX, startY: e.clientY, scrollLeft: el.scrollLeft, scrollTop: el.scrollTop};
+    panRef.current = {startX: e.clientX, startY: e.clientY, scrollLeft: el.scrollLeft, scrollTop: el.scrollTop, moved: false, onCanvas: true};
     setPanning(true);
     el.setPointerCapture?.(e.pointerId);
   };
@@ -435,14 +510,21 @@ export function SemanticFlow({
     const pan = panRef.current;
     const el = viewport.current;
     if (!pan || !el) return;
+    if (Math.hypot(e.clientX - pan.startX, e.clientY - pan.startY) > 4) {
+      pan.moved = true;
+    }
     el.scrollLeft = pan.scrollLeft - (e.clientX - pan.startX);
     el.scrollTop = pan.scrollTop - (e.clientY - pan.startY);
   };
   const endPan = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!panRef.current) return;
+    const pan = panRef.current;
+    if (!pan) return;
     panRef.current = null;
     setPanning(false);
     viewport.current?.releasePointerCapture?.(e.pointerId);
+    if (pan.onCanvas && !pan.moved && selectedId) {
+      (onDismissSelection ?? (() => onSelect('')))();
+    }
   };
 
   const partial = p.coverage.children !== 'complete' || p.coverage.relations !== 'complete';
@@ -450,6 +532,7 @@ export function SemanticFlow({
 
   return (
     <section
+      ref={stageRef}
       className={'flow-stage hud-panel' + (focused ? ' is-focused' : '') + (expanded ? ' is-expanded' : '')}
       data-expanded={expanded ? 'true' : undefined}
       aria-label="Semantic relationships"
@@ -622,6 +705,7 @@ export function SemanticFlow({
                   return (
                     <g
                       key={n.id}
+                      ref={selected ? selectedNodeElRef : undefined}
                       className={
                         'flow-node tone-' +
                         tone +
@@ -640,6 +724,11 @@ export function SemanticFlow({
                       onMouseEnter={() => setHoveredId(n.id)}
                       onMouseLeave={() => setHoveredId(id => (id === n.id ? '' : id))}
                       onClick={() => onSelect(n.id)}
+                      onDoubleClick={() => {
+                        if (showBrowseChildren && (n.kind === 'repository' || n.kind === 'capability' || n.kind === 'group')) {
+                          onBrowse(n.id);
+                        }
+                      }}
                       onKeyDown={e => {
                         if (e.key === 'Enter') onSelect(n.id);
                         if (e.key === ' ') e.preventDefault();
@@ -786,6 +875,26 @@ export function SemanticFlow({
           </p>
         )}
       </details>
+      {mode === 'graph' && selectedId && nodePopover && (
+        <div
+          ref={popoverRef}
+          className="flow-node-popover"
+          data-placement={popoverPos.placement}
+          role="dialog"
+          aria-modal="false"
+          aria-label={selectedTitle ? `Details for ${selectedTitle}` : 'Selected node details'}
+          style={
+            {
+              left: `${popoverPos.x}px`,
+              top: `${popoverPos.y}px`,
+              '--popover-arrow-offset': `${popoverPos.arrowOffset}px`,
+            } as CSSProperties
+          }
+          onPointerDown={e => e.stopPropagation()}
+        >
+          {nodePopover}
+        </div>
+      )}
     </section>
   );
 }

@@ -951,6 +951,367 @@ export function VerificationGuardrailsVisual({
   );
 }
 
+/** Visual summary cards and tables for semantic-model and semantic-partition artifacts. */
+export function SemanticModelSummaryVisual({
+  sectionId,
+  fields,
+  renderValue,
+  formatLabel,
+}: {
+  sectionId: string;
+  fields: ReadonlyArray<{key: string; label: string; value: unknown}>;
+  renderValue: (value: unknown, fieldKey?: string) => ReactNode;
+  formatLabel: (key: string) => string;
+}) {
+  const byKey = new Map(fields.map(f => [f.key, f.value]));
+  const summaryText = asText(byKey.get('summary'));
+  const scopeVal = byKey.get('scope');
+  const relationsPresent = byKey.get('relations_present');
+  const basis = isRecord(byKey.get('basis')) ? (byKey.get('basis') as Record<string, unknown>) : null;
+  const group = isRecord(byKey.get('group')) ? (byKey.get('group') as Record<string, unknown>) : null;
+  const modelId = asText(byKey.get('model_id'));
+  const partitions = Array.isArray(byKey.get('partitions'))
+    ? (byKey.get('partitions') as unknown[]).filter(isRecord)
+    : null;
+  const nodes = Array.isArray(byKey.get('nodes')) ? (byKey.get('nodes') as unknown[]) : null;
+  const relations = Array.isArray(byKey.get('relations')) ? (byKey.get('relations') as unknown[]) : null;
+
+  const consumed = new Set([
+    'summary',
+    'scope',
+    'relations_present',
+    'basis',
+    'group',
+    'model_id',
+    'partitions',
+    'nodes',
+    'relations',
+  ]);
+  const extras = fields.filter(f => !consumed.has(f.key));
+
+  const basisRepos = basis ? asStringList(basis.repository_ids) : [];
+  const basisRefs = basis && Array.isArray(basis.references) ? basis.references.filter(isRecord) : [];
+  const totalPartitionNodes = partitions
+    ? partitions.reduce((acc, p) => acc + (typeof p.node_count === 'number' ? p.node_count : 0), 0)
+    : 0;
+  const totalPartitionRelations = partitions
+    ? partitions.reduce((acc, p) => acc + (typeof p.relation_count === 'number' ? p.relation_count : 0), 0)
+    : 0;
+  const uniquePartitionRepos = partitions
+    ? Array.from(
+        new Set(
+          partitions.flatMap(p => (isRecord(p.group) ? asStringList(p.group.repository_ids) : [])),
+        ),
+      )
+    : [];
+
+  return (
+    <div className="ag-semantic-model-visual" data-graphic="semantic-model" data-section={sectionId}>
+      {summaryText && (
+        <div className="ag-semantic-summary-banner">
+          <Network size={16} aria-hidden="true" />
+          <p>{summaryText}</p>
+        </div>
+      )}
+
+      {(modelId || group || typeof relationsPresent === 'boolean' || scopeVal !== undefined) && (
+        <div className="ag-semantic-meta-strip">
+          {modelId && <Badge tone="blue">Model: <Copyable value={modelId} /></Badge>}
+          {group && asStringList(group.repository_ids).map(repo => (
+            <Badge key={repo} tone="cyan">Repo: {repo}</Badge>
+          ))}
+          {group && asText(group.capability_id) && (
+            <Badge tone="purple">Capability: <Copyable value={asText(group.capability_id)!} /></Badge>
+          )}
+          {group && asText(group.node_id) && (
+            <Badge tone="green">Node: <Copyable value={asText(group.node_id)!} /></Badge>
+          )}
+          {typeof relationsPresent === 'boolean' && (
+            <Badge tone={relationsPresent ? 'green' : 'muted'} dot>
+              Relations: {relationsPresent ? 'Present' : 'Empty'}
+            </Badge>
+          )}
+          {scopeVal !== undefined && asText(scopeVal) && (
+            <Badge tone="muted">Scope: {asText(scopeVal)}</Badge>
+          )}
+        </div>
+      )}
+
+      {partitions && (
+        <>
+          <div className="ag-metric-tiles">
+            <div className="ag-metric-tile tone-cyan">
+              <span className="ag-metric-label">Partitions</span>
+              <strong className="ag-metric-num tabular-nums">{partitions.length}</strong>
+            </div>
+            <div className="ag-metric-tile tone-blue">
+              <span className="ag-metric-label">Nodes</span>
+              <strong className="ag-metric-num tabular-nums">{totalPartitionNodes}</strong>
+            </div>
+            <div className="ag-metric-tile tone-purple">
+              <span className="ag-metric-label">Relations</span>
+              <strong className="ag-metric-num tabular-nums">{totalPartitionRelations}</strong>
+            </div>
+            <div className="ag-metric-tile tone-green">
+              <span className="ag-metric-label">Repositories</span>
+              <strong className="ag-metric-num tabular-nums">{uniquePartitionRepos.length}</strong>
+            </div>
+          </div>
+          {partitions.length > 0 && (
+            <div className="ag-data-table-wrap">
+              <table className="ag-data-table">
+                <thead>
+                  <tr>
+                    <th>Repositories</th>
+                    <th>Scope group</th>
+                    <th>Nodes</th>
+                    <th>Relations</th>
+                    <th>Partition file</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {partitions.map((part, idx) => {
+                    const grp = isRecord(part.group) ? part.group : null;
+                    const repos = grp ? asStringList(grp.repository_ids) : [];
+                    const capId = grp ? asText(grp.capability_id) : null;
+                    const nodeId = grp ? asText(grp.node_id) : null;
+                    const filePath = asText(part.path);
+                    const fileName = filePath ? filePath.split('/').slice(-1)[0] : `partition-${idx + 1}`;
+                    return (
+                      <tr key={asText(part.digest) ?? filePath ?? String(idx)}>
+                        <td>
+                          {repos.length > 0 ? repos.join(', ') : <span className="muted">workspace</span>}
+                        </td>
+                        <td>
+                          {nodeId ?? capId ?? <span className="muted">root</span>}
+                        </td>
+                        <td className="tabular-nums">{typeof part.node_count === 'number' ? part.node_count : 0}</td>
+                        <td className="tabular-nums">{typeof part.relation_count === 'number' ? part.relation_count : 0}</td>
+                        <td>{filePath ? <Copyable value={filePath} label={fileName} /> : fileName}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {basis && (
+        <div className="ag-semantic-basis-card">
+          <div className="ag-semantic-basis-head">
+            <div className="ag-guardrail-head">
+              <Sparkles size={14} aria-hidden="true" />
+              <span>Evidence &amp; Model Basis</span>
+            </div>
+            <div className="ag-semantic-meta-strip">
+              {asText(basis.kind) && <Badge tone="blue">{asText(basis.kind)}</Badge>}
+              {asText(basis.availability) && (
+                <Badge tone={statusTone(asText(basis.availability)!)} dot>
+                  {asText(basis.availability)}
+                </Badge>
+              )}
+            </div>
+          </div>
+          {asText(basis.summary) && <p className="ag-semantic-basis-summary">{asText(basis.summary)}</p>}
+          {basisRepos.length > 0 && (
+            <div className="ag-semantic-meta-strip">
+              {basisRepos.map(repo => (
+                <Badge key={repo} tone="cyan">Repo: {repo}</Badge>
+              ))}
+            </div>
+          )}
+          {asText(basis.revision) && (
+            <div className="ag-context-block">
+              <div className="ag-sub-label">Revision</div>
+              <span className="mono">{asText(basis.revision)}</span>
+            </div>
+          )}
+          {basisRefs.length > 0 && (
+            <div className="ag-context-block">
+              <div className="ag-sub-label">Observed references ({basisRefs.length})</div>
+              <div className="ag-data-table-wrap">
+                <table className="ag-data-table">
+                  <thead>
+                    <tr>
+                      <th>Path</th>
+                      <th>Relation</th>
+                      <th>Type</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {basisRefs.map((ref, idx) => (
+                      <tr key={(asText(ref.path) ?? '') + String(idx)}>
+                        <td>{asText(ref.path) ? <Copyable value={asText(ref.path)!} /> : '—'}</td>
+                        <td>{asText(ref.relation) ?? '—'}</td>
+                        <td>{asText(ref.type) ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {nodes !== null && (
+        <div className="ag-context-block">
+          <div className="ag-sub-label">Nodes ({nodes.length})</div>
+          {nodes.length === 0 ? (
+            <p className="muted">No nodes in this partition slice (relations-only partition).</p>
+          ) : (
+            renderValue(nodes, 'nodes')
+          )}
+        </div>
+      )}
+
+      {relations !== null && (
+        <div className="ag-context-block">
+          <div className="ag-sub-label">Relations ({relations.length})</div>
+          {relations.length === 0 ? (
+            <p className="muted">No relations recorded in this scope.</p>
+          ) : (
+            <div className="ag-relation-list">
+              {relations.map((rel, idx) => {
+                if (!isRecord(rel)) return <div key={idx}>{renderValue(rel, 'relations')}</div>;
+                const src = asText(rel.source_id) ?? '—';
+                const tgt = asText(rel.target_id) ?? '—';
+                const label = asText(rel.label) ?? asText(rel.id) ?? 'links';
+                const kind = asText(rel.kind);
+                return (
+                  <div key={asText(rel.id) ?? String(idx)} className="ag-relation-row">
+                    <span className="mono"><Copyable value={src} /></span>
+                    <ArrowRight size={14} aria-hidden="true" className="ag-dataflow-arrow" />
+                    <span className="ag-relation-badge">{label}</span>
+                    <ArrowRight size={14} aria-hidden="true" className="ag-dataflow-arrow" />
+                    <span className="mono"><Copyable value={tgt} /></span>
+                    {kind && <Badge tone="muted">{kind}</Badge>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {extras.length > 0 && (
+        <div className="ag-extra-blocks">
+          {extras.map(field => (
+            <div key={field.key} className="ag-context-block" data-field-key={field.key}>
+              <div className="ag-sub-label">{formatLabel(field.key)}</div>
+              {renderValue(field.value, field.key)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Expressive summary card for agenda and sprint planning records. */
+export function PlanningRecordVisual({
+  family,
+  status,
+  fields,
+  renderValue,
+  formatLabel,
+}: {
+  family: 'agenda' | 'sprint';
+  status?: string | null;
+  fields: ReadonlyArray<{key: string; label: string; value: unknown}>;
+  renderValue: (value: unknown, fieldKey?: string) => ReactNode;
+  formatLabel: (key: string) => string;
+}) {
+  const byKey = new Map(fields.map(f => [f.key, f.value]));
+  const kind = asText(byKey.get('kind'));
+  const sprintId = asText(byKey.get('sprint_id'));
+  const description = asText(byKey.get('description'));
+  const tags = asStringList(byKey.get('tags'));
+  const resolution = isRecord(byKey.get('resolution')) ? (byKey.get('resolution') as Record<string, unknown>) : null;
+  const links = byKey.get('links');
+  const entries = Array.isArray(byKey.get('entries')) ? (byKey.get('entries') as unknown[]) : null;
+  const policy = byKey.get('policy');
+
+  const consumed = new Set(['kind', 'sprint_id', 'description', 'tags', 'resolution', 'links', 'entries', 'policy']);
+  const extras = fields.filter(f => !consumed.has(f.key));
+
+  return (
+    <div className="ag-planning-record-visual" data-graphic="planning-record" data-family={family}>
+      {(kind || status || sprintId || tags.length > 0) && (
+        <div className="ag-semantic-meta-strip">
+          {status && (
+            <Badge tone={statusTone(status)} dot>
+              {status}
+            </Badge>
+          )}
+          {kind && <Badge tone="blue">Kind: {kind}</Badge>}
+          {sprintId && <Badge tone="purple">Sprint: <Copyable value={sprintId} /></Badge>}
+          {tags.map(tag => (
+            <Chip key={tag}>{tag}</Chip>
+          ))}
+        </div>
+      )}
+
+      {description && (
+        <div className="ag-planning-description">
+          {renderValue(description, 'description')}
+        </div>
+      )}
+
+      {resolution && (
+        <div className="ag-outcome-spotlight">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <div className="ag-planning-resolution-body">
+            <div className="ag-sub-label">
+              Resolution
+              {asText(resolution.closed_at) ? ` · Closed ${asText(resolution.closed_at)}` : ''}
+            </div>
+            {asText(resolution.summary) ? (
+              <p>{asText(resolution.summary)}</p>
+            ) : (
+              renderValue(resolution, 'resolution')
+            )}
+          </div>
+        </div>
+      )}
+
+      {policy !== undefined && (
+        <div className="ag-context-block">
+          <div className="ag-sub-label">Policy</div>
+          {renderValue(policy, 'policy')}
+        </div>
+      )}
+
+      {entries !== null && (
+        <div className="ag-context-block">
+          <div className="ag-sub-label">Entries ({entries.length})</div>
+          {renderValue(entries, 'entries')}
+        </div>
+      )}
+
+      {hasContent(links) && (
+        <div className="ag-context-block">
+          <div className="ag-sub-label">Linked Artifacts</div>
+          {renderValue(links, 'links')}
+        </div>
+      )}
+
+      {extras.length > 0 && (
+        <div className="ag-extra-blocks">
+          {extras.map(field => (
+            <div key={field.key} className="ag-context-block" data-field-key={field.key}>
+              <div className="ag-sub-label">{formatLabel(field.key)}</div>
+              {renderValue(field.value, field.key)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Concise alert notice if a guard finds an unsupported structure. */
 export function GraphicNotice({message}: {message: string}) {
   return (

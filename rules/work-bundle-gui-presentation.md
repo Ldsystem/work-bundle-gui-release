@@ -3,7 +3,8 @@ id: work-bundle-gui-presentation
 applies_when:
   - user asks to show, navigate, or visualize a WorkBundle workspace overview or artifact in WorkBundle GUI
   - agent prepares a user-facing visual presentation of WorkBundle workspace state or artifacts
-  - agent reaches an orchestration milestone (settled specification, verified or updated plan, newly created or updated agenda, or major task/review milestone) while WorkBundle GUI presentation capabilities are available
+  - agent reaches an orchestration milestone (settled specification, verified/updated plan, agenda, or task/review milestone) with GUI presentation available
+  - agent considers calling any wb_gui_* MCP tool
 enforcement: must
 load: conditional
 requires: []
@@ -13,25 +14,23 @@ requires: []
 
 ## Purpose
 
-Present resolved WorkBundle workspaces and artifacts through available WorkBundle GUI capabilities on explicit visual requests and orchestration milestones. Ordinary textual answers, source implementation, and headless CLI workflows remain independent and never require GUI use.
+Present resolved WorkBundle workspaces and artifacts through WorkBundle GUI on visual requests and orchestration milestones. Ordinary text answers, investigation, and headless CLI workflows stay independent and never require GUI tools or startup.
 
 ## Must
 
-- Discover available WorkBundle GUI MCP capabilities and its companion skill before acting; rely on the companion skill for procedures and supported parameters.
-- Proactively present the affected artifact after specification settlement, plan verification or update, agenda creation or update, and major task or review milestones when GUI presentation capabilities and grants are available.
-- Resolve the exact registered workspace, artifact, and optional section anchor before presenting. Confirm ambiguous destinations before acting.
-- Prefer zero-friction presentation surfaces when available: SEP-1865 MCP App aux-pane or auto-connecting `/p/:channelId` channels (`channelMode: "auto"`). Use manual `wbgui1.*` pairing only as ordinary-tab fallback.
-- Verify the opened or updated live view matches the resolved destination before claiming presentation. Treat a confirmed live update as sufficient delivery without duplicating pages or screenshots in chat.
-- Preserve strict read-only semantics: keep exact repository/artifact selectors, independent Git and canonical acceptance facts, separate business versus implementation flows, and honest unloaded coverage.
-- Respect separate authorization grants (`read`, `start`, `present`, `auto-present`, `live-trace`) and ordinary sign-in; never read, expose, or transfer workspace credentials.
-- If GUI capabilities, routes, grants, or services are unavailable, report the bounded limitation and continue independent core WorkBundle work without blocking.
+- Discover GUI MCP tools and its companion skill before acting; rely on the companion skill for procedures and parameters.
+- Proactively present affected artifacts after spec settlement, plan verification/update, agenda creation/update, and major task/review milestones when grants allow.
+- Resolve the registered workspace, artifact, and section anchor before presenting; confirm ambiguous targets before acting.
+- Prefer zero-friction surfaces: SEP-1865 MCP App aux-pane or `/p/:channelId` (`channelMode: "auto"`), using `wbgui1.*` pairing only as ordinary-tab fallback.
+- Verify the updated live view matches the destination before claiming presentation; treat confirmed live updates as delivery without duplicate screenshots in chat.
+- Preserve strict read-only semantics (separate business/implementation views, honest unloaded coverage) and distinct CLI grants (`read`, `start`, `present`, `auto-present`, `live-trace`); never expose credentials.
+- Report bounded limitations cleanly if GUI routes or grants are unavailable without blocking core WorkBundle work.
 
 ## Must Not
 
-- Do not block core WorkBundle Main operations or force startup, installation, login, or grants for ordinary answers or headless workflows.
-- Do not invent manual copy-paste pairing steps when MCP App aux-pane or `/p/:channelId` auto-channel presentation is available.
-- Do not fabricate tool availability, destinations, or presentation success, bypass authorization, or blindly retry after unknown delivery.
-- Do not impose semantic acceptance or workflow gates from a visual link, or duplicate companion skill tutorials here.
+- Do not use `wb_gui_*` MCP read tools (`wb_gui_list_records`, `wb_gui_get_record`, `wb_gui_get_content`, `wb_gui_flow`, `wb_gui_repository`, `wb_gui_git`) for routine workspace probing, architecture investigation, or analysis when direct WorkBundle scripts (`wb.py`, `orch.py`, `ks.py`) and local files are available; use `wb_gui_*` reads solely to resolve opaque `recordKey`/`contentRef` handles for presentation.
+- Do not block core WorkBundle Main work or require GUI startup, login, or grants for ordinary answers.
+- Do not invent manual pairing steps when aux-pane or `channelMode: "auto"` works, fabricate delivery/availability, blindly retry after `unknown`, or treat visual links as workflow/acceptance gates.
 
 ## Validation
 

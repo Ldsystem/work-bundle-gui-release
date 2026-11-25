@@ -333,48 +333,60 @@ export function SemanticFlowDetail({
         )}
 
         {(node.inputs?.length || node.outputs?.length) ? (
-          <div className="flow-io">
-            {!!node.inputs?.length && (
-              <section>
-                <h3>Inputs</h3>
-                <ul>
-                  {node.inputs.map((input, i) => (
-                    <li key={i}>
-                      <p>{input.description}</p>
-                      {input.from && (
-                        <button
-                          type="button"
-                          className="link-button mono"
-                          disabled={busy || !references.some(r => r.output?.node_id === input.from!.node_id && r.output.output_id === input.from!.output_id)}
-                          onClick={() => {
-                            const ref = references.find(r => r.output?.node_id === input.from!.node_id && r.output.output_id === input.from!.output_id);
-                            if (ref) onFollow(ref.id);
-                          }}
-                        >
-                          {input.from.node_id} / {input.from.output_id}
-                        </button>
-                      )}
-                      {!!input.obligation_ids?.length && <small>{input.obligation_ids.join(', ')}</small>}
-                    </li>
-                  ))}
-                </ul>
+          <section className="flow-attr-section" aria-label="Interface contracts">
+            <h3>I/O Contracts</h3>
+            <div className="flow-io-graphic">
+              <section className="flow-io-lane is-input">
+                <div className="flow-io-lane-head">Inputs</div>
+                {node.inputs?.length ? (
+                  <ul>
+                    {node.inputs.map((input, i) => (
+                      <li key={i}>
+                        <p>{input.description}</p>
+                        {input.from && (
+                          <button
+                            type="button"
+                            className="link-button mono"
+                            disabled={busy || !references.some(r => r.output?.node_id === input.from!.node_id && r.output.output_id === input.from!.output_id)}
+                            onClick={() => {
+                              const ref = references.find(r => r.output?.node_id === input.from!.node_id && r.output.output_id === input.from!.output_id);
+                              if (ref) onFollow(ref.id);
+                            }}
+                          >
+                            ← {input.from.node_id} / {input.from.output_id}
+                          </button>
+                        )}
+                        {!!input.obligation_ids?.length && <small>{input.obligation_ids.join(', ')}</small>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">Entry node</p>
+                )}
               </section>
-            )}
-            {!!node.outputs?.length && (
-              <section>
-                <h3>Expected outputs</h3>
-                <ul>
-                  {node.outputs.map(output => (
-                    <li className={highlight?.nodeId === node.id && highlight.outputId === output.id ? 'is-highlighted' : undefined} key={output.id}>
-                      <Copyable value={output.id} className="mono" />
-                      <p>{output.description}</p>
-                      {!!output.obligation_ids?.length && <small>{output.obligation_ids.join(', ')}</small>}
-                    </li>
-                  ))}
-                </ul>
+              <div className="flow-io-hub" aria-hidden="true">
+                <span className="flow-io-arrow">→</span>
+                <span className="flow-io-self">{node.title}</span>
+                <span className="flow-io-arrow">→</span>
+              </div>
+              <section className="flow-io-lane is-output">
+                <div className="flow-io-lane-head">Expected outputs</div>
+                {node.outputs?.length ? (
+                  <ul>
+                    {node.outputs.map(output => (
+                      <li className={highlight?.nodeId === node.id && highlight.outputId === output.id ? 'is-highlighted' : undefined} key={output.id}>
+                        <Copyable value={output.id} className="mono" />
+                        <p>{output.description}</p>
+                        {!!output.obligation_ids?.length && <small>{output.obligation_ids.join(', ')}</small>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">Terminal sink</p>
+                )}
               </section>
-            )}
-          </div>
+            </div>
+          </section>
         ) : null}
 
         {!!observations.length && (

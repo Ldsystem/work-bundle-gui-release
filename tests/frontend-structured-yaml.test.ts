@@ -339,9 +339,98 @@ const ARTIFACT_FIXTURES: Record<KnownOrchestrationFamily, {data: Record<string, 
       'test:frontend',
     ],
   },
+  'semantic-model': {
+    data: {
+      artifact_type: 'semantic-model',
+      schema_version: 2,
+      id: 'model-sample',
+      title: 'Workspace semantic graph',
+      workspace_id: 'wb-1234',
+      summary: 'Cross-repository architecture model.',
+      relations_present: true,
+      basis: {
+        kind: 'authored',
+        availability: 'complete',
+        summary: 'Grounded in repository checkouts.',
+        repository_ids: ['repo-a', 'repo-b'],
+        references: [{path: 'repo-a/README.md', relation: 'observes', type: 'source_code'}],
+      },
+      partitions: [
+        {
+          digest: 'abc1234',
+          path: '.work-bundle/semantic/parts/model-sample/part-1.yaml',
+          node_count: 2,
+          relation_count: 1,
+          group: {repository_ids: ['repo-a'], capability_id: 'cap-core'},
+        },
+      ],
+    },
+    expectedText: [
+      'Workspace semantic graph',
+      'Cross-repository architecture model.',
+      'Grounded in repository checkouts.',
+      'repo-a/README.md',
+      'cap-core',
+    ],
+  },
+  'semantic-partition': {
+    data: {
+      artifact_type: 'semantic-partition',
+      schema_version: 1,
+      model_id: 'model-sample',
+      group: {repository_ids: ['repo-a'], capability_id: 'cap-core'},
+      nodes: [{id: 'comp-a', kind: 'component', title: 'Core Engine', summary: 'Handles projection queries.'}],
+      relations: [{id: 'rel-1', source_id: 'comp-a', target_id: 'comp-b', kind: 'uses', label: 'Reads schema'}],
+    },
+    expectedText: [
+      'model-sample',
+      'cap-core',
+      'Core Engine',
+      'Reads schema',
+    ],
+  },
+  agenda: {
+    data: {
+      artifact_type: 'agenda',
+      schema_version: 1,
+      id: 'agenda-20261125-sample',
+      title: 'Audit workspace probing boundaries',
+      kind: 'todo',
+      status: 'resolved',
+      tags: ['work-bundle', 'semantic-graph'],
+      description: 'Keep workspace probing in direct WorkBundle CLI calls.',
+      resolution: {summary: 'Added plugin-owned MCP guard and updated semantic preflight.', closed_at: '2026-11-25'},
+      links: [{type: 'knowledge', id: 'note-sample'}],
+    },
+    expectedText: [
+      'Audit workspace probing boundaries',
+      'Keep workspace probing in direct WorkBundle CLI calls.',
+      'Added plugin-owned MCP guard and updated semantic preflight.',
+      'note-sample',
+    ],
+  },
+  sprint: {
+    data: {
+      artifact_type: 'sprint',
+      schema_version: 1,
+      id: 'sprint-20261125-sample',
+      sprint_id: 'sprint-20261125-sample',
+      title: 'GUI semantic flow hardening sprint',
+      status: 'active',
+      description: 'Stabilize level-isolated flow rendering and anchored node inspector.',
+      policy: {max_concurrent_items: 3},
+      entries: [{id: 'entry-1', title: 'Isolate root and capability flow levels', status: 'in_progress'}],
+      tags: ['work-bundle-gui'],
+    },
+    expectedText: [
+      'GUI semantic flow hardening sprint',
+      'Stabilize level-isolated flow rendering and anchored node inspector.',
+      'Isolate root and capability flow levels',
+    ],
+  },
 };
 
-test('StructuredYamlView renders all 10 orchestration artifact families cleanly with zero JSON.stringify leaks', () => {
+test('StructuredYamlView renders all orchestration artifact families cleanly with zero JSON.stringify leaks', () => {
   const readerSource = readFileSync(resolve(import.meta.dirname, '../src/components/StructuredYamlView.tsx'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
@@ -358,7 +447,7 @@ test('StructuredYamlView renders all 10 orchestration artifact families cleanly 
   assert.doesNotMatch(visualSectionsSource, /\bJSON\.stringify\b/, 'SpecVisualSections must never call JSON.stringify');
   assert.doesNotMatch(tabPanelsSource, /\bJSON\.stringify\b/, 'SpecTabPanels must never call JSON.stringify');
   assert.doesNotMatch(graphicSectionsSource, /\bJSON\.stringify\b/, 'ArtifactGraphicSections must never call JSON.stringify');
-  assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 10);
+  assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 14);
 
   for (const family of ORCHESTRATION_ARTIFACT_FAMILIES) {
     const fixture = ARTIFACT_FIXTURES[family];

@@ -26,7 +26,9 @@ import {
   GraphicPipelineVisual,
   InterfaceDataflowVisual,
   MetricGaugeVisual,
+  PlanningRecordVisual,
   ReviewScorecardVisual,
+  SemanticModelSummaryVisual,
   SmartDataGridVisual,
   VerificationGuardrailsVisual,
   detectHomogeneousTable,
@@ -50,6 +52,10 @@ export const ORCHESTRATION_ARTIFACT_FAMILIES = [
   'implementation-review',
   'accepted-task-result',
   'final-workflow-review',
+  'semantic-model',
+  'semantic-partition',
+  'agenda',
+  'sprint',
 ] as const;
 
 export type KnownOrchestrationFamily = (typeof ORCHESTRATION_ARTIFACT_FAMILIES)[number];
@@ -112,6 +118,10 @@ const FAMILY_LABELS: Record<OrchestrationArtifactFamily, string> = {
   'implementation-review': 'Implementation Review',
   'accepted-task-result': 'Accepted Task Result',
   'final-workflow-review': 'Final Workflow Review',
+  'semantic-model': 'Semantic Model',
+  'semantic-partition': 'Semantic Partition',
+  agenda: 'Agenda',
+  sprint: 'Sprint',
   unknown: 'Structured YAML',
 };
 
@@ -173,6 +183,18 @@ const FAMILY_ALIASES: Record<string, KnownOrchestrationFamily> = {
   'final-workflow-review': 'final-workflow-review',
   'final-workflow-review-v1': 'final-workflow-review',
   'final-workflow-review-v2': 'final-workflow-review',
+  'semantic-model': 'semantic-model',
+  'semantic-model-v1': 'semantic-model',
+  'semantic-model-v2': 'semantic-model',
+  'semantic-partition': 'semantic-partition',
+  'semantic-partition-v1': 'semantic-partition',
+  'semantic-partition-v2': 'semantic-partition',
+  agenda: 'agenda',
+  'agenda-v1': 'agenda',
+  sprint: 'sprint',
+  'sprint-v1': 'sprint',
+  'sprint-entries': 'sprint',
+  'sprint-policy': 'sprint',
 };
 
 const HEADER_CONSUMED_KEYS = new Set([
@@ -318,6 +340,18 @@ export function detectOrchestrationFamily(
   }
   if ('archive_ready' in data || 'repository_finalization' in data) {
     return 'final-workflow-review';
+  }
+  if ('partitions' in data || ('nodes' in data && 'relations' in data && 'workspace_id' in data)) {
+    return 'semantic-model';
+  }
+  if ('model_id' in data && 'group' in data && ('nodes' in data || 'relations' in data)) {
+    return 'semantic-partition';
+  }
+  if ('kind' in data && 'resolution' in data) {
+    return 'agenda';
+  }
+  if ('entries' in data && ('sprint_id' in data || 'policy' in data)) {
+    return 'sprint';
   }
   return 'unknown';
 }
@@ -467,6 +501,21 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'coverage-tests', title: 'Coverage & Test Outcomes', keys: ['coverage', 'test_outcomes']},
     {id: 'accepted', title: 'Accepted Results & Reviews', keys: ['accepted_results', 'accepted_reviews']},
     {id: 'closure', title: 'Defects, Knowledge & Finalization', keys: ['unresolved_material_defects', 'knowledge_disposition', 'knowledge_return', 'repository_finalization']},
+  ],
+  'semantic-model': [
+    {id: 'semantic-summary', title: 'Model Overview & Basis', keys: ['summary', 'scope', 'relations_present', 'basis', 'authority_sources', 'open_questions']},
+    {id: 'semantic-partitions', title: 'Partitions', keys: ['partitions']},
+    {id: 'semantic-graph', title: 'Nodes & Relations', keys: ['nodes', 'relations']},
+  ],
+  'semantic-partition': [
+    {id: 'partition-scope', title: 'Partition Scope', keys: ['model_id', 'group']},
+    {id: 'semantic-graph', title: 'Nodes & Relations', keys: ['nodes', 'relations']},
+  ],
+  agenda: [
+    {id: 'planning-record', title: 'Agenda Details & Resolution', keys: ['kind', 'description', 'tags', 'resolution', 'links']},
+  ],
+  sprint: [
+    {id: 'planning-record', title: 'Sprint Policy & Entries', keys: ['sprint_id', 'description', 'policy', 'entries', 'tags', 'resolution', 'links']},
   ],
 };
 
@@ -1092,6 +1141,33 @@ function renderGraphicSection(
   }
   if (family === 'task-plan-v3' && section.id === 'outcome') {
     return <ExecutionOutcomeVisual mode="outcome" fields={section.fields} renderValue={renderValue} />;
+  }
+  if (
+    (family === 'semantic-model' || family === 'semantic-partition') &&
+    (section.id === 'semantic-summary' ||
+      section.id === 'semantic-partitions' ||
+      section.id === 'partition-scope' ||
+      section.id === 'semantic-graph')
+  ) {
+    return (
+      <SemanticModelSummaryVisual
+        sectionId={section.id}
+        fields={section.fields}
+        renderValue={renderValue}
+        formatLabel={formatFieldLabel}
+      />
+    );
+  }
+  if ((family === 'agenda' || family === 'sprint') && section.id === 'planning-record') {
+    return (
+      <PlanningRecordVisual
+        family={family}
+        status={header.status}
+        fields={section.fields}
+        renderValue={renderValue}
+        formatLabel={formatFieldLabel}
+      />
+    );
   }
   return null;
 }

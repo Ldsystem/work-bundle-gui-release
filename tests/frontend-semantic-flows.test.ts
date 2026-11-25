@@ -15,9 +15,12 @@ import {
   toggleBranchBadgeKeys,
   wheelZoomStep,
 } from '../src/components/flows/SemanticFlow.tsx';
-import {layoutSemanticFlow} from '../src/semanticFlowLayout.ts';
+import {
+  computeNodePopoverPlacement,
+  layoutSemanticFlow,
+} from '../src/semanticFlowLayout.ts';
 import {resolveBranchItemsForBadge, type ResolvedNodeAttributes} from '../src/specFlowModel.ts';
-import {reconcileFlowGraph,sameFlowProjection,isDetailGenerationConflict} from '../src/components/flows/SemanticFlowController.tsx';
+import SemanticFlowController, {reconcileFlowGraph,sameFlowProjection,isDetailGenerationConflict} from '../src/components/flows/SemanticFlowController.tsx';
 import {SemanticFlowDetail} from '../src/components/flows/SemanticFlowDetail.tsx';
 import {flowReferences} from '../server/semantic-flows.ts';
 import {readSelection,selectionHash,initialSelection} from '../src/state.ts';
@@ -273,4 +276,57 @@ test('SemanticFlow renders interactive attribute toggle pills and derived branch
  const listPillsHtml=renderToStaticMarkup(createElement(NodeAttributePills,{badges:sampleAttrs.badges}));
  assert.doesNotMatch(listPillsHtml,/<button/);
  assert.match(listPillsHtml,/<span class="flow-node-attr-pill tone-blue">1 req<\/span>/);
+});
+
+test('computeNodePopoverPlacement keeps popover inside stage bounds and flips sides near edges',()=>{
+ const stage={width:960,height:620};
+ const pop={width:360,height:280};
+ const rightFit=computeNodePopoverPlacement({left:120,top:180,width:240,height:110},stage,pop);
+ assert.equal(rightFit.placement,'right');
+ assert.ok(rightFit.x>=360);
+ assert.ok(rightFit.arrowOffset>=20&&rightFit.arrowOffset<=pop.height-20);
+
+ const leftFlip=computeNodePopoverPlacement({left:640,top:200,width:240,height:110},stage,pop);
+ assert.equal(leftFlip.placement,'left');
+ assert.ok(leftFlip.x<=640-pop.width);
+
+ const narrowStage=computeNodePopoverPlacement({left:40,top:60,width:240,height:110},{width:420,height:640},{width:360,height:240});
+ assert.equal(narrowStage.placement,'bottom');
+ assert.ok(narrowStage.x>=12);
+ assert.ok(narrowStage.y>=170);
+});
+
+test('SemanticFlowDetail renders directional I/O graphic strip and SemanticFlowController hides single-model dropdown',()=>{
+ const projection=structuredClone(semanticScaleExample.projections.business_detail) as FlowProjection;
+ projection.selected_detail!.inputs=[{description:'Normalized request',from:{node_id:'intake',output_id:'out-0'}}];
+ projection.selected_detail!.outputs=[{id:'out-1',description:'Validated semantic packet'}];
+ const detailHtml=renderToStaticMarkup(createElement(SemanticFlowDetail,{projection,references:flowReferences(projection),...detailProps}));
+ assert.match(detailHtml,/class="flow-io-graphic"/);
+ assert.match(detailHtml,/class="flow-io-lane is-input"/);
+ assert.match(detailHtml,/class="flow-io-hub"/);
+ assert.match(detailHtml,/class="flow-io-lane is-output"/);
+
+ const singleModelHtml=renderToStaticMarkup(createElement(SemanticFlowController,{
+  workspaceId:'wb-example',
+  selection:{...initialSelection,view:'workspace',operation:'flows',workspaceId:'wb-example'},
+  navigate:()=>{},
+  onRead:()=>{},
+  initialCatalogState:'ready',
+  initialModels:[{id:'model-work-bundle',title:'WorkBundle workspace semantic graph'}],
+ }));
+ assert.doesNotMatch(singleModelHtml,/<select/);
+ assert.match(singleModelHtml,/class="flow-model-caption muted">WorkBundle workspace semantic graph<\/span>/);
+
+ const multiModelHtml=renderToStaticMarkup(createElement(SemanticFlowController,{
+  workspaceId:'wb-example',
+  selection:{...initialSelection,view:'workspace',operation:'flows',workspaceId:'wb-example'},
+  navigate:()=>{},
+  onRead:()=>{},
+  initialCatalogState:'ready',
+  initialModels:[
+   {id:'model-a',title:'Model A'},
+   {id:'model-b',title:'Model B'},
+  ],
+ }));
+ assert.match(multiModelHtml,/<select aria-label="Authored semantic model"/);
 });

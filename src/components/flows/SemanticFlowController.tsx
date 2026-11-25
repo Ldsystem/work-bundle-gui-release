@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {Fragment, useEffect, useMemo, useRef, useState} from 'react';
 import {ChevronRight, RefreshCw} from 'lucide-react';
 import type {Artifact, Observation} from '../../../shared/contracts.ts';
 import type {FlowData, FlowProjection, FlowQuery, FlowView} from '../../../shared/semantic-flows.ts';
@@ -101,6 +101,8 @@ interface Props {
   seedProjection?: FlowProjection | null;
   viewCounts?: {business: number; implementation: number};
   read?: (query: FlowQuery, signal: AbortSignal) => Promise<Observation<FlowData>>;
+  initialModels?: NonNullable<FlowData['models']>;
+  initialCatalogState?: 'loading' | 'ready' | 'unavailable';
 }
 
 export default function SemanticFlowController({
@@ -116,13 +118,18 @@ export default function SemanticFlowController({
   seedProjection: providedSeedProjection,
   viewCounts,
   read = api.flow,
+  initialModels = [],
+  initialCatalogState = 'loading',
 }: Props) {
   const view: FlowView = specification ? s.flowView : 'model';
-  const sourceId = specification?.id ?? s.modelId;
+  const [models, setModels] = useState<NonNullable<FlowData['models']>>(initialModels);
+  const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'unavailable'>(initialCatalogState);
+  const [flowDisplayMode, setFlowDisplayMode] = useState<'graph' | 'list'>('graph');
+  const [trail, setTrail] = useState<Array<{id: string; title: string}>>([]);
+  const effectiveModelId = specification ? '' : s.modelId || (models.length >= 1 ? models[0].id : '');
+  const sourceId = specification?.id ?? effectiveModelId;
   const scopeKey = JSON.stringify([workspaceId, sourceId, view]);
   const refreshEpoch = JSON.stringify([scopeKey, refresh, s.flowParentId]);
-  const [models, setModels] = useState<NonNullable<FlowData['models']>>([]);
-  const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [graph, setGraph] = useState<FlowProjection | null>(null);
   const [detailData, setDetailData] = useState<FlowData | null>(null);
   const [taskPage, setTaskPage] = useState<FlowProjection | null>(null);
@@ -185,6 +192,7 @@ export default function SemanticFlowController({
     setTaskError('');
     setTaskBusy(false);
     setHighlight(undefined);
+    setTrail([]);
     return () => {
       graphSlot.cancel();
       detailSlot.cancel();
@@ -192,6 +200,12 @@ export default function SemanticFlowController({
       followSlot.cancel();
     };
   }, [scopeKey]);
+
+  useEffect(() => {
+    if (!specification && catalogState === 'ready' && !s.modelId && models.length >= 1) {
+      navigate({modelId: models[0].id, nodeId: '', flowParentId: ''});
+    }
+  }, [specification, catalogState, s.modelId, models, navigate]);
 
   useEffect(() => {
     taskSlot.cancel();
@@ -338,7 +352,21 @@ export default function SemanticFlowController({
     setHighlight(undefined);
     navigate({nodeId: id});
   };
-  const browse = (id: string) => navigate({flowParentId: id, nodeId: ''});
+  const browse = (id: string) => {
+    const title =
+      effectiveGraph?.nodes.find(n => n.id === id)?.title ??
+      (activeDetail?.selected_detail?.id === id ? activeDetail.selected_detail.title : id);
+    setTrail(prev => {
+      const idx = prev.findIndex(item => item.id === id);
+      if (idx >= 0) return prev.slice(0, idx + 1);
+      return [...prev, {id, title}];
+    });
+    navigate({flowParentId: id, nodeId: ''});
+  };
+  const jumpToRoot = () => {
+    setTrail([]);
+    navigate({flowParentId: '', nodeId: ''});
+  };
   const changeView = (next: FlowView, id = '') => {
     if (next !== 'model') navigate({flowView: next, nodeId: id, flowParentId: ''});
   };
@@ -495,9 +523,54 @@ export default function SemanticFlowController({
       ? activeDetail.selected_detail.title
       : s.flowParentId
     : '';
+  const activeCrumbs = s.flowParentId
+    ? trail.some(c => c.id === s.flowParentId)
+      ? trail
+      : [{id: s.flowParentId, title: parentLabel}]
+    : [];
+  const selectedNodeTitle =
+    displayDetail?.selected_detail?.title ??
+    effectiveGraph?.nodes.find(n => n.id === s.nodeId)?.title ??
+    s.nodeId;
   const focused = !embedded;
   const renderTitle = showTitle ?? !embedded;
   const showInspector = !!(s.nodeId || detailError || displayDetail);
+  const nodeSelectedVisible = !!(s.nodeId && effectiveGraph?.nodes.some(n => n.id === s.nodeId));
+  const useInlinePopover = flowDisplayMode === 'graph' && showInspector && nodeSelectedVisible;
+
+  const inspectorNode = showInspector ? (
+    <>
+      {detailError && !displayDetail && (
+        <p className="flow-message warning" role="alert">
+          {detailError}
+        </p>
+      )}
+      {displayDetail ? (
+        <SemanticFlowDetail
+          projection={displayDetail}
+          references={activeDetail ? (detailData?.references ?? []) : []}
+          attributes={displayDetailAttrs}
+          taskPage={activeTasks}
+          taskBusy={taskBusy}
+          taskError={taskError}
+          onTasks={(mode, moreTasks) => void loadTasks(mode, moreTasks)}
+          onTask={id => void follow({linkId: id, linkMode: activeTasks?.task_links?.mode ?? 'direct'})}
+          busy={following || (detailBusy && !displayDetail)}
+          highlight={highlight}
+          onFollow={id => void follow({referenceId: id})}
+          onBrowse={browse}
+          onSelect={choose}
+          onView={changeView}
+          onEntity={entity}
+          onClose={() => choose('')}
+        />
+      ) : s.nodeId && detailBusy ? (
+        <div className="flow-detail-placeholder skeleton" role="status">
+          Loading node details…
+        </div>
+      ) : null}
+    </>
+  ) : null;
 
   return (
     <section
@@ -515,16 +588,15 @@ export default function SemanticFlowController({
               Implementation approach{viewCounts ? ` (${viewCounts.implementation})` : ''}
             </button>
           </div>
-        ) : (
+        ) : models.length > 1 ? (
           <label>
             Authored model
             <select
               aria-label="Authored semantic model"
-              value={s.modelId}
+              value={effectiveModelId}
               disabled={catalogState === 'loading'}
               onChange={e => navigate({modelId: e.target.value, nodeId: '', flowParentId: ''})}
             >
-              <option value="">Select a model</option>
               {models.map(m => (
                 <option key={m.id} value={m.id}>
                   {m.title}
@@ -532,7 +604,9 @@ export default function SemanticFlowController({
               ))}
             </select>
           </label>
-        )}
+        ) : models.length === 1 ? (
+          <span className="flow-model-caption muted">{models[0].title}</span>
+        ) : null}
         <button type="button" className="icon-button" aria-label="Reload flow" title="Reload flow" onClick={() => setRetry(r => r + 1)}>
           <RefreshCw size={16} />
         </button>
@@ -541,44 +615,38 @@ export default function SemanticFlowController({
         <div className="flow-empty hud-panel">
           <h2>
             {catalogState === 'loading'
-              ? 'Loading authored models…'
+              ? 'Loading workspace business flow…'
               : catalogState === 'unavailable'
-                ? 'Authored models are unavailable'
-                : models.length
-                  ? 'Choose an authored model'
-                  : 'No authored model is declared'}
+                ? 'Workspace business flow is unavailable'
+                : 'No authored business flow is declared'}
           </h2>
-          {catalogState === 'ready' && models.length > 0 && (
-            <ul className="flow-model-list">
-              {models.map(m => (
-                <li key={m.id}>
-                  <button type="button" onClick={() => navigate({modelId: m.id, nodeId: '', flowParentId: ''})}>
-                    <span className="grow">
-                      <strong>{m.title}</strong>
-                      {m.summary && <span>{m.summary}</span>}
-                    </span>
-                    <ChevronRight size={18} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       ) : (
         <>
           <nav className="flow-breadcrumbs" aria-label="Flow level">
-            <button type="button" onClick={() => navigate({flowParentId: '', nodeId: ''})}>
+            <button type="button" onClick={jumpToRoot}>
               All {view === 'model' ? 'responsibilities' : 'targets'}
             </button>
-            {s.flowParentId && (
-              <>
-                <ChevronRight size={14} aria-hidden="true" />
-                <span className="flow-crumb-current">{parentLabel}</span>
-                <button type="button" className="link-button" onClick={() => choose(s.flowParentId)}>
-                  Inspect
-                </button>
-              </>
-            )}
+            {activeCrumbs.map((crumb, idx) => {
+              const isCurrent = idx === activeCrumbs.length - 1;
+              return (
+                <Fragment key={crumb.id}>
+                  <ChevronRight size={14} aria-hidden="true" />
+                  {isCurrent ? (
+                    <>
+                      <span className="flow-crumb-current">{crumb.title}</span>
+                      <button type="button" className="link-button" onClick={() => choose(crumb.id)}>
+                        Inspect
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" onClick={() => browse(crumb.id)}>
+                      {crumb.title}
+                    </button>
+                  )}
+                </Fragment>
+              );
+            })}
           </nav>
           {effectiveGraph && (
             <div className="flow-basis">
@@ -603,7 +671,7 @@ export default function SemanticFlowController({
               {error}
             </p>
           )}
-          <div className={'flow-workbench' + (focused && showInspector ? ' has-inspector' : '')}>
+          <div className={'flow-workbench' + (focused && showInspector && !useInlinePopover ? ' has-inspector' : '')}>
             <div className="flow-graph-region" aria-busy={busy && !effectiveGraph}>
               {effectiveGraph && !effectiveGraph.diagnostic ? (
                 <SemanticFlow
@@ -612,6 +680,11 @@ export default function SemanticFlowController({
                   busy={busy && !activeGraph}
                   focused={focused}
                   nodeAttributes={specAttributes?.byNodeId}
+                  mode={flowDisplayMode}
+                  onModeChange={setFlowDisplayMode}
+                  nodePopover={useInlinePopover ? inspectorNode : undefined}
+                  selectedTitle={selectedNodeTitle}
+                  onDismissSelection={() => choose('')}
                   onSelect={choose}
                   onBrowse={browse}
                 />
@@ -632,41 +705,13 @@ export default function SemanticFlowController({
               )}
               {!s.nodeId && effectiveGraph?.nodes.length ? (
                 <p className="flow-selection-hint muted">
-                  Click any node in the graph to inspect its requirements, decisions, authority, inputs/outputs, and evidence.
+                  Click any node to inspect its contracts and decisions beside it, or double-click a container to drill into children.
                 </p>
               ) : null}
             </div>
-            {showInspector && (
+            {showInspector && !useInlinePopover && (
               <aside className={'flow-detail-region' + (focused ? ' flow-inspector-drawer' : '')} aria-label="Selected node inspector" aria-busy={detailBusy && !displayDetail}>
-                {detailError && !displayDetail && (
-                  <p className="flow-message warning" role="alert">
-                    {detailError}
-                  </p>
-                )}
-                {displayDetail ? (
-                  <SemanticFlowDetail
-                    projection={displayDetail}
-                    references={activeDetail ? (detailData?.references ?? []) : []}
-                    attributes={displayDetailAttrs}
-                    taskPage={activeTasks}
-                    taskBusy={taskBusy}
-                    taskError={taskError}
-                    onTasks={(mode, moreTasks) => void loadTasks(mode, moreTasks)}
-                    onTask={id => void follow({linkId: id, linkMode: activeTasks?.task_links?.mode ?? 'direct'})}
-                    busy={following || (detailBusy && !displayDetail)}
-                    highlight={highlight}
-                    onFollow={id => void follow({referenceId: id})}
-                    onBrowse={browse}
-                    onSelect={choose}
-                    onView={changeView}
-                    onEntity={entity}
-                    onClose={() => choose('')}
-                  />
-                ) : s.nodeId && detailBusy ? (
-                  <div className="flow-detail-placeholder skeleton" role="status">
-                    Loading node details…
-                  </div>
-                ) : null}
+                {inspectorNode}
               </aside>
             )}
           </div>

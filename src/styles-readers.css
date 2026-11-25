@@ -388,14 +388,19 @@
   gap: 8px;
 }
 .structured-item-card {
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  padding: 10px 12px;
+  border: 0;
+  border-inline-start: 2.5px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 0 9px 11px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+}
+.structured-object-list > li:last-child .structured-item-card {
+  border-bottom: 0;
 }
 .structured-item-head {
   display: flex;
@@ -2154,7 +2159,10 @@
   .ag-lineage-card,
   .ag-guardrail-col,
   .ag-metric-tile,
-  .ag-data-table-wrap {
+  .ag-data-table-wrap,
+  .ag-semantic-summary-banner,
+  .ag-semantic-basis-card,
+  .ag-planning-description {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -2707,6 +2715,73 @@
   border-radius: var(--radius-sm);
   color: var(--warning);
   font-size: 12.5px;
+}
+.ag-semantic-model-visual,
+.ag-planning-record-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ag-semantic-summary-banner,
+.ag-planning-description {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-inline-start: 3.5px solid var(--cyan);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.ag-semantic-summary-banner svg {
+  color: var(--cyan-fg);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.ag-semantic-summary-banner p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.ag-planning-description {
+  display: block;
+  border-inline-start-color: var(--blue);
+}
+.ag-semantic-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ag-semantic-basis-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.ag-semantic-basis-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ag-semantic-basis-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.ag-planning-resolution-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
 @container spec-reader (max-width: 680px) {

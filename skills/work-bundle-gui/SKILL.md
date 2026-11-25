@@ -3,7 +3,7 @@ name: work-bundle-gui
 description: Present registered workspace views and artifacts to users through WorkBundle GUI, resolve exact visual destinations with its available MCP tools, or perform explicitly requested package setup.
 ---
 
-Use the GUI to show the user their workspace, not to replace it with a statistics dump. Presentation should apply the requested view/content to an authenticated open page through the available live tool; links are fallback destinations. Bounded reads support discovery or explicitly requested analysis. These surfaces do not author workspace records, dispatch workers, qualify plans, accept results, repair indexes or export credential metadata.
+Use the GUI to show the user their workspace, not to probe or analyze it on an agent's behalf or replace an answer with a statistics dump. Presentation should apply the requested view/content to an authenticated open page through the available live tool; links are fallback destinations. Keep routine workspace investigation, semantic-model reads, knowledge lookup, and codebase discovery on direct WorkBundle CLI/files (`wb.py`, `orch.py`, `ks.py`, direct file reads); use the supporting `wb_gui_*` read tools solely to resolve opaque `recordKey`/`contentRef` handles needed to present visual destinations to the user. These surfaces do not author workspace records, dispatch workers, qualify plans, accept results, repair indexes or export credential metadata.
 
 ## Use MCP first
 

@@ -70,6 +70,83 @@ export interface FlowLayoutWithBranches extends FlowLayout {
   branchEdges: FlowBranchEdge[];
 }
 
+export type NodePopoverPlacement = 'right' | 'left' | 'bottom' | 'top';
+
+export interface NodePopoverPosition {
+  placement: NodePopoverPlacement;
+  x: number;
+  y: number;
+  arrowOffset: number;
+}
+
+/**
+ * Computes edge-aware stage coordinates for a floating inspector popover tethered
+ * next to the clicked node, flipping axes when near viewport/stage boundaries.
+ */
+export function computeNodePopoverPlacement(
+  nodeRect: {left: number; top: number; width: number; height: number},
+  stageSize: {width: number; height: number},
+  popoverSize: {width: number; height: number},
+  margin = 12,
+  gap = 14,
+): NodePopoverPosition {
+  const maxX = Math.max(margin, stageSize.width - popoverSize.width - margin);
+  const maxY = Math.max(margin, stageSize.height - popoverSize.height - margin);
+  const nodeRight = nodeRect.left + nodeRect.width;
+  const nodeBottom = nodeRect.top + nodeRect.height;
+  const nodeCenterX = nodeRect.left + nodeRect.width / 2;
+  const nodeCenterY = nodeRect.top + nodeRect.height / 2;
+
+  const rightSpace = stageSize.width - nodeRight - margin;
+  const leftSpace = nodeRect.left - margin;
+  const canPlaceHoriz = stageSize.width >= popoverSize.width + margin * 2 + 80;
+
+  let placement: NodePopoverPlacement;
+  let rawX: number;
+  let rawY: number;
+
+  if (canPlaceHoriz && rightSpace >= popoverSize.width + gap) {
+    placement = 'right';
+    rawX = nodeRight + gap;
+    rawY = nodeCenterY - popoverSize.height * 0.35;
+  } else if (canPlaceHoriz && leftSpace >= popoverSize.width + gap) {
+    placement = 'left';
+    rawX = nodeRect.left - popoverSize.width - gap;
+    rawY = nodeCenterY - popoverSize.height * 0.35;
+  } else if (stageSize.width >= nodeRect.width + popoverSize.width * 0.65 && (rightSpace >= leftSpace ? rightSpace : leftSpace) >= 160) {
+    if (rightSpace >= leftSpace) {
+      placement = 'right';
+      rawX = nodeRight + gap;
+    } else {
+      placement = 'left';
+      rawX = nodeRect.left - popoverSize.width - gap;
+    }
+    rawY = nodeCenterY - popoverSize.height * 0.35;
+  } else {
+    const bottomSpace = stageSize.height - nodeBottom - margin;
+    const topSpace = nodeRect.top - margin;
+    if (bottomSpace >= popoverSize.height + gap || bottomSpace >= topSpace) {
+      placement = 'bottom';
+      rawX = nodeCenterX - popoverSize.width / 2;
+      rawY = nodeBottom + gap;
+    } else {
+      placement = 'top';
+      rawX = nodeCenterX - popoverSize.width / 2;
+      rawY = nodeRect.top - popoverSize.height - gap;
+    }
+  }
+
+  const x = Math.round(Math.min(maxX, Math.max(margin, rawX)));
+  const y = Math.round(Math.min(maxY, Math.max(margin, rawY)));
+  const arrowMin = 20;
+  const arrowOffset =
+    placement === 'left' || placement === 'right'
+      ? Math.round(Math.min(Math.max(arrowMin, popoverSize.height - arrowMin), Math.max(arrowMin, nodeCenterY - y)))
+      : Math.round(Math.min(Math.max(arrowMin, popoverSize.width - arrowMin), Math.max(arrowMin, nodeCenterX - x)));
+
+  return {placement, x, y, arrowOffset};
+}
+
 /** Convert an orthogonal polyline into an SVG path string with smoothly rounded bends. */
 export function roundedOrthogonalPath(points: readonly {x: number; y: number}[], radius = 10): string {
   if (!points.length) return '';
