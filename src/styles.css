@@ -1,5 +1,7 @@
 @import './styles-readers.css';
 @import './styles-timeline.css';
+@property --fade-start{syntax:'<length>';inherits:false;initial-value:0px}
+@property --fade-end{syntax:'<length>';inherits:false;initial-value:0px}
 :root{
  color-scheme:dark;
  --background:#060B14;--background-2:#0A111E;
@@ -112,6 +114,7 @@ figure{margin:0}
 .main-content{min-width:0;overflow:auto;padding:26px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 .workspace-layout.is-focused .main-content{padding:20px 24px}
 .workspace-layout.is-focused .main-content:has(.semantic-flow-view.is-focused){padding:14px 18px}
+.workspace-layout.is-focused .main-content:has(.knowledge-view){padding:0;overflow:hidden}
 .main-content:focus:not(:focus-visible){outline:none}
 .common-sidebar{min-width:0;padding:18px 14px;overflow:auto;border-left:1px solid var(--border);display:flex;flex-direction:column;gap:14px;scrollbar-width:thin}
 .common-sidebar>.hud-panel{flex-shrink:0}.common-sidebar details{font-size:12px}
@@ -157,8 +160,11 @@ figure{margin:0}
 @media(max-width:900px){
  .application{display:flex;flex-direction:column;height:100dvh}
  .app-header{padding:8px 16px;gap:14px;height:auto;min-height:64px;flex-shrink:0;flex-wrap:wrap;row-gap:8px}.header-actions{flex-wrap:wrap}.app-body{height:auto;min-height:0;flex:1;overflow:auto;grid-auto-rows:max-content}
+ .app-body:has(.knowledge-view){overflow:hidden}
  .workspace-layout,.workspace-layout.is-operational,.workspace-layout.is-focused{grid-template-columns:180px minmax(0,1fr);height:auto;min-height:calc(100dvh - 60px)}
  .workspace-layout.is-operational.is-rail-collapsed,.workspace-layout.is-focused.is-rail-collapsed{grid-template-columns:48px minmax(0,1fr);height:auto;min-height:calc(100dvh - 60px)}
+ .app-body.workspace-layout:has(.knowledge-view),.workspace-layout.is-focused:has(.knowledge-view),.workspace-layout.is-focused.is-rail-collapsed:has(.knowledge-view),.workspace-layout.is-operational:has(.knowledge-view),.workspace-layout.is-operational.is-rail-collapsed:has(.knowledge-view){flex:1 1 0;height:auto;min-height:0;overflow:hidden}
+ .workspace-layout:has(.knowledge-view)>.main-content:has(.knowledge-view){flex:1 1 0;min-height:0;height:auto;overflow:hidden;display:flex;flex-direction:column;padding:0}
  .dashboard-layout{grid-template-columns:1fr;height:auto;min-height:calc(100dvh - 60px)}
  .common-sidebar{grid-column:1/-1;border-left:0;border-top:1px solid var(--border);flex-direction:column;overflow:auto;max-height:none;display:flex}
  .workspace-layout .common-sidebar{display:flex;max-height:none;flex-direction:column}
@@ -177,6 +183,7 @@ figure{margin:0}
  .registry-list button{position:relative;flex:0 0 auto;width:auto;max-width:200px;margin:0;min-height:44px;padding:6px 10px 6px 6px;border-color:var(--border);border-radius:var(--radius-pill);scroll-snap-align:start}
  .registry-list small{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .main-content{padding:18px 14px;overflow:visible}.workspace-layout .common-sidebar{padding:14px;gap:14px}
+ .workspace-layout:has(.knowledge-view)>.main-content:has(.knowledge-view){flex:1 1 0;flex-shrink:1;min-height:0;padding:0;overflow:hidden}
  .page-heading h1{font-size:22px}.bounded-list{max-height:60dvh}
  .login-panel{padding:24px}.login-panel input{font-size:16px}
 }
@@ -789,32 +796,79 @@ div.live-indicator{overflow:hidden}
  .document-metadata dl>div{grid-template-columns:minmax(85px,30%) minmax(0,1fr);gap:8px}
 }
 
-/* ---------- Knowledge scene ---------- */
-.knowledge-heading{display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:10px 16px}.knowledge-heading>button{margin:0}
-.scene-head{gap:10px 14px}.scene-hint{flex:1;min-width:200px;font-size:12px;color:var(--muted)}
-.scene-toolbar{display:flex;align-items:end;flex-wrap:wrap;gap:12px;padding:10px 18px;border-bottom:1px solid var(--border-soft);font-size:12px;color:var(--muted)}
-.scene-toolbar label{min-width:160px}.scene-gestures{flex:1;min-width:180px;font:11px/1.5 var(--font-mono)}
-.knowledge-panel>.warning{padding:8px 18px;font-size:12.5px}
-.knowledge-scene{position:relative;height:var(--scene-height);min-height:0;background:var(--scene-ground);overflow:hidden;isolation:isolate}
+/* ---------- Knowledge scene (full-bleed 3D typographic stage & frosted HUD) ---------- */
+.knowledge-view{position:relative;flex:1;display:flex;flex-direction:column;width:100%;height:100%;min-height:460px;overflow:hidden;gap:0}
+.knowledge-view.is-empty{display:grid;place-items:center;padding:24px}
+.knowledge-empty-card{max-width:420px;padding:22px;display:flex;flex-direction:column;gap:8px;text-align:center}
+.knowledge-scene{position:absolute;inset:0;z-index:0;height:100%;min-height:0;background-color:var(--scene-ground);background-image:radial-gradient(ellipse 74% 66% at 52% 48%,color-mix(in srgb,var(--scene-note) 11%,transparent),transparent 68%),radial-gradient(ellipse 52% 46% at 78% 76%,color-mix(in srgb,var(--scene-tag) 9%,transparent),transparent 74%);overflow:hidden;isolation:isolate;user-select:none;-webkit-user-select:none}
 .knowledge-scene canvas{display:block;position:absolute;inset:0}
-.scene-label{position:absolute;display:block;max-width:190px;min-height:28px;padding:4px 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;font-size:11px;font-weight:500;background:var(--scene-label-bg);border:1px solid var(--scene-tag-border);border-radius:var(--radius-pill);color:var(--scene-label-fg);box-shadow:var(--shadow-tip);transform:translate(-50%,-140%)}
-.scene-label:hover{background:var(--scene-label-hover);color:var(--scene-label-fg)}
-.scene-label:is(:hover,:focus-visible){max-width:min(420px,90%);z-index:3}
-.scene-label.note-label{border-color:var(--scene-note-border);color:var(--scene-note-fg)}.scene-label.tag-label{border-color:var(--scene-tag-border);color:var(--scene-tag-fg)}
-.scene-popup{position:absolute;width:min(470px,calc(100% - 24px));left:12px;top:12px;z-index:2}
+.scene-label{position:absolute;pointer-events:none;font-size:11px}
+.knowledge-hud-top{position:relative;z-index:4;flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 10px;padding:12px 14px 4px;pointer-events:none}
+.knowledge-overlay-band{position:relative;z-index:5;flex:1;min-height:0;pointer-events:none}
+.knowledge-hud-cluster{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.knowledge-hud-pill,.knowledge-search-pill,.knowledge-hud-btn,.knowledge-hud-top .segmented{pointer-events:auto;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 4px 16px rgba(2,8,23,.18)}
+.knowledge-hud-pill{display:inline-flex;align-items:center;gap:8px;min-height:34px;padding:4px 12px;border:1px solid var(--border);border-radius:var(--radius-pill);background:color-mix(in srgb,var(--surface) 72%,transparent);font-size:12.5px}
+.knowledge-title-pill h1{font-size:13.5px;font-weight:650;letter-spacing:-.01em}
+.knowledge-view-controls{background:color-mix(in srgb,var(--surface) 72%,transparent);border-radius:var(--radius-pill)}
+.knowledge-view-controls button{border-radius:var(--radius-pill);min-height:26px;padding:2px 11px;font-size:12px}
+.knowledge-tag-crumb{gap:6px;padding-inline:8px 10px}
+.knowledge-tag-crumb .link-button{min-height:24px;padding:0 4px;font-size:12px;gap:4px}
+.knowledge-search-pill{display:inline-flex;flex-direction:row;align-items:center;gap:6px;min-height:34px;padding:0 11px;border:1px solid var(--border);border-radius:var(--radius-pill);background:color-mix(in srgb,var(--surface) 72%,transparent);color:var(--muted)}
+.knowledge-search-pill input{border:0;background:transparent;padding:0;min-height:30px;width:clamp(110px,14vw,190px);font-size:12px;color:var(--text)}
+.knowledge-search-pill input:focus{outline:none}
+.knowledge-search-pill:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.knowledge-hud-btn{min-height:34px;padding:4px 11px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--surface) 72%,transparent);font-size:12px}
+.knowledge-diagnostics-popover{position:relative;pointer-events:auto}
+.knowledge-diagnostics-popover>summary{list-style:none}
+.knowledge-diagnostics-popover>summary::-webkit-details-marker{display:none}
+.knowledge-diagnostics-card{position:absolute;right:0;top:calc(100% + 6px);width:min(360px,80vw);padding:10px 12px;font-size:12px;z-index:20}
+.knowledge-diagnostics-card p{padding:4px 0;border-bottom:1px solid var(--border-soft);overflow-wrap:anywhere}
+.knowledge-diagnostics-card p:last-child{border-bottom:0}
+
+/* Auto-collapsible translucent left-edge catalogue */
+.knowledge-catalogue-drawer{position:absolute;left:0;top:4px;bottom:4px;z-index:5;display:flex;align-items:flex-end;gap:8px;padding:4px 0 4px 12px;pointer-events:none;max-width:min(280px,78vw)}
+.knowledge-catalogue-sensor{position:absolute;left:0;top:0;bottom:0;width:24px;pointer-events:auto}
+.knowledge-catalogue-tab{pointer-events:auto;position:relative;z-index:2;display:inline-flex;align-items:center;gap:6px;margin-left:-12px;min-height:34px;padding:5px 12px 5px 14px;border:1px solid var(--border);border-left:0;border-radius:0 var(--radius-pill) var(--radius-pill) 0;background:color-mix(in srgb,var(--surface) 64%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:var(--text);font-size:12px;font-weight:600;box-shadow:0 6px 18px rgba(2,8,23,.2);transition:background-color var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out)}
+.knowledge-catalogue-tab.has-selection{border-color:color-mix(in srgb,var(--accent) 48%,var(--border))}
+.knowledge-catalogue-tab-count{font:500 11px/1 var(--font-mono);color:var(--muted)}
+.knowledge-catalogue-chevron{color:var(--muted);transition:transform var(--dur-fast) var(--ease-out)}
+.knowledge-catalogue-drawer.is-expanded .knowledge-catalogue-chevron{transform:rotate(180deg);color:var(--accent)}
+.knowledge-catalogue-panel{position:absolute;left:12px;top:4px;bottom:46px;width:min(268px,74vw);display:flex;flex-direction:column;border:1px solid color-mix(in srgb,var(--border) 85%,transparent);border-radius:var(--radius);background:color-mix(in srgb,var(--surface) 44%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:var(--shadow);opacity:0;visibility:hidden;pointer-events:none;transform:translate3d(calc(-100% - 18px),0,0);transition:transform var(--dur) var(--ease-out),opacity var(--dur-fast) var(--ease-out),visibility 0s linear var(--dur)}
+.knowledge-catalogue-drawer.is-expanded .knowledge-catalogue-panel{opacity:1;visibility:visible;pointer-events:auto;transform:translate3d(0,0,0);transition:transform var(--dur) var(--ease-out),opacity var(--dur-fast) var(--ease-out),visibility 0s linear 0s}
+@media(prefers-reduced-motion:reduce){.knowledge-catalogue-tab,.knowledge-catalogue-chevron,.knowledge-catalogue-panel{transition:none}}
+.knowledge-catalogue-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-bottom:1px solid color-mix(in srgb,var(--border) 65%,transparent);font-size:12px;font-weight:600}
+.knowledge-catalogue-heading{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.knowledge-catalogue-head .link-button{min-height:24px;padding:0 4px;font-size:11.5px}
+.knowledge-catalogue-list{--fade-size:18px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scroll-padding-block:var(--fade-size);padding:6px;display:flex;flex-direction:column;gap:3px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+@supports (animation-timeline:scroll()){.knowledge-catalogue-list{mask:linear-gradient(#000,#000) no-clip subtract,linear-gradient(to bottom,#000,transparent) 0 0 / 100% var(--fade-start) no-repeat no-clip,linear-gradient(to bottom,transparent,#000) 0 100% / 100% var(--fade-end) no-repeat no-clip;animation:kb-fade-start linear both,kb-fade-end linear both;animation-timeline:scroll(self block);animation-range:0 var(--fade-size),calc(100% - var(--fade-size)) 100%}}
+@keyframes kb-fade-start{to{--fade-start:var(--fade-size)}}
+@keyframes kb-fade-end{from{--fade-end:var(--fade-size)}}
+.knowledge-catalogue-row{display:flex;align-items:center;gap:2px;border-radius:var(--radius-sm);transition:background-color var(--dur-fast)}
+.knowledge-catalogue-row:is(:hover,.is-hovered){background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.knowledge-catalogue-row.is-selected{background:var(--accent-wash)}
+.knowledge-catalogue-item{flex:1;min-width:0;justify-content:flex-start;gap:7px;padding:5px 8px;min-height:30px;border:0;background:transparent;text-align:left;font-size:12px;color:var(--text)}
+.knowledge-catalogue-item:hover{background:transparent;color:var(--accent)}
+.knowledge-catalogue-item .dot{width:7px;height:7px;border-radius:999px;background:var(--tone,var(--accent));flex-shrink:0}
+.knowledge-catalogue-item-label{flex:1;min-width:0}
+.knowledge-catalogue-count{font:500 11px/1 var(--font-mono);color:var(--muted);flex-shrink:0}
+.knowledge-catalogue-copy{flex-shrink:0}
+.knowledge-catalogue-row:is(:hover,:focus-within) .copy-button{opacity:1}
+
+/* Hover tooltip & docked reader over 3D scene */
+.knowledge-hover-tip{position:absolute;z-index:6;pointer-events:none;max-width:300px;padding:7px 10px;display:flex;flex-direction:column;gap:3px;font-size:12px;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--shadow-tip)}
+.knowledge-hover-tip__head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.knowledge-hover-tip__title{font-size:12.5px;line-height:1.3}
+.knowledge-reader-dock.scene-popup{position:absolute;left:auto;right:14px;top:4px;bottom:4px;width:min(480px,calc(100% - 28px));z-index:7;pointer-events:auto}
 .scene-viewer{height:100%;max-height:100%;min-height:0;margin:0}
 .scene-unavailable{gap:10px;align-items:flex-start;padding:14px}
-.scene-error{position:absolute;top:16px;left:16px;right:16px;color:var(--warning)}
-.scene-loading{height:var(--scene-height)}
-.knowledge-reference-diagnostics .bounded-list{max-height:25dvh}.knowledge-reference-diagnostics p{padding:3px 0;overflow-wrap:anywhere}
-.note-directory{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;max-height:40dvh;padding:2px 18px 16px}
-.note-row{display:flex;flex-direction:column;align-items:stretch;gap:3px;min-width:0;padding:9px 12px;text-align:left;background:var(--fill-soft);border:1px solid var(--border-soft);border-radius:var(--radius-sm)}
-.note-open{display:flex;justify-content:flex-start;min-width:0;max-width:100%;padding:0;min-height:25px;background:transparent;border:0;color:var(--text);text-align:left}.note-open:hover{background:transparent;color:var(--accent)}.note-open>.clip{flex:1;min-width:0}
-.note-row .note-title{font-size:13px;font-weight:600;color:var(--text)}.note-open[aria-pressed=true] .note-title{color:var(--accent)}
-.note-row .record-id{margin:0;font-size:11px}
-.note-meta{display:flex;align-items:center;gap:8px;min-width:0;font-size:11.5px;color:var(--muted)}.note-meta>.clip{flex:1}.note-meta>.badge{flex-shrink:0;font-size:11px}
-@media(max-width:640px){.scene-toolbar{flex-direction:column;align-items:stretch}.scene-toolbar label,.scene-toolbar select{width:100%}.note-directory{grid-template-columns:1fr;padding-inline:14px}}
+.scene-error{position:absolute;top:72px;left:16px;right:16px;padding:12px;color:var(--warning);z-index:6}
+.scene-loading{height:100%;min-height:420px}
+.knowledge-hud-bottom{position:relative;flex:none;z-index:4;display:flex;justify-content:center;padding:4px 14px 10px;pointer-events:none}
+.knowledge-legend-pill{font-size:11.5px;min-height:28px;padding:3px 12px;background:color-mix(in srgb,var(--surface) 64%,transparent);gap:8px;flex-wrap:wrap;justify-content:center}
+@media(max-width:900px){.knowledge-view{min-height:0;height:100%}}
+@media(max-width:640px){.knowledge-hud-top{padding:8px 10px 4px;gap:6px}.knowledge-legend-detail,.knowledge-gestures-hint{display:none}.knowledge-hud-bottom{padding:4px 10px 8px}.knowledge-reader-dock.scene-popup{left:10px;right:10px;width:auto;top:4px;bottom:4px}}
 @media(max-height:500px){.scene-viewer .viewer-header{padding:6px 10px}.scene-viewer .viewer-body{padding:6px;--viewer-pad:6px}.scene-viewer .viewer-footer{padding:6px 10px}}
+@media(forced-colors:active){.knowledge-hud-pill,.knowledge-search-pill,.knowledge-hud-btn,.knowledge-catalogue-tab,.knowledge-catalogue-panel,.knowledge-hover-tip{border:1px solid CanvasText;background:Canvas;color:CanvasText}}
 
 /* ---------- Repository observation (stage-1 static) ---------- */
 .badge-outline{--tone:var(--muted);--tone-fg:var(--text);background:transparent;border-color:color-mix(in srgb,var(--muted) 55%,transparent)}
