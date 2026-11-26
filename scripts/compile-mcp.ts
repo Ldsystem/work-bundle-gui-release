@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { buildPresentationAppDocument } from '../server/mcp-app.ts';
-import { PRESENTATION_CARD_STYLES } from '../src/mcp-app/presentation-card.ts';
+import { PRESENTATION_CARD_STYLES } from '../src/mcp-app/styles.ts';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 // Keep native runtime dependencies external so their installed prebuild lookup remains intact.

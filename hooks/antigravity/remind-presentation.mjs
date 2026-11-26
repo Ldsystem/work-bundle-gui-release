@@ -7,7 +7,7 @@ const MAX_STDIN_BYTES = 65536;
 const MAX_TRANSCRIPT_TAIL_BYTES = 524288;
 
 export const REMINDER_MESSAGE =
-  'WorkBundle GUI reminder: an orchestration spec, plan, agenda, or task milestone was created or settled without presenting it. Present the resolved artifact now via wb_gui_present (MCP App aux_pane or /p/:channelId auto-channel). If GUI is unavailable, conclude briefly without retrying.';
+  'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_open_presentation_pane (zero-grant MCP App aux_pane) first, or wb_gui_present with channelMode: "pane" (use channelMode: "auto" only when --grant-local-auto-present is granted). If unavailable, conclude briefly without retrying.';
 
 const ORCH_MILESTONE_SUBCOMMANDS = [
   'write-spec',

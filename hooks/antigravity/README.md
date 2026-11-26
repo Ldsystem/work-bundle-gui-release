@@ -6,12 +6,12 @@ This optional host adapter reinforces WorkBundle GUI proactive presentation remi
 
 When an agent finishes a turn (`hookEventName: "Stop"` with `terminationReason: "NO_TOOL_CALL"` and no error), `remind-presentation.mjs` inspects a bounded tail (`<= 512 KiB`) of the supplied regular `transcriptPath` after the latest `USER_INPUT` entry:
 
-- If a mutating `orch.py` milestone command or `.work-bundle/orchestration/` write ran in the current turn with **no subsequent** `wb_gui_present` or `wb_gui_open_presentation_pane` call, it returns `{"decision":"continue","reason":"..."}` so Antigravity wakes the agent once to present the artifact.
+- If a mutating `orch.py` milestone command or `.work-bundle/orchestration/` write ran in the current turn with **no subsequent** `wb_gui_present` or `wb_gui_open_presentation_pane` call, it returns `{"decision":"continue","reason":"..."}` so Antigravity wakes the agent once to call `wb_gui_open_presentation_pane` (zero-grant MCP App `aux_pane`) first, or `wb_gui_present` with `channelMode: "pane"` (or `"auto"` only when `--grant-local-auto-present` is granted), and conclude briefly without retrying if unavailable.
 - If the artifact was already presented in the turn, no milestone ran, `error` is set, `terminationReason !== "NO_TOOL_CALL"`, or `continuationActive === true` (single-shot loop guard), it returns `{"decision":""}` silently.
 
 ## Opt-In Setup
 
-1. Copy `hooks.json` and `remind-presentation.mjs` together into your Antigravity customization directory (workspace `.agents/` or global `~/.gemini/config/`), or merge the `"work-bundle-gui-presentation"` entry (`Stop` hook) into an existing `hooks.json` alongside `remind-presentation.mjs`.
+1. Export a self-contained Antigravity plugin (recommended) via `node lib/scripts/install-skill.js --export-antigravity-plugin --target-dir <abs-plugin-dir> --package-root <abs-package-root>`, or copy `hooks.json` and `remind-presentation.mjs` together into your Antigravity customization directory (workspace `.agents/` or global `~/.gemini/config/`), or merge the `"work-bundle-gui-presentation"` entry (`Stop` hook) into an existing `hooks.json` alongside `remind-presentation.mjs`.
 2. To disable temporarily, set `"enabled": false` under `"work-bundle-gui-presentation"` in `hooks.json`, or remove the entry.
 
 ## Boundaries

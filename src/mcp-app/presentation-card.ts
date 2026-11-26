@@ -1,14 +1,82 @@
 /**
  * Self-contained SEP-1865 MCP App (protocolVersion 2026-01-26) client & DOM renderer
  * for WorkBundle GUI presentation cards. Zero external runtime dependencies and
- * zero innerHTML injection of untrusted data.
+ * zero DOM string-injection sinks of untrusted data.
  */
+
+import { PRESENTATION_CARD_STYLES } from './styles.ts';
+import type {
+  AppQueryRequest,
+  AppQueryResponse,
+  ArtifactDetailData,
+  AttentionItemSummary,
+  BadgeTone,
+  DecisionItem,
+  FlowEdgeData,
+  FlowGraphData,
+  FlowNodeData,
+  GlobalLifecycleState,
+  LifecycleStage,
+  ObligationItem,
+  OpenQuestionItem,
+  PresentationCardBadge,
+  PresentationCardData,
+  PresentationCardHighlight,
+  PresentationCardMetric,
+  PresentationCardStageCounts,
+  PresentationCardTab,
+  RecentOutcomeSummary,
+  TimelinePhaseData,
+  TimelinePlanData,
+  TimelineTaskData,
+  WorkspaceContextData,
+  WorkspaceSummaryItem,
+} from './types.ts';
+import {
+  createDefaultPresentationUiState,
+  isHydratedCard,
+  renderHydratedApp,
+  renderLegacyFlatCard,
+  type PresentationUiState,
+  type PresentationViewCallbacks,
+} from './views.ts';
+
+export { PRESENTATION_CARD_STYLES };
+export type {
+  AppQueryRequest,
+  AppQueryResponse,
+  ArtifactDetailData,
+  AttentionItemSummary,
+  BadgeTone,
+  DecisionItem,
+  FlowEdgeData,
+  FlowGraphData,
+  FlowNodeData,
+  GlobalLifecycleState,
+  LifecycleStage,
+  ObligationItem,
+  OpenQuestionItem,
+  PresentationCardBadge,
+  PresentationCardData,
+  PresentationCardHighlight,
+  PresentationCardMetric,
+  PresentationCardStageCounts,
+  PresentationCardTab,
+  RecentOutcomeSummary,
+  TimelinePhaseData,
+  TimelinePlanData,
+  TimelineTaskData,
+  WorkspaceContextData,
+  WorkspaceSummaryItem,
+};
 
 export const MCP_APP_PROTOCOL_VERSION = '2026-01-26' as const;
 export const MCP_APP_INFO = {
   name: 'work-bundle-gui-presentation',
-  version: '0.1.0',
+  version: '0.2.0',
 } as const;
+
+const MAX_IN_FLIGHT_TOOL_CALLS = 4;
 
 export type JsonRpcId = string | number;
 
@@ -80,56 +148,14 @@ export interface HostCapabilities {
   [key: string]: unknown;
 }
 
-export interface PresentationCardBadge {
-  label: string;
-  tone?: 'cyan' | 'blue' | 'green' | 'amber' | 'red' | 'purple' | 'muted';
-}
-
-export interface PresentationCardMetric {
-  label: string;
-  value: string | number;
-}
-
-export interface PresentationCardHighlight {
-  label: string;
-  detail?: string;
-  status?: string;
-}
-
-export interface PresentationCardStageCounts {
-  total: number;
-  planned: number;
-  inProgress: number;
-  completed: number;
-  blocked: number;
-  accepted: number;
-}
-
-export interface PresentationCardData {
-  title: string;
-  subtitle?: string;
-  workspaceId?: string;
-  workspaceLabel?: string;
-  view?: string;
-  section?: string;
-  lifecycleStage?: string;
-  status?: string;
-  summary?: string;
-  activePhase?: string;
-  activeTask?: string;
-  blockingOpenQuestions?: number;
-  stageCounts?: PresentationCardStageCounts;
-  badges?: PresentationCardBadge[];
-  metrics?: PresentationCardMetric[];
-  highlights?: PresentationCardHighlight[];
-  url?: string;
-  deliveryStatus?: string;
-  deliveryReason?: string;
-  updatedAt?: string;
-  empty?: boolean;
-}
-
-export type PresentationAppPhase = 'connecting' | 'idle' | 'loading' | 'ready' | 'cancelled' | 'error' | 'torn-down';
+export type PresentationAppPhase =
+  | 'connecting'
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'cancelled'
+  | 'error'
+  | 'torn-down';
 
 export interface PresentationAppState {
   phase: PresentationAppPhase;
@@ -147,16 +173,25 @@ export interface DomStyleLike {
 
 export interface DomElementLike {
   tagName?: string;
+  id?: string;
   className: string;
   textContent: string | null;
   disabled?: boolean;
+  value?: string;
+  open?: boolean;
+  hidden?: boolean | string;
+  tabIndex?: number;
+  selected?: boolean;
   style?: DomStyleLike;
   setAttribute(name: string, value: string): void;
   getAttribute?(name: string): string | null;
+  removeAttribute?(name: string): void;
   appendChild<T extends DomElementLike>(child: T): T;
   replaceChildren(...nodes: DomElementLike[]): void;
   addEventListener(type: string, listener: (event: unknown) => void): void;
-  getBoundingClientRect?: () => {width: number; height: number};
+  focus?: () => void;
+  scrollIntoView?: (options?: unknown) => void;
+  getBoundingClientRect?: () => { width: number; height: number };
   scrollWidth?: number;
   scrollHeight?: number;
 }
@@ -169,6 +204,7 @@ export interface DomDocumentLike {
   head?: DomElementLike | null;
   body?: DomElementLike | null;
   createElement(tagName: string): DomElementLike;
+  createElementNS?(namespaceURI: string, qualifiedName: string): DomElementLike;
   getElementById?(id: string): DomElementLike | null;
 }
 
@@ -202,102 +238,15 @@ export interface PresentationAppClient {
   dispose(): void;
   openLink(url: string): boolean;
   reportSize(width?: number, height?: number): void;
+  callServerTool(name: string, args?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  sendMessage(text: string): Promise<boolean>;
+  updateModelContext(text: string): Promise<boolean>;
   getState(): PresentationAppState;
   getHostContext(): HostContext;
   getHostCapabilities(): HostCapabilities;
   isInitialized(): boolean;
   isDisposed(): boolean;
 }
-
-export const PRESENTATION_CARD_STYLES = `
-:root {
-  color-scheme: light dark;
-  --wb-bg: var(--color-background-primary, #0b1424);
-  --wb-bg-secondary: var(--color-background-secondary, #111c31);
-  --wb-bg-tertiary: var(--color-background-tertiary, #1e293b);
-  --wb-text: var(--color-text-primary, #f8fafc);
-  --wb-text-muted: var(--color-text-secondary, #94a3b8);
-  --wb-border: var(--color-border-primary, #1e293b);
-  --wb-accent: var(--color-text-info, #22d3ee);
-  --wb-success: var(--color-text-success, #4ade80);
-  --wb-warning: var(--color-text-warning, #fbbf24);
-  --wb-danger: var(--color-text-danger, #f87171);
-  --wb-font: var(--font-sans, system-ui, -apple-system, sans-serif);
-}
-:root[data-theme="light"] {
-  color-scheme: light;
-  --wb-bg: var(--color-background-primary, #ffffff);
-  --wb-bg-secondary: var(--color-background-secondary, #f8fafc);
-  --wb-bg-tertiary: var(--color-background-tertiary, #f1f5f9);
-  --wb-text: var(--color-text-primary, #0f172a);
-  --wb-text-muted: var(--color-text-secondary, #475569);
-  --wb-border: var(--color-border-primary, #e2e8f0);
-  --wb-accent: var(--color-text-info, #0e7490);
-  --wb-success: var(--color-text-success, #15803d);
-  --wb-warning: var(--color-text-warning, #b45309);
-  --wb-danger: var(--color-text-danger, #b91c1c);
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  padding:
-    var(--safe-area-inset-top, 12px)
-    var(--safe-area-inset-right, 12px)
-    var(--safe-area-inset-bottom, 12px)
-    var(--safe-area-inset-left, 12px);
-  background: var(--wb-bg);
-  color: var(--wb-text);
-  font-family: var(--wb-font);
-  font-size: 13px;
-  line-height: 1.45;
-}
-.wb-card {
-  border: 1px solid var(--wb-border);
-  border-radius: 10px;
-  background: var(--wb-bg-secondary);
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.wb-card-head { display: flex; flex-direction: column; gap: 4px; }
-.wb-card-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.wb-card-title { margin: 0; font-size: 15px; font-weight: 650; }
-.wb-card-subtitle, .wb-card-summary, .wb-card-muted { margin: 0; color: var(--wb-text-muted); }
-.wb-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  border: 1px solid var(--wb-border);
-  background: var(--wb-bg-tertiary);
-}
-.wb-badge.tone-cyan, .wb-badge.tone-blue { color: var(--wb-accent); }
-.wb-badge.tone-green { color: var(--wb-success); }
-.wb-badge.tone-amber { color: var(--wb-warning); }
-.wb-badge.tone-red { color: var(--wb-danger); }
-.wb-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; margin: 0; }
-.wb-metric { background: var(--wb-bg); border: 1px solid var(--wb-border); border-radius: 8px; padding: 8px; }
-.wb-metric dt { font-size: 11px; color: var(--wb-text-muted); }
-.wb-metric dd { margin: 2px 0 0; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.wb-highlights { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
-.wb-highlights li { background: var(--wb-bg); border: 1px solid var(--wb-border); border-radius: 8px; padding: 8px 10px; }
-.wb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.wb-open-link {
-  appearance: none;
-  border: 1px solid var(--wb-border);
-  background: var(--wb-accent);
-  color: #ffffff;
-  font-weight: 600;
-  font-size: 12px;
-  padding: 7px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.wb-open-link:disabled { opacity: 0.55; cursor: default; }
-`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -307,8 +256,19 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+function asNullableString(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return asString(value);
+}
+
 function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out = value.map(asString).filter((s): s is string => s !== undefined);
+  return out;
 }
 
 /** Validate that a URL is strictly a loopback HTTP URL (http://127.0.0.1 or http://localhost) with no embedded credentials. */
@@ -344,23 +304,577 @@ export function isValidJsonRpcMessage(payload: unknown): payload is JsonRpcMessa
 function normalizeStageCounts(value: unknown): PresentationCardStageCounts | undefined {
   if (!isRecord(value)) return undefined;
   const total = asNumber(value.total);
-  const planned = asNumber(value.planned);
-  const inProgress = asNumber(value.inProgress);
-  const completed = asNumber(value.completed);
-  const blocked = asNumber(value.blocked);
-  const accepted = asNumber(value.accepted);
   if (total === undefined) return undefined;
   return {
     total,
-    planned: planned ?? 0,
-    inProgress: inProgress ?? 0,
-    completed: completed ?? 0,
-    blocked: blocked ?? 0,
-    accepted: accepted ?? 0,
+    planned: asNumber(value.planned) ?? 0,
+    inProgress: asNumber(value.inProgress) ?? 0,
+    completed: asNumber(value.completed) ?? 0,
+    blocked: asNumber(value.blocked) ?? 0,
+    accepted: asNumber(value.accepted) ?? 0,
   };
 }
 
 const ALLOWED_BADGE_TONES = new Set(['cyan', 'blue', 'green', 'amber', 'red', 'purple', 'muted']);
+const ALLOWED_TABS = new Set<PresentationCardTab>(['activity', 'overview', 'flows', 'questions', 'timeline']);
+const ALLOWED_STAGES = new Set<LifecycleStage>([
+  'drafting',
+  'settled',
+  'executing',
+  'reviewing',
+  'accepted',
+  'blocked',
+  'archived',
+]);
+const ALLOWED_FLOW_MODES = new Set<FlowGraphData['mode']>(['business', 'implementation', 'steps', 'model']);
+const ALLOWED_OBLIGATION_KINDS = new Set<ObligationItem['kind']>([
+  'requirement',
+  'interface',
+  'constraint',
+  'acceptance',
+  'validation',
+  'other',
+]);
+const ALLOWED_QUESTION_BUCKETS = new Set<OpenQuestionItem['bucket']>(['blocking', 'open', 'resolved']);
+
+function asLifecycleStage(value: unknown): LifecycleStage | undefined {
+  const s = asString(value);
+  return s && ALLOWED_STAGES.has(s as LifecycleStage) ? (s as LifecycleStage) : undefined;
+}
+
+function normalizeFlowGraph(value: unknown): FlowGraphData | undefined {
+  if (!isRecord(value)) return undefined;
+  const modeRaw = asString(value.mode);
+  const mode: FlowGraphData['mode'] =
+    modeRaw && ALLOWED_FLOW_MODES.has(modeRaw as FlowGraphData['mode'])
+      ? (modeRaw as FlowGraphData['mode'])
+      : 'business';
+  const nodes: FlowNodeData[] = [];
+  if (Array.isArray(value.nodes)) {
+    for (const raw of value.nodes) {
+      if (!isRecord(raw)) continue;
+      const id = asString(raw.id);
+      if (!id) continue;
+      nodes.push({
+        id,
+        title: asString(raw.title) ?? id,
+        kind: asString(raw.kind) ?? 'node',
+        summary: asString(raw.summary),
+        semanticState: asString(raw.semanticState),
+        obligationIds: asStringArray(raw.obligationIds),
+        decisionIds: asStringArray(raw.decisionIds),
+        questionIds: asStringArray(raw.questionIds),
+        evidenceCount: asNumber(raw.evidenceCount),
+        childCount: asNumber(raw.childCount),
+        expandable: typeof raw.expandable === 'boolean' ? raw.expandable : undefined,
+        parentId: asString(raw.parentId),
+        repositoryIds: asStringArray(raw.repositoryIds),
+      });
+    }
+  }
+  const edges: FlowEdgeData[] = [];
+  if (Array.isArray(value.edges)) {
+    for (const raw of value.edges) {
+      if (!isRecord(raw)) continue;
+      const sourceId = asString(raw.sourceId);
+      const targetId = asString(raw.targetId);
+      if (!sourceId || !targetId) continue;
+      edges.push({
+        id: asString(raw.id) ?? `${sourceId}->${targetId}`,
+        sourceId,
+        targetId,
+        kind: asString(raw.kind) ?? 'relates',
+        label: asString(raw.label),
+        condition: asString(raw.condition),
+      });
+    }
+  }
+  const breadcrumbs: Array<{ id: string; label: string }> = [];
+  if (Array.isArray(value.breadcrumbs)) {
+    for (const b of value.breadcrumbs) {
+      if (!isRecord(b)) continue;
+      const id = asString(b.id);
+      if (!id) continue;
+      breadcrumbs.push({ id, label: asString(b.label) ?? id });
+    }
+  }
+  const availability = asString(value.availability);
+  return {
+    mode,
+    title: asString(value.title) ?? 'Flowchart',
+    sourceId: asString(value.sourceId),
+    parentId: asString(value.parentId),
+    breadcrumbs: breadcrumbs.length > 0 ? breadcrumbs : undefined,
+    basisSummary: asString(value.basisSummary),
+    availability:
+      availability === 'available' || availability === 'partial' || availability === 'unavailable'
+        ? availability
+        : undefined,
+    nodes,
+    edges,
+    truncated: typeof value.truncated === 'boolean' ? value.truncated : undefined,
+  };
+}
+
+function normalizeGlobalLifecycle(value: unknown): GlobalLifecycleState | undefined {
+  if (!isRecord(value)) return undefined;
+  const workspaces: WorkspaceSummaryItem[] = [];
+  if (Array.isArray(value.workspaces)) {
+    for (const w of value.workspaces) {
+      if (!isRecord(w)) continue;
+      const workspaceId = asString(w.workspaceId);
+      if (!workspaceId) continue;
+      workspaces.push({
+        workspaceId,
+        slug: asString(w.slug) ?? workspaceId,
+        state: w.state === 'unavailable' ? 'unavailable' : 'available',
+        reason: asString(w.reason),
+        specsCount: asNumber(w.specsCount),
+        notesCount: asNumber(w.notesCount),
+        rulesCount: asNumber(w.rulesCount),
+        inFlightCount: asNumber(w.inFlightCount),
+        blockingCount: asNumber(w.blockingCount),
+      });
+    }
+  }
+
+  const attentionItems: AttentionItemSummary[] = [];
+  if (Array.isArray(value.attentionItems)) {
+    for (const item of value.attentionItems) {
+      if (!isRecord(item)) continue;
+      const id = asString(item.id);
+      if (!id) continue;
+      attentionItems.push({
+        id,
+        title: asString(item.title) ?? id,
+        family: asString(item.family) ?? 'artifact',
+        stage: asLifecycleStage(item.stage) ?? 'drafting',
+        status: asNullableString(item.status),
+        path: asString(item.path),
+        recordKey: asString(item.recordKey),
+        planId: asNullableString(item.planId),
+        activeTaskId: asNullableString(item.activeTaskId),
+        blockingOpenQuestions: asNumber(item.blockingOpenQuestions) ?? 0,
+        stageCounts: normalizeStageCounts(item.stageCounts) ?? {
+          total: 0,
+          planned: 0,
+          inProgress: 0,
+          completed: 0,
+          blocked: 0,
+          accepted: 0,
+        },
+        reason: asString(item.reason) ?? '',
+        lastUpdated: asNullableString(item.lastUpdated),
+      });
+    }
+  }
+
+  const recentOutcomes: RecentOutcomeSummary[] = [];
+  if (Array.isArray(value.recentOutcomes)) {
+    for (const o of value.recentOutcomes) {
+      if (!isRecord(o)) continue;
+      const id = asString(o.id);
+      if (!id) continue;
+      recentOutcomes.push({
+        id,
+        family: asString(o.family) ?? 'artifact',
+        title: asString(o.title) ?? id,
+        planId: asNullableString(o.planId),
+        taskId: asNullableString(o.taskId),
+        verdictOrStatus: asNullableString(o.verdictOrStatus) ?? null,
+        recordedAt: asNullableString(o.recordedAt) ?? null,
+        recordKey: asString(o.recordKey),
+      });
+    }
+  }
+
+  return {
+    workspaceId: asString(value.workspaceId),
+    workspaceSlug: asString(value.workspaceSlug),
+    primarySpecId: asString(value.primarySpecId),
+    primarySpecRecordKey: asString(value.primarySpecRecordKey),
+    primarySpecTitle: asString(value.primarySpecTitle),
+    primarySpecFamily: asString(value.primarySpecFamily),
+    stage: asLifecycleStage(value.stage),
+    specStatus: asNullableString(value.specStatus),
+    planId: asNullableString(value.planId),
+    planStatus: asNullableString(value.planStatus),
+    activePhaseId: asNullableString(value.activePhaseId),
+    activePhaseTitle: asNullableString(value.activePhaseTitle),
+    activeTaskId: asNullableString(value.activeTaskId),
+    activeTaskTitle: asNullableString(value.activeTaskTitle),
+    blockingOpenQuestions: asNumber(value.blockingOpenQuestions) ?? 0,
+    blockedTasksCount: asNumber(value.blockedTasksCount) ?? 0,
+    reviewingCount: asNumber(value.reviewingCount) ?? 0,
+    inFlightCount: asNumber(value.inFlightCount) ?? 0,
+    activeTaskPlansCount: asNumber(value.activeTaskPlansCount) ?? 0,
+    blockedTaskIds: asStringArray(value.blockedTaskIds),
+    reviewTaskIds: asStringArray(value.reviewTaskIds),
+    stageCounts: normalizeStageCounts(value.stageCounts),
+    activeOwner: asNullableString(value.activeOwner),
+    amendmentDivergence:
+      typeof value.amendmentDivergence === 'boolean' || value.amendmentDivergence === null
+        ? value.amendmentDivergence
+        : undefined,
+    lastUpdated: asNullableString(value.lastUpdated),
+    source: asString(value.source),
+    workspaces: Array.isArray(value.workspaces) ? workspaces : undefined,
+    attentionItems: Array.isArray(value.attentionItems) ? attentionItems : undefined,
+    recentOutcomes: Array.isArray(value.recentOutcomes) ? recentOutcomes : undefined,
+  };
+}
+
+function normalizeArtifactDetail(value: unknown): ArtifactDetailData | undefined {
+  if (!isRecord(value)) return undefined;
+  const id = asString(value.id);
+  if (!id) return undefined;
+
+  const obligations: ObligationItem[] = [];
+  if (Array.isArray(value.obligations)) {
+    for (const o of value.obligations) {
+      if (!isRecord(o)) continue;
+      const oId = asString(o.id);
+      const text = asString(o.text);
+      if (!oId || !text) continue;
+      const rawKind = asString(o.kind);
+      const kind: ObligationItem['kind'] =
+        rawKind && ALLOWED_OBLIGATION_KINDS.has(rawKind as ObligationItem['kind'])
+          ? (rawKind as ObligationItem['kind'])
+          : 'other';
+      obligations.push({
+        id: oId,
+        kind,
+        rawKind: asString(o.rawKind),
+        title: asString(o.title),
+        status: asString(o.status),
+        severity: asString(o.severity),
+        text,
+        linkedNodeIds: asStringArray(o.linkedNodeIds),
+      });
+    }
+  }
+
+  const decisions: DecisionItem[] = [];
+  if (Array.isArray(value.decisions)) {
+    for (const d of value.decisions) {
+      if (!isRecord(d)) continue;
+      const dId = asString(d.id);
+      if (!dId) continue;
+      decisions.push({
+        id: dId,
+        title: asString(d.title) ?? dId,
+        rationale: asString(d.rationale),
+        alternatives: asStringArray(d.alternatives),
+        obligationIds: asStringArray(d.obligationIds),
+        linkedNodeIds: asStringArray(d.linkedNodeIds),
+      });
+    }
+  }
+
+  const openQuestions: OpenQuestionItem[] = [];
+  if (Array.isArray(value.openQuestions)) {
+    for (const q of value.openQuestions) {
+      if (!isRecord(q)) continue;
+      const qId = asString(q.id);
+      const prompt = asString(q.prompt);
+      if (!qId || !prompt) continue;
+      const bucketRaw = asString(q.bucket);
+      const bucket: OpenQuestionItem['bucket'] =
+        bucketRaw && ALLOWED_QUESTION_BUCKETS.has(bucketRaw as OpenQuestionItem['bucket'])
+          ? (bucketRaw as OpenQuestionItem['bucket'])
+          : 'open';
+      openQuestions.push({
+        id: qId,
+        prompt,
+        bucket,
+        scope: asString(q.scope),
+        source: asString(q.source),
+        status: asString(q.status),
+        requiredResolution: asString(q.requiredResolution),
+        advisedOptions: asStringArray(q.advisedOptions),
+        resolution: asString(q.resolution),
+        linkedNodeIds: asStringArray(q.linkedNodeIds),
+      });
+    }
+  }
+
+  const taskPlanSteps: Array<{ id: string; summary: string; sourceNodeIds?: string[] }> = [];
+  if (Array.isArray(value.taskPlanSteps)) {
+    for (const s of value.taskPlanSteps) {
+      if (!isRecord(s)) continue;
+      const sId = asString(s.id);
+      const summary = asString(s.summary);
+      if (!sId || !summary) continue;
+      taskPlanSteps.push({
+        id: sId,
+        summary,
+        sourceNodeIds: asStringArray(s.sourceNodeIds),
+      });
+    }
+  }
+
+  const timelines: TimelinePlanData[] = [];
+  if (Array.isArray(value.timelines)) {
+    for (const plan of value.timelines) {
+      if (!isRecord(plan)) continue;
+      const pId = asString(plan.id);
+      if (!pId) continue;
+      const phases: TimelinePhaseData[] = [];
+      if (Array.isArray(plan.phases)) {
+        for (const ph of plan.phases) {
+          if (!isRecord(ph)) continue;
+          const phId = asString(ph.id);
+          if (!phId) continue;
+          const tasks: TimelineTaskData[] = [];
+          if (Array.isArray(ph.tasks)) {
+            for (const t of ph.tasks) {
+              if (!isRecord(t)) continue;
+              const tId = asString(t.id);
+              if (!tId) continue;
+              tasks.push({
+                id: tId,
+                title: asString(t.title) ?? tId,
+                status: asNullableString(t.status) ?? null,
+                acceptanceStatus: asString(t.acceptanceStatus),
+                order: asNumber(t.order) ?? tasks.length,
+                objective: asString(t.objective),
+                steps: asStringArray(t.steps),
+                dependsOn: asStringArray(t.dependsOn),
+                validationSummary: asStringArray(t.validationSummary),
+                targetFiles: asStringArray(t.targetFiles),
+                sourceFiles: asStringArray(t.sourceFiles),
+                bindingSummary: asNullableString(t.bindingSummary),
+                elapsedLabel: asNullableString(t.elapsedLabel),
+                reviewSummary: asNullableString(t.reviewSummary),
+                reviewVerdict: asNullableString(t.reviewVerdict),
+                acceptedAt: asNullableString(t.acceptedAt),
+              });
+            }
+          }
+          phases.push({
+            id: phId,
+            title: asString(ph.title) ?? phId,
+            status: asNullableString(ph.status) ?? null,
+            order: asNumber(ph.order) ?? phases.length,
+            stageCounts: normalizeStageCounts(ph.stageCounts),
+            tasks,
+          });
+        }
+      }
+      timelines.push({
+        id: pId,
+        title: asString(plan.title) ?? pId,
+        status: asNullableString(plan.status) ?? null,
+        specificationId: asString(plan.specificationId),
+        stageCounts: normalizeStageCounts(plan.stageCounts),
+        phases,
+      });
+    }
+  }
+
+  return {
+    recordKey: asString(value.recordKey),
+    id,
+    title: asString(value.title) ?? id,
+    family: asString(value.family) ?? 'artifact',
+    schemaVersion: asNumber(value.schemaVersion),
+    status: asNullableString(value.status) ?? null,
+    lifecycle: asString(value.lifecycle) ?? 'drafting',
+    path: asString(value.path),
+    purpose: asString(value.purpose),
+    initialUserPurpose: asString(value.initialUserPurpose),
+    tags: asStringArray(value.tags),
+    repositoryIds: asStringArray(value.repositoryIds),
+    obligations: Array.isArray(value.obligations) ? obligations : undefined,
+    decisions: Array.isArray(value.decisions) ? decisions : undefined,
+    openQuestions: Array.isArray(value.openQuestions) ? openQuestions : undefined,
+    taskPlanGoal: asString(value.taskPlanGoal),
+    taskPlanSteps: Array.isArray(value.taskPlanSteps) ? taskPlanSteps : undefined,
+    taskPlanOutcomeSummary: asString(value.taskPlanOutcomeSummary),
+    businessFlow: normalizeFlowGraph(value.businessFlow),
+    implementationFlow: normalizeFlowGraph(value.implementationFlow),
+    stepFlow: normalizeFlowGraph(value.stepFlow),
+    timelines: Array.isArray(value.timelines) ? timelines : undefined,
+  };
+}
+
+function normalizeWorkspaceContext(value: unknown): WorkspaceContextData | undefined {
+  if (!isRecord(value)) return undefined;
+  const workspaceId = asString(value.workspaceId);
+  if (!workspaceId) return undefined;
+
+  const agendas: WorkspaceContextData['agendas'] = [];
+  if (Array.isArray(value.agendas)) {
+    for (const a of value.agendas) {
+      if (!isRecord(a)) continue;
+      const id = asString(a.id);
+      if (!id) continue;
+      agendas.push({
+        id,
+        title: asString(a.title) ?? id,
+        status: asNullableString(a.status) ?? null,
+        goal: asString(a.goal),
+        sprintCount: asNumber(a.sprintCount),
+        memberCount: asNumber(a.memberCount),
+        recordKey: asString(a.recordKey),
+      });
+    }
+  }
+
+  const sprints: WorkspaceContextData['sprints'] = [];
+  if (Array.isArray(value.sprints)) {
+    for (const s of value.sprints) {
+      if (!isRecord(s)) continue;
+      const id = asString(s.id);
+      if (!id) continue;
+      sprints.push({
+        id,
+        title: asString(s.title) ?? id,
+        status: asNullableString(s.status) ?? null,
+        goal: asString(s.goal),
+        memberCount: asNumber(s.memberCount),
+        recordKey: asString(s.recordKey),
+      });
+    }
+  }
+
+  const notes: WorkspaceContextData['notes'] = [];
+  if (Array.isArray(value.notes)) {
+    for (const n of value.notes) {
+      if (!isRecord(n)) continue;
+      const id = asString(n.id);
+      if (!id) continue;
+      notes.push({
+        id,
+        title: asString(n.title) ?? id,
+        status: asNullableString(n.status) ?? null,
+        tags: asStringArray(n.tags) ?? [],
+        summary: asString(n.summary),
+      });
+    }
+  }
+
+  const repositories: WorkspaceContextData['repositories'] = [];
+  if (Array.isArray(value.repositories)) {
+    for (const r of value.repositories) {
+      if (!isRecord(r)) continue;
+      const id = asString(r.id);
+      if (!id) continue;
+      repositories.push({
+        id,
+        available: r.available === true,
+        branch: asString(r.branch),
+        head: asString(r.head),
+        dirty: typeof r.dirty === 'boolean' ? r.dirty : undefined,
+        latestCommitSubject: asString(r.latestCommitSubject),
+        reason: asString(r.reason),
+      });
+    }
+  }
+
+  return { workspaceId, agendas, sprints, notes, repositories };
+}
+
+function normalizeRawPresentationCard(
+  rawCard: Record<string, unknown>,
+  safeUrl: string | undefined,
+  fallbackSelection: Record<string, unknown> | null,
+  fallbackDelivery: Record<string, unknown> | null,
+): PresentationCardData {
+  const badges: PresentationCardBadge[] = [];
+  if (Array.isArray(rawCard.badges)) {
+    for (const b of rawCard.badges) {
+      if (!isRecord(b)) continue;
+      const label = asString(b.label);
+      if (!label) continue;
+      const toneRaw = asString(b.tone);
+      const tone: PresentationCardBadge['tone'] =
+        toneRaw && ALLOWED_BADGE_TONES.has(toneRaw) ? (toneRaw as PresentationCardBadge['tone']) : 'muted';
+      badges.push({ label, tone });
+    }
+  }
+
+  const metrics: PresentationCardMetric[] = [];
+  if (Array.isArray(rawCard.metrics)) {
+    for (const m of rawCard.metrics) {
+      if (!isRecord(m)) continue;
+      const label = asString(m.label);
+      const value =
+        typeof m.value === 'number' && Number.isFinite(m.value) ? m.value : asString(m.value);
+      if (label && value !== undefined) {
+        metrics.push({ label, value });
+      }
+    }
+  }
+
+  const highlights: PresentationCardHighlight[] = [];
+  if (Array.isArray(rawCard.highlights)) {
+    for (const h of rawCard.highlights) {
+      if (!isRecord(h)) continue;
+      const label = asString(h.label);
+      if (!label) continue;
+      const entry: PresentationCardHighlight = { label };
+      const detail = asString(h.detail);
+      const status = asString(h.status);
+      if (detail) entry.detail = detail;
+      if (status) entry.status = status;
+      highlights.push(entry);
+    }
+  }
+
+  const initialTabRaw = asString(rawCard.initialTab);
+  const initialTab: PresentationCardTab | undefined =
+    initialTabRaw && ALLOWED_TABS.has(initialTabRaw as PresentationCardTab)
+      ? (initialTabRaw as PresentationCardTab)
+      : undefined;
+
+  let capabilities: PresentationCardData['capabilities'];
+  if (isRecord(rawCard.capabilities)) {
+    const fullUrlCandidate = asString(rawCard.capabilities.fullBrowserUrl);
+    const fullBrowserUrl = isLoopbackHttpUrl(fullUrlCandidate) ? fullUrlCandidate : undefined;
+    const interactiveQueries =
+      typeof rawCard.capabilities.interactiveQueries === 'boolean'
+        ? rawCard.capabilities.interactiveQueries
+        : undefined;
+    if (interactiveQueries !== undefined || fullBrowserUrl !== undefined) {
+      capabilities = {
+        ...(interactiveQueries !== undefined ? { interactiveQueries } : {}),
+        ...(fullBrowserUrl !== undefined ? { fullBrowserUrl } : {}),
+      };
+    }
+  }
+
+  return {
+    title: asString(rawCard.title) ?? 'WorkBundle Presentation',
+    subtitle: asString(rawCard.subtitle),
+    workspaceId: asString(rawCard.workspaceId) ?? asString(fallbackSelection?.workspaceId),
+    workspaceLabel: asString(rawCard.workspaceLabel),
+    view: asString(rawCard.view) ?? asString(fallbackSelection?.workspaceView),
+    section: asString(rawCard.section),
+    lifecycleStage: asString(rawCard.lifecycleStage),
+    status: asString(rawCard.status),
+    summary: asString(rawCard.summary),
+    activePhase: asString(rawCard.activePhase),
+    activeTask: asString(rawCard.activeTask),
+    blockingOpenQuestions: asNumber(rawCard.blockingOpenQuestions),
+    stageCounts: normalizeStageCounts(rawCard.stageCounts),
+    badges: badges.length > 0 ? badges : undefined,
+    metrics: metrics.length > 0 ? metrics : undefined,
+    highlights: highlights.length > 0 ? highlights : undefined,
+    url: safeUrl,
+    deliveryStatus: asString(rawCard.deliveryStatus) ?? asString(fallbackDelivery?.status),
+    deliveryReason: asString(rawCard.deliveryReason) ?? asString(fallbackDelivery?.reason),
+    updatedAt: asString(rawCard.updatedAt),
+    empty: typeof rawCard.empty === 'boolean' ? rawCard.empty : undefined,
+    initialTab,
+    focusedNodeId: asString(rawCard.focusedNodeId),
+    globalLifecycle: normalizeGlobalLifecycle(rawCard.globalLifecycle),
+    artifact: normalizeArtifactDetail(rawCard.artifact),
+    semanticFlow: normalizeFlowGraph(rawCard.semanticFlow),
+    workspaceContext: normalizeWorkspaceContext(rawCard.workspaceContext),
+    capabilities,
+  };
+}
 
 /** Extract a safe PresentationCardData payload from an MCP CallToolResult or notification params. */
 export function extractPresentationCard(toolResult: unknown): PresentationCardData | null {
@@ -370,7 +884,9 @@ export function extractPresentationCard(toolResult: unknown): PresentationCardDa
     ? structured.presentationCard
     : isRecord(structured.data) && isRecord(structured.data.presentationCard)
       ? structured.data.presentationCard
-      : null;
+      : isRecord(structured.card)
+        ? structured.card
+        : null;
 
   const fallbackData = isRecord(structured.data) ? structured.data : null;
   const fallbackSelection = fallbackData && isRecord(fallbackData.selection) ? fallbackData.selection : null;
@@ -395,73 +911,36 @@ export function extractPresentationCard(toolResult: unknown): PresentationCardDa
     };
   }
 
-  const badges: PresentationCardBadge[] = [];
-  if (Array.isArray(rawCard.badges)) {
-    for (const b of rawCard.badges) {
-      if (!isRecord(b)) continue;
-      const label = asString(b.label);
-      if (!label) continue;
-      const toneRaw = asString(b.tone);
-      const tone: PresentationCardBadge['tone'] =
-        toneRaw && ALLOWED_BADGE_TONES.has(toneRaw)
-          ? (toneRaw as PresentationCardBadge['tone'])
-          : 'muted';
-      badges.push({label, tone});
-    }
-  }
+  return normalizeRawPresentationCard(rawCard, safeUrl, fallbackSelection, fallbackDelivery);
+}
 
-  const metrics: PresentationCardMetric[] = [];
-  if (Array.isArray(rawCard.metrics)) {
-    for (const m of rawCard.metrics) {
-      if (!isRecord(m)) continue;
-      const label = asString(m.label);
-      const value = typeof m.value === 'number' && Number.isFinite(m.value)
-        ? m.value
-        : asString(m.value);
-      if (label && value !== undefined) {
-        metrics.push({label, value});
-      }
-    }
+/** Extract a safe AppQueryResponse payload from a wb_gui_app_query CallToolResult. */
+export function extractAppQueryResponse(toolResult: unknown): AppQueryResponse | null {
+  if (!isRecord(toolResult)) return null;
+  const structured = isRecord(toolResult.structuredContent) ? toolResult.structuredContent : toolResult;
+  const op = asString(structured.operation);
+  if (
+    op !== 'workspace_overview' &&
+    op !== 'artifact_detail' &&
+    op !== 'semantic_flow' &&
+    op !== 'workspace_context'
+  ) {
+    return null;
   }
-
-  const highlights: PresentationCardHighlight[] = [];
-  if (Array.isArray(rawCard.highlights)) {
-    for (const h of rawCard.highlights) {
-      if (!isRecord(h)) continue;
-      const label = asString(h.label);
-      if (!label) continue;
-      const entry: PresentationCardHighlight = {label};
-      const detail = asString(h.detail);
-      const status = asString(h.status);
-      if (detail) entry.detail = detail;
-      if (status) entry.status = status;
-      highlights.push(entry);
-    }
-  }
-
-  const title = asString(rawCard.title) ?? 'WorkBundle Presentation';
+  const rawCard = isRecord(structured.card) ? structured.card : null;
+  const candidateCardUrl = rawCard ? asString(rawCard.url) : undefined;
+  const card = rawCard
+    ? normalizeRawPresentationCard(rawCard, isLoopbackHttpUrl(candidateCardUrl) ? candidateCardUrl : undefined, null, null)
+    : undefined;
   return {
-    title,
-    subtitle: asString(rawCard.subtitle),
-    workspaceId: asString(rawCard.workspaceId) ?? asString(fallbackSelection?.workspaceId),
-    workspaceLabel: asString(rawCard.workspaceLabel),
-    view: asString(rawCard.view) ?? asString(fallbackSelection?.workspaceView),
-    section: asString(rawCard.section),
-    lifecycleStage: asString(rawCard.lifecycleStage),
-    status: asString(rawCard.status),
-    summary: asString(rawCard.summary),
-    activePhase: asString(rawCard.activePhase),
-    activeTask: asString(rawCard.activeTask),
-    blockingOpenQuestions: asNumber(rawCard.blockingOpenQuestions),
-    stageCounts: normalizeStageCounts(rawCard.stageCounts),
-    badges: badges.length > 0 ? badges : undefined,
-    metrics: metrics.length > 0 ? metrics : undefined,
-    highlights: highlights.length > 0 ? highlights : undefined,
-    url: safeUrl,
-    deliveryStatus: asString(rawCard.deliveryStatus) ?? asString(fallbackDelivery?.status),
-    deliveryReason: asString(rawCard.deliveryReason) ?? asString(fallbackDelivery?.reason),
-    updatedAt: asString(rawCard.updatedAt),
-    empty: typeof rawCard.empty === 'boolean' ? rawCard.empty : undefined,
+    ok: structured.ok === true,
+    operation: op,
+    reason: asString(structured.reason),
+    card,
+    globalLifecycle: normalizeGlobalLifecycle(structured.globalLifecycle),
+    artifact: normalizeArtifactDetail(structured.artifact),
+    semanticFlow: normalizeFlowGraph(structured.semanticFlow),
+    workspaceContext: normalizeWorkspaceContext(structured.workspaceContext),
   };
 }
 
@@ -504,185 +983,114 @@ function createTextEl(doc: DomDocumentLike, tag: string, className: string, text
   return el;
 }
 
-/** Render the presentation card using safe DOM primitives only (textContent, never innerHTML). */
+/** Render the presentation card using safe DOM primitives only (textContent, never string-injected markup). */
 export function renderPresentationCard(
   doc: DomDocumentLike,
   root: DomElementLike,
   state: PresentationAppState,
-  options?: {onOpenLink?: (url: string) => void},
+  options?: {
+    onOpenLink?: (url: string) => void;
+    uiState?: PresentationUiState;
+    hostCapabilities?: HostCapabilities;
+    callbacks?: Partial<PresentationViewCallbacks>;
+  },
 ): void {
-  const card = doc.createElement('section');
-  card.className = 'wb-card';
-  card.setAttribute('data-phase', state.phase);
+  if (state.phase !== 'ready' || !state.card) {
+    const card = doc.createElement('section');
+    card.className = 'wb-card';
+    card.setAttribute('data-phase', state.phase);
 
-  if (state.phase === 'connecting') {
-    card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'WorkBundle'));
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', 'Connecting to host…'));
-    root.replaceChildren(card);
-    return;
-  }
+    if (state.phase === 'connecting') {
+      card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'WorkBundle'));
+      card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', 'Connecting to host…'));
+      root.replaceChildren(card);
+      return;
+    }
 
-  if (state.phase === 'loading') {
-    const view = asString(state.toolInput?.view);
-    const workspaceId = asString(state.toolInput?.workspaceId);
-    card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'Loading presentation…'));
-    const detail = [workspaceId ? `Workspace: ${workspaceId}` : null, view ? `View: ${view}` : null]
-      .filter(Boolean)
-      .join(' · ');
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', detail || 'Waiting for WorkBundle tool result.'));
-    root.replaceChildren(card);
-    return;
-  }
+    if (state.phase === 'loading') {
+      const view = asString(state.toolInput?.view);
+      const workspaceId = asString(state.toolInput?.workspaceId);
+      card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'Loading presentation…'));
+      const detail = [workspaceId ? `Workspace: ${workspaceId}` : null, view ? `View: ${view}` : null]
+        .filter(Boolean)
+        .join(' · ');
+      card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', detail || 'Waiting for WorkBundle tool result.'));
+      root.replaceChildren(card);
+      return;
+    }
 
-  if (state.phase === 'cancelled') {
-    card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'Presentation cancelled'));
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', state.cancelReason ?? 'The active presentation request was cancelled.'));
-    root.replaceChildren(card);
-    return;
-  }
+    if (state.phase === 'cancelled') {
+      card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'Presentation cancelled'));
+      card.appendChild(
+        createTextEl(doc, 'p', 'wb-card-muted', state.cancelReason ?? 'The active presentation request was cancelled.'),
+      );
+      root.replaceChildren(card);
+      return;
+    }
 
-  if (state.phase === 'error') {
-    card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'Presentation unavailable'));
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', state.errorMessage ?? 'An error occurred while updating this view.'));
-    root.replaceChildren(card);
-    return;
-  }
+    if (state.phase === 'error') {
+      card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'Presentation unavailable'));
+      card.appendChild(
+        createTextEl(doc, 'p', 'wb-card-muted', state.errorMessage ?? 'An error occurred while updating this view.'),
+      );
+      root.replaceChildren(card);
+      return;
+    }
 
-  if (state.phase === 'torn-down') {
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', 'Presentation view closed.'));
-    root.replaceChildren(card);
-    return;
-  }
+    if (state.phase === 'torn-down') {
+      card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', 'Presentation view closed.'));
+      root.replaceChildren(card);
+      return;
+    }
 
-  const data = state.card;
-  if (!data) {
     card.appendChild(createTextEl(doc, 'h2', 'wb-card-title', 'WorkBundle'));
     card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', 'Ready for orchestration presentation.'));
     root.replaceChildren(card);
     return;
   }
 
-  const head = doc.createElement('header');
-  head.className = 'wb-card-head';
-
-  const badgesRow = doc.createElement('div');
-  badgesRow.className = 'wb-card-badges';
-  if (data.lifecycleStage) {
-    badgesRow.appendChild(createTextEl(doc, 'span', 'wb-badge tone-cyan', data.lifecycleStage));
-  }
-  if (data.status && data.status !== data.lifecycleStage) {
-    badgesRow.appendChild(createTextEl(doc, 'span', 'wb-badge tone-blue', data.status));
-  }
-  if (data.view) {
-    badgesRow.appendChild(createTextEl(doc, 'span', 'wb-badge tone-muted', data.view));
-  }
-  if (data.section) {
-    badgesRow.appendChild(createTextEl(doc, 'span', 'wb-badge tone-muted', `#${data.section}`));
-  }
-  if (typeof data.blockingOpenQuestions === 'number' && data.blockingOpenQuestions > 0) {
-    badgesRow.appendChild(
-      createTextEl(
-        doc,
-        'span',
-        'wb-badge tone-red',
-        `${data.blockingOpenQuestions} blocking question${data.blockingOpenQuestions === 1 ? '' : 's'}`,
-      ),
-    );
-  }
-  if (data.badges) {
-    for (const badge of data.badges) {
-      badgesRow.appendChild(createTextEl(doc, 'span', `wb-badge tone-${badge.tone ?? 'muted'}`, badge.label));
-    }
-  }
-  if (badgesRow.className) {
-    head.appendChild(badgesRow);
+  const data = state.card;
+  if (!isHydratedCard(data)) {
+    renderLegacyFlatCard(doc, root, data, state.lastLinkStatus, isLoopbackHttpUrl, options?.onOpenLink);
+    return;
   }
 
-  head.appendChild(createTextEl(doc, 'h2', 'wb-card-title', data.title));
+  const uiState = options?.uiState ?? createDefaultPresentationUiState(data);
+  const noop = () => undefined;
+  const callbacks: PresentationViewCallbacks = {
+    isLoopbackHttpUrl,
+    onOpenLink: options?.onOpenLink ?? noop,
+    onTabChange: options?.callbacks?.onTabChange ?? noop,
+    onSelectWorkspace: options?.callbacks?.onSelectWorkspace ?? noop,
+    onRefresh: options?.callbacks?.onRefresh ?? noop,
+    onSelectArtifact: options?.callbacks?.onSelectArtifact ?? noop,
+    onSelectActivitySubView: options?.callbacks?.onSelectActivitySubView ?? noop,
+    onFilterObligations: options?.callbacks?.onFilterObligations ?? noop,
+    onFilterQuestions: options?.callbacks?.onFilterQuestions ?? noop,
+    onFilterTimeline: options?.callbacks?.onFilterTimeline ?? noop,
+    onFlowModeChange: options?.callbacks?.onFlowModeChange ?? noop,
+    onSelectFlowNode: options?.callbacks?.onSelectFlowNode ?? noop,
+    onDrillDownFlow: options?.callbacks?.onDrillDownFlow ?? noop,
+    onFlowZoomChange: options?.callbacks?.onFlowZoomChange ?? noop,
+    onJumpToFlowNode: options?.callbacks?.onJumpToFlowNode ?? noop,
+    onDiscussQuestion: options?.callbacks?.onDiscussQuestion ?? noop,
+  };
 
-  const subtitleParts = [
-    data.subtitle,
-    data.workspaceLabel ?? data.workspaceId,
-  ].filter((part): part is string => Boolean(part));
-  if (subtitleParts.length > 0) {
-    head.appendChild(createTextEl(doc, 'p', 'wb-card-subtitle', subtitleParts.join(' · ')));
-  }
-  card.appendChild(head);
+  renderHydratedApp(
+    doc,
+    root,
+    data,
+    uiState,
+    options?.hostCapabilities ?? {},
+    state.lastLinkStatus,
+    callbacks,
+  );
+}
 
-  if (data.summary) {
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-summary', data.summary));
-  }
-
-  if (data.activePhase || data.activeTask) {
-    const focusParts = [
-      data.activePhase ? `Phase: ${data.activePhase}` : null,
-      data.activeTask ? `Task: ${data.activeTask}` : null,
-    ].filter(Boolean);
-    card.appendChild(createTextEl(doc, 'p', 'wb-card-muted', focusParts.join(' · ')));
-  }
-
-  const metricItems: PresentationCardMetric[] = [...(data.metrics ?? [])];
-  if (data.stageCounts && data.stageCounts.total > 0) {
-    metricItems.push(
-      {label: 'Accepted', value: `${data.stageCounts.accepted}/${data.stageCounts.total}`},
-      {label: 'In progress', value: data.stageCounts.inProgress},
-      {label: 'Blocked', value: data.stageCounts.blocked},
-    );
-  }
-  if (metricItems.length > 0) {
-    const dl = doc.createElement('dl');
-    dl.className = 'wb-metrics';
-    for (const metric of metricItems) {
-      const box = doc.createElement('div');
-      box.className = 'wb-metric';
-      box.appendChild(createTextEl(doc, 'dt', '', metric.label));
-      box.appendChild(createTextEl(doc, 'dd', '', String(metric.value)));
-      dl.appendChild(box);
-    }
-    card.appendChild(dl);
-  }
-
-  if (data.highlights && data.highlights.length > 0) {
-    const list = doc.createElement('ul');
-    list.className = 'wb-highlights';
-    for (const item of data.highlights) {
-      const li = doc.createElement('li');
-      li.appendChild(createTextEl(doc, 'strong', '', item.label));
-      if (item.status) {
-        li.appendChild(createTextEl(doc, 'span', 'wb-badge tone-muted', item.status));
-      }
-      if (item.detail) {
-        li.appendChild(createTextEl(doc, 'p', 'wb-card-muted', item.detail));
-      }
-      list.appendChild(li);
-    }
-    card.appendChild(list);
-  }
-
-  const actions = doc.createElement('div');
-  actions.className = 'wb-actions';
-  if (data.url && isLoopbackHttpUrl(data.url)) {
-    const safeUrl = data.url;
-    const button = createTextEl(doc, 'button', 'wb-open-link', 'Open in Full Browser');
-    button.setAttribute('type', 'button');
-    button.setAttribute('data-open-url', safeUrl);
-    button.addEventListener('click', () => {
-      options?.onOpenLink?.(safeUrl);
-    });
-    actions.appendChild(button);
-  }
-  if (data.deliveryStatus) {
-    const deliveryText = data.deliveryReason
-      ? `Delivery: ${data.deliveryStatus} (${data.deliveryReason})`
-      : `Delivery: ${data.deliveryStatus}`;
-    actions.appendChild(createTextEl(doc, 'span', 'wb-card-muted', deliveryText));
-  }
-  if (state.lastLinkStatus) {
-    actions.appendChild(createTextEl(doc, 'span', 'wb-card-muted', state.lastLinkStatus));
-  }
-  card.appendChild(actions);
-
-  root.replaceChildren(card);
+interface PendingRpcRequest {
+  kind: 'tool' | 'message' | 'context';
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (reason: Error) => void;
 }
 
 /** Create a SEP-1865 (2026-01-26) MCP App postMessage protocol client bound strictly to env.parent. */
@@ -695,8 +1103,9 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
   let hostContext: HostContext = {};
   let hostCapabilities: HostCapabilities = {};
   let resizeObserver: ResizeObserverLike | null = null;
-  let lastSize: {width: number; height: number} | null = null;
+  let lastSize: { width: number; height: number } | null = null;
   const openLinkRequestIds = new Set<JsonRpcId>();
+  const pendingRequests = new Map<JsonRpcId, PendingRpcRequest>();
 
   const state: PresentationAppState = {
     phase: 'connecting',
@@ -707,9 +1116,19 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
     lastLinkStatus: null,
   };
 
+  let uiState: PresentationUiState = createDefaultPresentationUiState(null);
+
   function post(message: JsonRpcMessage): void {
     if (disposed) return;
     env.parent.postMessage(message, targetOrigin);
+  }
+
+  function countInFlightToolCalls(): number {
+    let count = 0;
+    for (const pending of pendingRequests.values()) {
+      if (pending.kind === 'tool') count += 1;
+    }
+    return count;
   }
 
   function measureAndReportSize(explicitWidth?: number, explicitHeight?: number): void {
@@ -723,12 +1142,269 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) return;
     if (lastSize && lastSize.width === width && lastSize.height === height) return;
-    lastSize = {width, height};
+    lastSize = { width, height };
     post({
       jsonrpc: '2.0',
       method: 'ui/notifications/size-changed',
-      params: {width, height},
+      params: { width, height },
     });
+  }
+
+  function sendRpcRequest(
+    kind: PendingRpcRequest['kind'],
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (disposed || !initialized) {
+      return Promise.reject(new Error('Presentation client is not initialized.'));
+    }
+    if (kind === 'tool' && countInFlightToolCalls() >= MAX_IN_FLIGHT_TOOL_CALLS) {
+      return Promise.reject(new Error(`Too many concurrent server tool calls (max ${MAX_IN_FLIGHT_TOOL_CALLS}).`));
+    }
+    const id = nextRequestId++;
+    return new Promise((resolve, reject) => {
+      pendingRequests.set(id, { kind, resolve, reject });
+      post({
+        jsonrpc: '2.0',
+        id,
+        method,
+        params,
+      });
+    });
+  }
+
+  function callServerTool(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return sendRpcRequest('tool', 'tools/call', { name, arguments: args });
+  }
+
+  async function sendMessage(text: string): Promise<boolean> {
+    if (disposed || !initialized || !hostCapabilities.message) return false;
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    try {
+      const result = await sendRpcRequest('message', 'ui/message', {
+        role: 'user',
+        content: [{ type: 'text', text: trimmed }],
+      });
+      return result.isError !== true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function updateModelContext(text: string): Promise<boolean> {
+    if (disposed || !initialized || !hostCapabilities.updateModelContext) return false;
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    try {
+      const result = await sendRpcRequest('context', 'ui/update-model-context', {
+        content: [{ type: 'text', text: trimmed }],
+      });
+      return result.isError !== true;
+    } catch {
+      return false;
+    }
+  }
+
+  function activeWorkspaceId(): string | undefined {
+    return state.card?.globalLifecycle?.workspaceId ?? state.card?.workspaceId;
+  }
+
+  async function runAppQuery(req: AppQueryRequest): Promise<void> {
+    if (disposed || !initialized) return;
+    uiState = { ...uiState, queryLoading: true, queryError: null };
+    render();
+    try {
+      const rawResult = await callServerTool('wb_gui_app_query', req as unknown as Record<string, unknown>);
+      if (disposed) return;
+      const parsed = extractAppQueryResponse(rawResult);
+      if (!parsed || !parsed.ok) {
+        uiState = {
+          ...uiState,
+          queryLoading: false,
+          queryError: parsed?.reason ?? 'Unable to load requested WorkBundle data.',
+        };
+        render();
+        return;
+      }
+
+      if (parsed.operation === 'workspace_overview') {
+        const nextCard: PresentationCardData = parsed.card
+          ? parsed.card
+          : {
+              ...(state.card ?? { title: 'WorkBundle' }),
+              workspaceId: parsed.globalLifecycle?.workspaceId ?? req.workspaceId,
+              globalLifecycle: parsed.globalLifecycle ?? state.card?.globalLifecycle,
+              artifact: parsed.artifact,
+              semanticFlow: parsed.semanticFlow,
+              workspaceContext: parsed.workspaceContext,
+            };
+        state.card = nextCard;
+        uiState = {
+          ...createDefaultPresentationUiState(nextCard),
+          queryLoading: false,
+          queryError: null,
+        };
+      } else if (parsed.operation === 'artifact_detail') {
+        const prev = state.card ?? { title: parsed.artifact?.title ?? 'Artifact' };
+        const nextCard: PresentationCardData = {
+          ...prev,
+          ...(parsed.globalLifecycle ? { globalLifecycle: parsed.globalLifecycle } : {}),
+          ...(parsed.artifact ? { artifact: parsed.artifact, title: parsed.artifact.title } : {}),
+        };
+        state.card = nextCard;
+        const targetTab: PresentationCardTab =
+          req.operation === 'artifact_detail' && req.taskId
+            ? 'timeline'
+            : (parsed.artifact?.openQuestions?.some(q => q.bucket === 'blocking') ? 'questions' : 'overview');
+        uiState = {
+          ...uiState,
+          activeTab: targetTab,
+          selectedFlowNodeId: null,
+          queryLoading: false,
+          queryError: null,
+        };
+      } else if (parsed.operation === 'semantic_flow') {
+        const prev = state.card ?? { title: 'Semantic Flow' };
+        state.card = {
+          ...prev,
+          semanticFlow: parsed.semanticFlow ?? prev.semanticFlow,
+        };
+        uiState = {
+          ...uiState,
+          activeTab: 'flows',
+          selectedFlowMode: 'model',
+          selectedFlowNodeId:
+            req.operation === 'semantic_flow'
+              ? (req.nodeId ?? parsed.semanticFlow?.nodes[0]?.id ?? null)
+              : null,
+          queryLoading: false,
+          queryError: null,
+        };
+      } else if (parsed.operation === 'workspace_context') {
+        const prev = state.card ?? { title: 'WorkBundle' };
+        state.card = {
+          ...prev,
+          workspaceContext: parsed.workspaceContext ?? prev.workspaceContext,
+        };
+        uiState = { ...uiState, queryLoading: false, queryError: null };
+      }
+
+      render();
+    } catch (err) {
+      if (disposed) return;
+      uiState = {
+        ...uiState,
+        queryLoading: false,
+        queryError: err instanceof Error ? err.message : 'Query failed.',
+      };
+      render();
+    }
+  }
+
+  function buildViewCallbacks(): Partial<PresentationViewCallbacks> {
+    return {
+      onTabChange: tab => {
+        uiState = { ...uiState, activeTab: tab };
+        render();
+        void updateModelContext(`User switched MCP App tab to ${tab}.`);
+      },
+      onSelectWorkspace: workspaceId => {
+        void runAppQuery({ operation: 'workspace_overview', workspaceId });
+      },
+      onRefresh: () => {
+        const wsId = activeWorkspaceId();
+        if (state.card?.artifact?.recordKey && wsId) {
+          void runAppQuery({
+            operation: 'artifact_detail',
+            workspaceId: wsId,
+            recordKey: state.card.artifact.recordKey,
+          });
+        } else {
+          void runAppQuery({ operation: 'workspace_overview', ...(wsId ? { workspaceId: wsId } : {}) });
+        }
+      },
+      onSelectArtifact: target => {
+        const wsId = activeWorkspaceId();
+        if (!wsId) return;
+        void runAppQuery({
+          operation: 'artifact_detail',
+          workspaceId: wsId,
+          ...(target.recordKey ? { recordKey: target.recordKey } : {}),
+          ...(target.planId ? { planId: target.planId } : {}),
+          ...(target.taskId ? { taskId: target.taskId } : {}),
+          ...(target.section ? { section: target.section } : {}),
+        });
+      },
+      onSelectActivitySubView: category => {
+        uiState = { ...uiState, activitySubView: category };
+        render();
+        const wsId = activeWorkspaceId();
+        if (category !== 'summary' && wsId && !state.card?.workspaceContext) {
+          void runAppQuery({ operation: 'workspace_context', workspaceId: wsId, category });
+        }
+      },
+      onFilterObligations: kind => {
+        uiState = { ...uiState, obligationKindFilter: kind };
+        render();
+      },
+      onFilterQuestions: bucket => {
+        uiState = { ...uiState, questionBucketFilter: bucket };
+        render();
+      },
+      onFilterTimeline: status => {
+        uiState = { ...uiState, timelineStatusFilter: status };
+        render();
+      },
+      onFlowModeChange: mode => {
+        uiState = { ...uiState, selectedFlowMode: mode, selectedFlowNodeId: null };
+        render();
+        const wsId = activeWorkspaceId();
+        if (mode === 'model' && !state.card?.semanticFlow && wsId) {
+          void runAppQuery({ operation: 'semantic_flow', workspaceId: wsId, scope: 'roots' });
+        }
+      },
+      onSelectFlowNode: nodeId => {
+        uiState = { ...uiState, selectedFlowNodeId: nodeId };
+        render();
+      },
+      onDrillDownFlow: parentId => {
+        const wsId = activeWorkspaceId();
+        if (!wsId) return;
+        const graph = state.card?.semanticFlow;
+        void runAppQuery({
+          operation: 'semantic_flow',
+          workspaceId: wsId,
+          ...(graph?.sourceId ? { modelId: graph.sourceId } : {}),
+          scope: parentId ? 'children' : 'roots',
+          ...(parentId ? { parentId } : {}),
+        });
+      },
+      onFlowZoomChange: zoom => {
+        uiState = { ...uiState, flowZoom: zoom };
+        render();
+      },
+      onJumpToFlowNode: nodeId => {
+        const art = state.card?.artifact;
+        let nextMode: FlowGraphData['mode'] = uiState.selectedFlowMode;
+        if (art?.businessFlow?.nodes.some(n => n.id === nodeId)) nextMode = 'business';
+        else if (art?.implementationFlow?.nodes.some(n => n.id === nodeId)) nextMode = 'implementation';
+        else if (art?.stepFlow?.nodes.some(n => n.id === nodeId)) nextMode = 'steps';
+        else if (state.card?.semanticFlow?.nodes.some(n => n.id === nodeId)) nextMode = 'model';
+        uiState = {
+          ...uiState,
+          activeTab: 'flows',
+          selectedFlowMode: nextMode,
+          selectedFlowNodeId: nodeId,
+        };
+        render();
+      },
+      onDiscussQuestion: question => {
+        const artifactLabel = state.card?.artifact?.title ?? state.card?.title ?? 'WorkBundle';
+        const prompt = `Regarding ${artifactLabel} (${question.id}): ${question.prompt}`;
+        void sendMessage(prompt);
+      },
+    };
   }
 
   function render(): void {
@@ -736,6 +1412,9 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
       onOpenLink: url => {
         openLink(url);
       },
+      uiState,
+      hostCapabilities,
+      callbacks: buildViewCallbacks(),
     });
     measureAndReportSize();
   }
@@ -745,7 +1424,7 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
       ...hostContext,
       ...patch,
       safeAreaInsets: patch.safeAreaInsets
-        ? {...hostContext.safeAreaInsets, ...patch.safeAreaInsets}
+        ? { ...hostContext.safeAreaInsets, ...patch.safeAreaInsets }
         : hostContext.safeAreaInsets,
       styles: patch.styles
         ? {
@@ -772,7 +1451,7 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
       jsonrpc: '2.0',
       id,
       method: 'ui/open-link',
-      params: {url},
+      params: { url },
     });
     return true;
   }
@@ -784,15 +1463,19 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
     resizeObserver?.disconnect();
     resizeObserver = null;
     openLinkRequestIds.clear();
+    for (const pending of pendingRequests.values()) {
+      pending.reject(new Error('Presentation client disposed.'));
+    }
+    pendingRequests.clear();
   }
 
   function handleIncomingRequest(message: JsonRpcRequest): void {
     if (message.method === 'ping') {
-      post({jsonrpc: '2.0', id: message.id, result: {}});
+      post({ jsonrpc: '2.0', id: message.id, result: {} });
       return;
     }
     if (message.method === 'ui/resource-teardown') {
-      post({jsonrpc: '2.0', id: message.id, result: {}});
+      post({ jsonrpc: '2.0', id: message.id, result: {} });
       state.phase = 'torn-down';
       renderPresentationCard(env.document, env.root, state);
       cleanup();
@@ -801,7 +1484,7 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
     post({
       jsonrpc: '2.0',
       id: message.id,
-      error: {code: -32601, message: `Method not found: ${message.method}`},
+      error: { code: -32601, message: `Method not found: ${message.method}` },
     });
   }
 
@@ -832,6 +1515,7 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
         state.cancelReason = null;
         state.errorMessage = null;
         state.lastLinkStatus = null;
+        uiState = createDefaultPresentationUiState(card);
         render();
         return;
       }
@@ -876,6 +1560,17 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
         state.phase = state.card ? 'ready' : 'idle';
       }
       render();
+      return;
+    }
+
+    const pending = pendingRequests.get(message.id);
+    if (pending) {
+      pendingRequests.delete(message.id);
+      if ('error' in message) {
+        pending.reject(new Error(message.error.message || 'JSON-RPC request failed.'));
+      } else {
+        pending.resolve(message.result);
+      }
       return;
     }
 
@@ -937,9 +1632,12 @@ export function createPresentationAppClient(env: PresentationAppEnv): Presentati
     dispose: cleanup,
     openLink,
     reportSize: measureAndReportSize,
-    getState: () => ({...state}),
-    getHostContext: () => ({...hostContext}),
-    getHostCapabilities: () => ({...hostCapabilities}),
+    callServerTool,
+    sendMessage,
+    updateModelContext,
+    getState: () => ({ ...state }),
+    getHostContext: () => ({ ...hostContext }),
+    getHostCapabilities: () => ({ ...hostCapabilities }),
     isInitialized: () => initialized,
     isDisposed: () => disposed,
   };

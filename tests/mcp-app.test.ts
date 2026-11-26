@@ -9,6 +9,8 @@ import type { ObservationFacade } from '../server/facade.ts';
 import {
   buildPresentationAppDocument,
   buildPresentationCard,
+  enforceAppQueryResponseBudget,
+  MAX_PRESENTATION_PAYLOAD_BYTES,
   PRESENTATION_APP_MIME_TYPE,
   PRESENTATION_APP_RESOURCE_META,
   PRESENTATION_APP_URI,
@@ -54,9 +56,10 @@ async function connect(
   };
 }
 
-test('buildPresentationAppDocument escapes script/style closures and emits zero external assets', () => {
+test('buildPresentationAppDocument escapes script/style closures, includes color-scheme meta, and emits zero external assets', () => {
   const html = buildPresentationAppDocument('console.log("</script><!--hi-->");', 'body{content:"</style>"}');
   assert.match(html, /^<!doctype html>/i);
+  assert.match(html, /<meta name="color-scheme" content="light dark">/i);
   assert.match(html, /<main id="wb-mcp-app-root"/);
   assert.doesNotMatch(html, /<script[^>]+src=/i);
   assert.doesNotMatch(html, /<link[^>]+href=/i);
@@ -261,4 +264,174 @@ test('wb_gui_present returns non-secret presentationCard alongside admitted data
   } finally {
     await c.close();
   }
+});
+
+test('buildPresentationCard sanitizes rich globalLifecycle, artifact, semanticFlow, workspaceContext, capabilities, and caps payload <= 200 KiB', () => {
+  const card = buildPresentationCard({
+    title: 'Rich Spec',
+    url: 'http://127.0.0.1:4311/#wb=safe',
+    initialTab: 'flows',
+    focusedNodeId: 'node-1',
+    capabilities: {
+      interactiveQueries: true,
+      fullBrowserUrl: 'https://evil.example.invalid/steal',
+    },
+    globalLifecycle: {
+      workspaceId: 'wb-alpha',
+      stage: 'executing',
+      blockingOpenQuestions: 1,
+      blockedTasksCount: 0,
+      reviewingCount: 0,
+      inFlightCount: 1,
+      activeTaskPlansCount: 0,
+      attentionItems: [
+        {
+          id: 'spec-1',
+          title: 'Spec wb_session=topsecretvalue',
+          family: 'specification',
+          stage: 'executing',
+          blockingOpenQuestions: 1,
+          stageCounts: { total: 1, planned: 0, inProgress: 1, completed: 0, blocked: 0, accepted: 0 },
+          reason: 'Look at Bearer abcdef1234567890',
+        },
+      ],
+    },
+    artifact: {
+      id: 'spec-1',
+      title: 'Spec 1',
+      family: 'specification',
+      status: 'verified',
+      lifecycle: 'active',
+      purpose: 'Never leak credentials.yaml',
+      obligations: Array.from({ length: 120 }, (_, i) => ({
+        id: `OBL-${i}`,
+        kind: 'requirement' as const,
+        text: `Requirement ${i} ${'x'.repeat(250)}`,
+      })),
+    },
+    semanticFlow: {
+      mode: 'model',
+      title: 'Model wb_session=abc12345',
+      availability: 'available',
+      nodes: [
+        { id: 'n1', title: 'Node 1', kind: 'capability', summary: 'Bearer token987654321' },
+      ],
+      edges: [],
+    },
+    workspaceContext: {
+      workspaceId: 'wb-alpha',
+      agendas: [],
+      sprints: [],
+      notes: [{ id: 'n1', title: 'Note', status: 'active', tags: [], summary: 'Avoid credentials.yaml' }],
+      repositories: [{ id: 'member', available: true, branch: 'main' }],
+    },
+  });
+
+  const serialized = JSON.stringify(card);
+  assert.doesNotMatch(serialized, /topsecretvalue|abcdef1234567890|credentials\.yaml|abc12345|token987654321|evil\.example/);
+  assert.equal(card.initialTab, 'flows');
+  assert.equal(card.focusedNodeId, 'node-1');
+  assert.equal(card.capabilities?.interactiveQueries, true);
+  assert.equal(card.capabilities?.fullBrowserUrl, undefined);
+  assert.ok(Buffer.byteLength(serialized, 'utf8') <= 200 * 1024);
+  assert.ok((card.artifact?.obligations?.length ?? 0) <= 80);
+
+  const safeBrowserCard = buildPresentationCard({
+    title: 'Loopback Cap',
+    capabilities: {
+      interactiveQueries: true,
+      fullBrowserUrl: 'http://localhost:4311/#wb=ok',
+    },
+  });
+  assert.equal(safeBrowserCard.capabilities?.fullBrowserUrl, 'http://localhost:4311/#wb=ok');
+});
+
+test('enforceAppQueryResponseBudget caps oversized responses across all 4 wb_gui_app_query operations <= 200 KiB', () => {
+  const bigPad = 'x'.repeat(2800);
+  const bigNodes = Array.from({ length: 120 }, (_, i) => ({
+    id: `node-${i}`,
+    title: `Node ${i}`,
+    kind: 'capability',
+    summary: bigPad,
+  }));
+  const bigFlow = {
+    mode: 'model' as const,
+    title: 'Huge Flow',
+    availability: 'available' as const,
+    nodes: bigNodes,
+    edges: bigNodes.slice(1).map((n, i) => ({
+      id: `e-${i}`,
+      sourceId: 'node-0',
+      targetId: n.id,
+      kind: 'dependency',
+      label: 'rel',
+    })),
+  };
+  const globalLifecycle = {
+    workspaceId: 'wb-alpha',
+    workspaceSlug: 'alpha',
+    stage: 'settled' as const,
+    blockingOpenQuestions: 0,
+    blockedTasksCount: 0,
+    reviewingCount: 0,
+    inFlightCount: 0,
+    activeTaskPlansCount: 0,
+  };
+  const bigContext = {
+    workspaceId: 'wb-alpha',
+    agendas: Array.from({ length: 40 }, (_, i) => ({ id: `ag-${i}`, title: `Agenda ${i}`, status: 'active', summary: bigPad })),
+    sprints: [],
+    notes: Array.from({ length: 60 }, (_, i) => ({ id: `note-${i}`, title: `Note ${i}`, status: 'accepted', tags: ['tag'], summary: bigPad })),
+    repositories: Array.from({ length: 30 }, (_, i) => ({ id: `repo-${i}`, available: true, latestCommitSubject: bigPad })),
+  };
+
+  const flowRes = enforceAppQueryResponseBudget({ ok: true, operation: 'semantic_flow', semanticFlow: bigFlow });
+  assert.ok(Buffer.byteLength(JSON.stringify(flowRes), 'utf8') <= MAX_PRESENTATION_PAYLOAD_BYTES);
+
+  const ctxRes = enforceAppQueryResponseBudget({ ok: true, operation: 'workspace_context', workspaceContext: bigContext });
+  assert.ok(Buffer.byteLength(JSON.stringify(ctxRes), 'utf8') <= MAX_PRESENTATION_PAYLOAD_BYTES);
+
+  const bigArtifact = {
+    id: 'spec-huge',
+    title: 'Huge Spec',
+    family: 'specification' as const,
+    status: 'settled',
+    lifecycle: 'active',
+    purpose: bigPad,
+    businessFlow: bigFlow,
+    implementationFlow: bigFlow,
+    obligations: Array.from({ length: 120 }, (_, i) => ({
+      id: `OB-${i}`,
+      kind: 'requirement' as const,
+      text: bigPad,
+    })),
+  };
+  const smallCardWithinBudget = buildPresentationCard({
+    title: 'Huge Spec',
+    workspaceId: 'wb-alpha',
+    globalLifecycle,
+  });
+  const detailRes = enforceAppQueryResponseBudget({
+    ok: true,
+    operation: 'artifact_detail',
+    card: smallCardWithinBudget,
+    artifact: bigArtifact,
+    globalLifecycle,
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(detailRes), 'utf8') <= MAX_PRESENTATION_PAYLOAD_BYTES);
+  assert.equal(detailRes.artifact?.id, 'spec-huge');
+
+  const overviewCard = buildPresentationCard({
+    title: 'Overview',
+    workspaceId: 'wb-alpha',
+    workspaceContext: bigContext,
+  });
+  const overviewRes = enforceAppQueryResponseBudget({
+    ok: true,
+    operation: 'workspace_overview',
+    card: overviewCard,
+    workspaceContext: bigContext,
+    globalLifecycle,
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(overviewRes), 'utf8') <= MAX_PRESENTATION_PAYLOAD_BYTES);
 });

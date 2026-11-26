@@ -32,10 +32,14 @@ function assertContinueReminder(parsed: Record<string, unknown>): void {
   assert.equal(parsed.decision, 'continue');
   const reason = typeof parsed.reason === 'string' ? parsed.reason : '';
   assert.match(reason, /WorkBundle GUI reminder/i);
-  assert.match(reason, /wb_gui_present/);
-  assert.match(reason, /\/p\/:channelId/);
+  assert.match(reason, /wb_gui_open_presentation_pane/);
   assert.match(reason, /aux_pane/);
+  assert.match(reason, /wb_gui_present/);
+  assert.match(reason, /channelMode:\s*"pane"/);
+  assert.match(reason, /--grant-local-auto-present/);
   assert.match(reason, /unavailable/i);
+  assert.match(reason, /without retrying/i);
+  assert.doesNotMatch(reason, /AUTO_PRESENT_GRANT_REQUIRED|PAGE_HANDLE_REQUIRED/);
 }
 
 test('hooks.json follows Antigravity Stop hook schema and references local reminder script', async () => {
