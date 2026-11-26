@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MAX_STDIN_BYTES = 65536;
 const MAX_TRANSCRIPT_TAIL_BYTES = 524288;
+const MAX_SESSION_FILE_BYTES = 1024;
+const SESSION_FILE_PATTERN = /^\d+\.json$/;
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 
 export const REMINDER_MESSAGE =
   'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_present with channelMode: "auto" (calling wb_gui_ensure_runtime first if RUNTIME_UNAVAILABLE; if CHANNEL_NOT_OPEN, open data.url /p/:channelId#wb=... in the side-browser or system browser and let sign-in redirect). If unavailable, conclude briefly without retrying.';
@@ -295,6 +300,220 @@ function collectSignalText(payload) {
   return parts.join('\n').slice(0, 4096);
 }
 
+function resolveMcpSessionsDir() {
+  const override = process.env.WB_GUI_MCP_SESSIONS_DIR?.trim();
+  if (override) {
+    return resolve(override);
+  }
+  if (process.env.WB_GUI_ISOLATED_TEST === '1' && process.env.WB_GUI_TEST_RUNTIME_ROOT) {
+    return join(process.env.WB_GUI_TEST_RUNTIME_ROOT, 'mcp-sessions');
+  }
+  if (process.platform === 'win32') {
+    return join(homedir(), '.work-bundle-gui', 'mcp-sessions');
+  }
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library/Application Support/work-bundle-gui/mcp-sessions');
+  }
+  return join(homedir(), '.local/state/work-bundle-gui/mcp-sessions');
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
+function readSmallRegularJson(filePath, maxBytes) {
+  let fd;
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size === 0 || stat.size > maxBytes) {
+      return null;
+    }
+    if (process.platform !== 'win32' && stat.uid !== process.getuid?.()) {
+      return null;
+    }
+    fd = openSync(filePath, constants.O_RDONLY | NOFOLLOW);
+    const raw = readFileSync(fd, 'utf8');
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+function readEnabledHostPids(sessionsDir) {
+  const hostPids = new Set();
+  try {
+    const dirStat = lstatSync(sessionsDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return hostPids;
+    }
+    if (process.platform !== 'win32' && dirStat.uid !== process.getuid?.()) {
+      return hostPids;
+    }
+    const entries = readdirSync(sessionsDir).filter((name) => SESSION_FILE_PATTERN.test(name)).slice(0, 64);
+    for (const name of entries) {
+      const expectedPid = Number(name.slice(0, -5));
+      if (!Number.isInteger(expectedPid) || expectedPid <= 0) {
+        continue;
+      }
+      const record = readSmallRegularJson(join(sessionsDir, name), MAX_SESSION_FILE_BYTES);
+      if (
+        !record ||
+        record.schema_version !== 1 ||
+        record.pid !== expectedPid ||
+        !Number.isInteger(record.host_pid) ||
+        record.host_pid <= 0
+      ) {
+        continue;
+      }
+      if (
+        record.grants?.read !== true ||
+        record.grants?.present !== true ||
+        record.grants?.auto_present !== true
+      ) {
+        continue;
+      }
+      if (isPidAlive(record.pid)) {
+        hostPids.add(record.host_pid);
+      }
+    }
+  } catch {
+    return new Set();
+  }
+  return hostPids;
+}
+
+function ancestorPidsAfterDirectParent(startPid, maxExtraHops = 3) {
+  const ancestors = [];
+  if (!Number.isInteger(startPid) || startPid <= 1) {
+    return ancestors;
+  }
+  try {
+    if (process.platform === 'win32') {
+      const ps = `$p=${startPid};$out=@();for($i=0;$i -lt ${maxExtraHops};$i++){$w=Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction SilentlyContinue;if(-not $w -or $w.ParentProcessId -le 0 -or $w.ParentProcessId -eq $p){break};$p=[int]$w.ParentProcessId;$out+=$p};$out -join ','`;
+      const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const stdout = execFileSync(
+        powershell,
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps],
+        { encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      for (const token of stdout.trim().split(',')) {
+        const pid = Number(token.trim());
+        if (Number.isInteger(pid) && pid > 0) {
+          ancestors.push(pid);
+        }
+      }
+      return ancestors;
+    }
+
+    let current = startPid;
+    for (let hop = 0; hop < maxExtraHops; hop += 1) {
+      let ppid = 0;
+      if (process.platform === 'linux') {
+        const statText = readFileSync(`/proc/${current}/stat`, 'utf8');
+        const rparen = statText.lastIndexOf(') ');
+        if (rparen === -1) {
+          break;
+        }
+        ppid = Number(statText.slice(rparen + 2).trim().split(/\s+/)[1]);
+      } else {
+        const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(current)], {
+          encoding: 'utf8',
+          timeout: 500,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        ppid = Number(out.trim());
+      }
+      if (!Number.isInteger(ppid) || ppid <= 1 || ppid === current) {
+        break;
+      }
+      ancestors.push(ppid);
+      current = ppid;
+    }
+  } catch {
+    return ancestors;
+  }
+  return ancestors;
+}
+
+function isPresentationFeatureEnabled() {
+  const enabledHostPids = readEnabledHostPids(resolveMcpSessionsDir());
+  if (enabledHostPids.size === 0) {
+    return false;
+  }
+  const directParent = process.ppid;
+  if (!Number.isInteger(directParent) || directParent <= 0) {
+    return false;
+  }
+  if (enabledHostPids.has(directParent)) {
+    return true;
+  }
+  for (const ancestorPid of ancestorPidsAfterDirectParent(directParent, 3)) {
+    if (enabledHostPids.has(ancestorPid)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasWorkBundleWorkspaceMarker(startPath) {
+  if (typeof startPath !== 'string' || startPath.trim() === '') {
+    return false;
+  }
+  try {
+    let cursor = resolve(startPath.trim());
+    for (let depth = 0; depth < 16; depth += 1) {
+      try {
+        const stat = lstatSync(join(cursor, '.work-bundle', 'project.yaml'));
+        if (stat.isFile() && !stat.isSymbolicLink()) {
+          return true;
+        }
+      } catch {
+        // Walk upward
+      }
+      const parent = dirname(cursor);
+      if (parent === cursor) {
+        break;
+      }
+      cursor = parent;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isWorkBundleContext(payload, signal) {
+  if (hasOrchMilestoneCommand(signal) || ORCHESTRATION_PATH_PATTERN.test(signal)) {
+    return true;
+  }
+  const candidates = [];
+  if (typeof payload.cwd === 'string') {
+    candidates.push(payload.cwd);
+  }
+  if (Array.isArray(payload.workspacePaths)) {
+    for (const item of payload.workspacePaths.slice(0, 16)) {
+      if (typeof item === 'string') {
+        candidates.push(item);
+      }
+    }
+  }
+  return candidates.some((candidate) => hasWorkBundleWorkspaceMarker(candidate));
+}
+
 export function buildHookResponse(rawInput) {
   if (typeof rawInput !== 'string' || rawInput.trim() === '') {
     return {};
@@ -327,18 +546,23 @@ export function buildHookResponse(rawInput) {
   }
 
   if (typeof payload.transcriptPath === 'string' && payload.transcriptPath.trim() !== '') {
-    return hasUnpresentedMilestoneInTranscript(payload.transcriptPath.trim())
+    if (!hasUnpresentedMilestoneInTranscript(payload.transcriptPath.trim())) {
+      return { decision: '' };
+    }
+    return isPresentationFeatureEnabled()
       ? { decision: 'continue', reason: REMINDER_MESSAGE }
       : { decision: '' };
   }
 
   const signal = collectSignalText(payload);
-  if (
-    !signal ||
-    (!hasOrchMilestoneCommand(signal) &&
-      !ORCHESTRATION_PATH_PATTERN.test(signal) &&
-      !PROSE_MILESTONE_PATTERN.test(signal))
-  ) {
+  if (!signal) {
+    return { decision: '' };
+  }
+  const milestoneMatched =
+    hasOrchMilestoneCommand(signal) ||
+    ORCHESTRATION_PATH_PATTERN.test(signal) ||
+    (isWorkBundleContext(payload, signal) && PROSE_MILESTONE_PATTERN.test(signal));
+  if (!milestoneMatched || !isPresentationFeatureEnabled()) {
     return { decision: '' };
   }
   return { decision: 'continue', reason: REMINDER_MESSAGE };

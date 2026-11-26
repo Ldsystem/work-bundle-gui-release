@@ -16,6 +16,8 @@ When an agent finishes a turn (`hookEventName: "Stop"` with `terminationReason: 
 
 ## Boundaries
 
-- **Single-shot loop guard**: Always exits `0`, honors `continuationActive === true`, and triggers at most one continuation per user turn.
-- **Read-only & offline**: Reads only bounded stdin JSON (`<= 64 KiB`) and a bounded regular-file `transcriptPath` tail (`<= 512 KiB`), emits bounded stdout JSON (`<= 512` bytes), makes zero network calls, performs zero filesystem or workspace mutations, and never reads credentials.
+- **Live host-PID grant guard**: Only triggers when a live `wb_gui` stdio `mcp.js` process sharing this harness ancestry (`host_pid` in its non-secret `mcp-sessions/<pid>.json` lease) holds `--grant-local-read`, `--grant-local-present`, and `--grant-local-auto-present`. Absent/stale leases, other host clients, or missing grants fail silently (`{"decision":""}`, exit `0`) without probing client config files.
+- **WorkBundle workspace fallback guard**: Without `transcriptPath`, prose milestone phrases trigger only when `cwd` or `workspacePaths` belongs to a WorkBundle workspace (`.work-bundle/project.yaml`), or when explicit `orch.py` / `.work-bundle/orchestration/` signals appear.
+- **Single-shot loop guard**: Always exits `0`, honors `continuationActive === true` plus prior transcript `WorkBundle GUI reminder:` system messages, and triggers at most one continuation per milestone.
+- **Read-only & offline**: Reads only bounded stdin JSON (`<= 64 KiB`), a bounded regular-file `transcriptPath` tail (`<= 512 KiB`), and non-secret `mcp-sessions/*.json` capability leases (`<= 1 KiB`), emits bounded stdout JSON (`<= 512` bytes), makes zero network calls, performs zero workspace mutations, and never reads credentials or host client configs.
 - **Core independence**: `work-bundle-main` orchestration, rules, and tests operate identically when this hook is absent or disabled.

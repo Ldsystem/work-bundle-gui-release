@@ -1,6 +1,7 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,13 +10,56 @@ const hookDir = resolve('hooks/antigravity');
 const hooksJsonPath = join(hookDir, 'hooks.json');
 const scriptPath = join(hookDir, 'remind-presentation.mjs');
 
-function runHook(stdin: string): { stdout: string; parsed: Record<string, unknown> } {
-  const stdout = execFileSync(process.execPath, [scriptPath], {
-    cwd: hookDir,
-    input: stdin,
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+const isolatedEnvRoot = mkdtempSync(join(tmpdir(), 'wb-hook-isolated-'));
+const defaultEnabledSessionsDir = join(isolatedEnvRoot, 'enabled-sessions');
+const missingSessionsDir = join(isolatedEnvRoot, 'missing-sessions');
+const defaultWbWorkspaceDir = join(isolatedEnvRoot, 'wb-workspace');
+const nonWbDir = join(isolatedEnvRoot, 'plain-repo');
+mkdirSync(defaultEnabledSessionsDir, { recursive: true });
+writeFileSync(
+  join(defaultEnabledSessionsDir, `${process.pid}.json`),
+  `${JSON.stringify({
+    schema_version: 1,
+    pid: process.pid,
+    host_pid: process.pid,
+    grants: { read: true, start: true, present: true, auto_present: true },
+  })}\n`,
+);
+mkdirSync(join(defaultWbWorkspaceDir, '.work-bundle'), { recursive: true });
+writeFileSync(join(defaultWbWorkspaceDir, '.work-bundle', 'project.yaml'), 'metadata_version: 4\n');
+mkdirSync(join(defaultWbWorkspaceDir, 'nested', 'member'), { recursive: true });
+mkdirSync(nonWbDir, { recursive: true });
+after(() => rmSync(isolatedEnvRoot, { recursive: true, force: true }));
+
+function runHook(
+  stdin: string,
+  options: { sessionsDir?: string | null; shellWrap?: boolean } = {},
+): { stdout: string; parsed: Record<string, unknown> } {
+  const sessionsDir = options.sessionsDir === null ? missingSessionsDir : (options.sessionsDir ?? defaultEnabledSessionsDir);
+  const env = { ...process.env, WB_GUI_MCP_SESSIONS_DIR: sessionsDir };
+  const stdout = options.shellWrap
+    ? process.platform === 'win32'
+      ? execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', `"${process.execPath}" "${scriptPath}"`], {
+          cwd: hookDir,
+          env,
+          input: stdin,
+          encoding: 'utf8',
+          timeout: 5000,
+        })
+      : execFileSync('/bin/sh', ['-c', `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`], {
+          cwd: hookDir,
+          env,
+          input: stdin,
+          encoding: 'utf8',
+          timeout: 5000,
+        })
+    : execFileSync(process.execPath, [scriptPath], {
+        cwd: hookDir,
+        env,
+        input: stdin,
+        encoding: 'utf8',
+        timeout: 5000,
+      });
   assert.ok(Buffer.byteLength(stdout, 'utf8') <= 512, `bounded output expected, got ${stdout.length} bytes`);
   const parsed = JSON.parse(stdout) as Record<string, unknown>;
   assert.equal(typeof parsed, 'object');
@@ -325,6 +369,22 @@ test('Stop fallback path (no transcriptPath) handles legacy signals and stays qu
       hookEventName: 'Stop',
       terminationReason: 'NO_TOOL_CALL',
       continuationActive: false,
+      cwd: defaultWbWorkspaceDir,
+      lastUserInput: 'Please finalize and verify the implementation plan',
+    },
+    {
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      cwd: join(defaultWbWorkspaceDir, 'nested', 'member'),
+      lastUserInput: 'Please finalize and verify the implementation plan',
+    },
+    {
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      cwd: nonWbDir,
+      workspacePaths: [defaultWbWorkspaceDir],
       lastUserInput: 'Please finalize and verify the implementation plan',
     },
     {
@@ -475,6 +535,82 @@ test('Stop ignores orch.py guide commands and suppresses repeat Stop reminders a
     assertContinueReminder(
       runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', transcriptPath: newMilestoneAfterReminder })).parsed,
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Stop fails silently when host-PID auto-present MCP lease is absent, mismatched, stale, or ungranted, and matches 2-hop shell ancestors', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-hook-host-lease-'));
+  try {
+    const milestoneTranscript = join(dir, 'milestone.jsonl');
+    await writeFile(
+      milestoneTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Finalize spec' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-1 --status qualified') } },
+          ],
+        },
+      ]),
+    );
+    const stopPayload = JSON.stringify({
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      transcriptPath: milestoneTranscript,
+    });
+
+    // Missing/empty sessions dir -> fail silent
+    assert.deepEqual(runHook(stopPayload, { sessionsDir: null }).parsed, { decision: '' });
+    const emptyDir = join(dir, 'empty');
+    mkdirSync(emptyDir);
+    assert.deepEqual(runHook(stopPayload, { sessionsDir: emptyDir }).parsed, { decision: '' });
+
+    // Matching host_pid without auto_present -> fail silent
+    const ungrantedDir = join(dir, 'ungranted');
+    mkdirSync(ungrantedDir);
+    await writeFile(
+      join(ungrantedDir, `${process.pid}.json`),
+      JSON.stringify({ schema_version: 1, pid: process.pid, host_pid: process.pid, grants: { read: true, start: true, present: true, auto_present: false } }),
+    );
+    assert.deepEqual(runHook(stopPayload, { sessionsDir: ungrantedDir }).parsed, { decision: '' });
+
+    // Different host_pid (e.g. another client running) -> fail silent
+    const otherHostDir = join(dir, 'other-host');
+    mkdirSync(otherHostDir);
+    await writeFile(
+      join(otherHostDir, `${process.pid}.json`),
+      JSON.stringify({ schema_version: 1, pid: process.pid, host_pid: process.pid + 99999, grants: { read: true, start: true, present: true, auto_present: true } }),
+    );
+    assert.deepEqual(runHook(stopPayload, { sessionsDir: otherHostDir }).parsed, { decision: '' });
+
+    // Dead PID lease -> fail silent
+    const dead = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf8' });
+    assert.ok(dead.pid && dead.pid > 0);
+    const staleDir = join(dir, 'stale');
+    mkdirSync(staleDir);
+    await writeFile(
+      join(staleDir, `${dead.pid}.json`),
+      JSON.stringify({ schema_version: 1, pid: dead.pid, host_pid: process.pid, grants: { read: true, start: true, present: true, auto_present: true } }),
+    );
+    assert.deepEqual(runHook(stopPayload, { sessionsDir: staleDir }).parsed, { decision: '' });
+
+    // 2-hop shell wrapper (`sh -c` / `cmd /c`) matches grandparent host_pid
+    assertContinueReminder(runHook(stopPayload, { shellWrap: true }).parsed);
+
+    // No-transcript prose fallback ignores non-WorkBundle workspaces cleanly
+    const nonWbProse = JSON.stringify({
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      cwd: nonWbDir,
+      lastUserInput: 'Please finalize and verify the implementation plan',
+    });
+    assert.deepEqual(runHook(nonWbProse).parsed, { decision: '' });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
