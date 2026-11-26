@@ -350,6 +350,8 @@ test('Stop fallback path (no transcriptPath) handles legacy signals and stays qu
   for (const cmd of [
     'uv run --python 3.13 --script scripts/orch.py list-plans',
     'uv run --python 3.13 --script scripts/orch.py list-agendas',
+    'uv run --offline --no-project --python 3.13 --script work-bundle-main/scripts/orch.py guide write-phase',
+    'uv run --python 3.13 --script scripts/orch.py --workspace-root /tmp guide write-spec',
   ]) {
     const readOnly = runHook(
       JSON.stringify({
@@ -363,5 +365,117 @@ test('Stop fallback path (no transcriptPath) handles legacy signals and stays qu
       }),
     );
     assert.deepEqual(readOnly.parsed, { decision: '' });
+  }
+});
+
+test('Stop ignores orch.py guide commands and suppresses repeat Stop reminders already logged in transcriptPath', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-hook-guide-repeat-'));
+  try {
+    const guideTranscript = join(dir, 'guide.jsonl');
+    await writeFile(
+      guideTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Inspect phase contract' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            {
+              name: 'run_command',
+              args: {
+                CommandLine: JSON.stringify(
+                  'uv run --offline --no-project --python 3.13 --script work-bundle-main/scripts/orch.py guide write-phase',
+                ),
+              },
+            },
+          ],
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: guideTranscript })).parsed,
+      { decision: '' },
+    );
+
+    const flaggedPhaseTranscript = join(dir, 'flagged-phase.jsonl');
+    await writeFile(
+      flaggedPhaseTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Write phase' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            {
+              name: 'run_command',
+              args: {
+                CommandLine: JSON.stringify(
+                  'uv run --python 3.13 --script scripts/orch.py --workspace-root /tmp write-phase --plan-id p1',
+                ),
+              },
+            },
+          ],
+        },
+      ]),
+    );
+    assertContinueReminder(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: flaggedPhaseTranscript })).parsed,
+    );
+
+    const alreadyRemindedTranscript = join(dir, 'reminded.jsonl');
+    await writeFile(
+      alreadyRemindedTranscript,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Create plan' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-plan --id plan-1') } },
+          ],
+        },
+        {
+          step_index: 3,
+          type: 'SYSTEM_MESSAGE',
+          content: `Stop hook blocked termination: ${'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it.'}`,
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', transcriptPath: alreadyRemindedTranscript })).parsed,
+      { decision: '' },
+    );
+
+    const newMilestoneAfterReminder = join(dir, 'reminded-then-new.jsonl');
+    await writeFile(
+      newMilestoneAfterReminder,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Create plan and task' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-plan --id plan-1') } },
+          ],
+        },
+        {
+          step_index: 3,
+          type: 'SYSTEM_MESSAGE',
+          content: 'Stop hook blocked termination: WorkBundle GUI reminder: an orchestration milestone occurred without presenting it.',
+        },
+        {
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-task --id task-1') } },
+          ],
+        },
+      ]),
+    );
+    assertContinueReminder(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', transcriptPath: newMilestoneAfterReminder })).parsed,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

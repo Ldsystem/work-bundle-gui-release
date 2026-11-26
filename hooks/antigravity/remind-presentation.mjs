@@ -9,7 +9,7 @@ const MAX_TRANSCRIPT_TAIL_BYTES = 524288;
 export const REMINDER_MESSAGE =
   'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_present with channelMode: "auto" (calling wb_gui_ensure_runtime first if RUNTIME_UNAVAILABLE; if CHANNEL_NOT_OPEN, open data.url /p/:channelId#wb=... in the side-browser or system browser and let sign-in redirect). If unavailable, conclude briefly without retrying.';
 
-const ORCH_MILESTONE_SUBCOMMANDS = [
+const ORCH_MILESTONE_SUBCOMMANDS = new Set([
   'write-spec',
   'set-spec-status',
   'write-outline',
@@ -31,21 +31,85 @@ const ORCH_MILESTONE_SUBCOMMANDS = [
   'write-accepted-task-result',
   'write-final-workflow-review',
   'finalize-reviewed-plan',
-].join('|');
+]);
 
-const ORCH_COMMAND_PATTERN = new RegExp(
-  `(?:^|[\\s/\\\\"'])orch\\.py\\b[^\\n]{0,200}\\b(?:${ORCH_MILESTONE_SUBCOMMANDS})\\b`,
-  'i',
-);
+const ORCH_GLOBAL_VALUE_FLAGS = new Set([
+  '--project-root',
+  '--workspace-root',
+  '--config-root',
+  '--workspace-id',
+  '--execution-id',
+  '--repository-id',
+  '--execution-runtime-root',
+]);
+
+function tokenizeShellSegment(segment) {
+  const tokens = [];
+  let current = '';
+  let quote = '';
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = '';
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function hasOrchMilestoneCommand(text) {
+  if (typeof text !== 'string' || !text.includes('orch.py')) {
+    return false;
+  }
+  for (const segment of text.split(/(?:&&|\|\||[;\n|])/)) {
+    const tokens = tokenizeShellSegment(segment);
+    for (let i = 0; i < tokens.length; i += 1) {
+      const normalized = tokens[i].replace(/\\/g, '/').toLowerCase();
+      if (normalized !== 'orch.py' && !normalized.endsWith('/orch.py')) {
+        continue;
+      }
+      let j = i + 1;
+      while (j < tokens.length) {
+        const tok = tokens[j];
+        if (!tok.startsWith('-')) {
+          if (ORCH_MILESTONE_SUBCOMMANDS.has(tok.toLowerCase())) {
+            return true;
+          }
+          break;
+        }
+        const eqIdx = tok.indexOf('=');
+        const flagName = (eqIdx >= 0 ? tok.slice(0, eqIdx) : tok).toLowerCase();
+        j += eqIdx < 0 && ORCH_GLOBAL_VALUE_FLAGS.has(flagName) ? 2 : 1;
+      }
+    }
+  }
+  return false;
+}
 
 const ORCHESTRATION_PATH_PATTERN =
   /\.work-bundle[\\/]orchestration[\\/](?:specs?|outlines?|plans?|task-plans?|agendas?|sprints?|reviews?|handoffs?|results?|docs)[\\/]/i;
 
-const MILESTONE_PATTERNS = [
-  ORCH_COMMAND_PATTERN,
-  ORCHESTRATION_PATH_PATTERN,
-  /\b(?:create|created|settle|settled|verify|verified|finalize|finalized|approve|approved|complete|completed)\b[^\n]{0,40}\b(?:spec|specification|outline|plan|agenda|sprint|phase|task|review|milestone)\b/i,
-];
+const PROSE_MILESTONE_PATTERN =
+  /\b(?:create|created|settle|settled|verify|verified|finalize|finalized|approve|approved|complete|completed)\b[^\n]{0,40}\b(?:spec|specification|outline|plan|agenda|sprint|phase|task|review|milestone)\b/i;
 
 const PRESENTATION_TOOL_PATTERN = /(?:^|_)wb_gui_present$/;
 const EXACT_PRESENTATION_TOOL_PATTERN = /^wb_gui_present$/;
@@ -93,7 +157,7 @@ function isPresentationToolCall(toolName, args) {
 function isMilestoneToolCall(toolName, args) {
   if (toolName === 'run_command') {
     const cmd = unwrapArgString(args.CommandLine ?? args.command);
-    return cmd !== '' && ORCH_COMMAND_PATTERN.test(cmd);
+    return hasOrchMilestoneCommand(cmd);
   }
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const targetPath = unwrapArgString(args.Path ?? args.TargetFile ?? args.path);
@@ -173,7 +237,17 @@ function hasUnpresentedMilestoneInTranscript(transcriptPath) {
   let opSeq = 0;
   let lastMilestoneSeq = -1;
   let lastPresentSeq = -1;
+  let lastReminderSeq = -1;
   for (let i = lastUserInputIdx + 1; i < entries.length; i += 1) {
+    if (
+      entries[i]?.type === 'SYSTEM_MESSAGE' &&
+      typeof entries[i]?.content === 'string' &&
+      entries[i].content.includes('WorkBundle GUI reminder:')
+    ) {
+      lastReminderSeq = opSeq;
+      opSeq += 1;
+      continue;
+    }
     const toolCalls = entries[i]?.tool_calls;
     if (!Array.isArray(toolCalls)) {
       continue;
@@ -193,7 +267,11 @@ function hasUnpresentedMilestoneInTranscript(transcriptPath) {
       opSeq += 1;
     }
   }
-  return lastMilestoneSeq >= 0 && lastPresentSeq < lastMilestoneSeq;
+  return (
+    lastMilestoneSeq >= 0 &&
+    lastPresentSeq < lastMilestoneSeq &&
+    lastReminderSeq < lastMilestoneSeq
+  );
 }
 
 function collectSignalText(payload) {
@@ -255,7 +333,12 @@ export function buildHookResponse(rawInput) {
   }
 
   const signal = collectSignalText(payload);
-  if (!signal || !MILESTONE_PATTERNS.some((pattern) => pattern.test(signal))) {
+  if (
+    !signal ||
+    (!hasOrchMilestoneCommand(signal) &&
+      !ORCHESTRATION_PATH_PATTERN.test(signal) &&
+      !PROSE_MILESTONE_PATTERN.test(signal))
+  ) {
     return { decision: '' };
   }
   return { decision: 'continue', reason: REMINDER_MESSAGE };
