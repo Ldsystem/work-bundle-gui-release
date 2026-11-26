@@ -3,9 +3,7 @@ import { McpServer, type ToolCallback, type ServerContext } from '@modelcontextp
 import * as z from 'zod/v4';
 import type { ObservationFacade } from './facade.ts';
 import {
-  artifactIdSelectorSchema,
   presentationInputSchema,
-  type AnyPresentationData,
   type PresentationInput,
   type PresentationData,
   type PresentationDelivery,
@@ -17,16 +15,6 @@ import { INVOCATION_INSTANT, invocationInstant } from '../shared/invocation-rang
 import type { RuntimeHandle } from '../shared/runtime.ts';
 import { repositoryQuerySchema, repositoryReasons } from '../shared/repository.ts';
 import { interactionId, publicReferenceInput, type InteractionRequest } from '../shared/interaction.ts';
-import { encodeSelection, sectionAnchorSchema, workspaceViewSchema } from '../shared/navigation.ts';
-import {
-  buildPresentationCardFromResult,
-  PRESENTATION_APP_URI,
-  PRESENTATION_PANE_META,
-  PRESENTATION_TOOL_META,
-  registerPresentationAppResource,
-} from './mcp-app.ts';
-import { buildPanePayload, handleAppQuery } from './mcp-app-data.ts';
-import type { AppQueryRequest } from '../src/mcp-app/types.ts';
 
 const workspaceId = z
   .string({ error: 'INVALID_ARGUMENTS: workspaceId must be a non-empty string' })
@@ -147,15 +135,15 @@ safeCodes.add('AUTO_PRESENT_GRANT_REQUIRED');
 
 const PRESENTATION_HINTS: Record<string, string> = {
   AUTO_PRESENT_GRANT_REQUIRED:
-    'Auto-present requires --grant-local-auto-present. Use channelMode: "pane" to render inside the MCP App pane, or pass a paired pageHandle.',
+    'Auto-present requires --grant-local-auto-present (paired with --grant-local-present), or pass a paired pageHandle.',
   PAGE_HANDLE_REQUIRED:
-    'Pass an approved pageHandle from wb_gui_get_attachment, or use channelMode: "pane" (or channelMode: "auto" when granted).',
+    'Pass channelMode: "auto" for the dedicated /p/:channelId channel, or pass an approved pageHandle from wb_gui_get_attachment.',
   PRESENTATION_GRANT_REQUIRED:
-    'Presentation mutations require --grant-local-present. Use wb_gui_open_presentation_pane for read-only pane presentation.',
+    'Presentation mutations require --grant-local-present.',
   PRESENTATION_EXPIRED:
     'The presentation admission or publish deadline expired before delivery completed; retry the request.',
   RUNTIME_UNAVAILABLE:
-    'The local WorkBundle HTTP GUI runtime is not running. Use channelMode: "pane" for runtime-free pane rendering, or start it with wb_gui_ensure_runtime.',
+    'The local WorkBundle HTTP GUI runtime is not running. Start it with wb_gui_ensure_runtime and retry wb_gui_present.',
   PRESENTATION_CANCELLED:
     'The presentation request was cancelled before delivery completed.',
   WORKSPACE_UNAVAILABLE:
@@ -209,133 +197,6 @@ class PresentationFailure extends Error {
   }
 }
 
-const openPaneSchema = z
-  .strictObject(
-    {
-      workspaceId: workspaceId.optional(),
-      view: workspaceViewSchema.optional(),
-      section: sectionAnchorSchema.optional(),
-      recordKey: recordKey.optional(),
-      specificationId: artifactIdSelectorSchema.optional(),
-      planId: artifactIdSelectorSchema.optional(),
-      taskId: artifactIdSelectorSchema.optional(),
-      modelId: modelId.optional(),
-      nodeId: nodeId.optional(),
-      flowView: flowView.optional(),
-    },
-    { error: 'INVALID_ARGUMENTS: unrecognized or malformed presentation pane parameter' },
-  )
-  .superRefine((args, ctx) => {
-    const primaryKeys = [args.recordKey, args.specificationId, args.planId, args.taskId].filter(
-      v => v !== undefined,
-    );
-    if (primaryKeys.length > 1) {
-      ctx.addIssue({
-        code: 'custom',
-        message:
-          'INVALID_ARGUMENTS: pass at most one primary artifact selector (recordKey, specificationId, planId, or taskId)',
-      });
-    }
-    const hasArtifact = primaryKeys.length > 0;
-    if (args.modelId !== undefined) {
-      if (hasArtifact || args.flowView !== undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'INVALID_ARGUMENTS: modelId cannot be combined with artifact selectors or flowView',
-        });
-      }
-      if (args.view !== undefined && args.view !== 'flows') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'INVALID_ARGUMENTS: modelId requires view "flows" when view is specified',
-        });
-      }
-    }
-    if (args.flowView !== undefined) {
-      if (!hasArtifact) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'INVALID_ARGUMENTS: flowView requires a primary artifact selector (recordKey, specificationId, planId, or taskId)',
-        });
-      }
-      if (args.view !== undefined && args.view !== 'specifications') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'INVALID_ARGUMENTS: flowView requires view "specifications" when view is specified',
-        });
-      }
-    }
-    if (args.nodeId !== undefined && args.modelId === undefined && !hasArtifact) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'INVALID_ARGUMENTS: nodeId requires modelId or a primary artifact selector',
-      });
-    }
-    if (hasArtifact && (args.view === 'repository' || args.view === 'flows')) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'INVALID_ARGUMENTS: primary artifact selectors cannot be combined with view "repository" or "flows"',
-      });
-    }
-  });
-
-const appQuerySchema = z.discriminatedUnion('operation', [
-  z.strictObject(
-    {
-      operation: z.literal('workspace_overview'),
-      workspaceId: workspaceId.optional(),
-    },
-    { error: 'INVALID_ARGUMENTS: invalid workspace_overview query parameter' },
-  ),
-  z
-    .strictObject(
-      {
-        operation: z.literal('artifact_detail'),
-        workspaceId,
-        recordKey: recordKey.optional(),
-        specificationId: artifactIdSelectorSchema.optional(),
-        planId: artifactIdSelectorSchema.optional(),
-        taskId: artifactIdSelectorSchema.optional(),
-        section: sectionAnchorSchema.optional(),
-      },
-      { error: 'INVALID_ARGUMENTS: invalid artifact_detail query parameter' },
-    )
-    .refine(
-      a => [a.recordKey, a.specificationId, a.planId, a.taskId].filter(v => v !== undefined).length <= 1,
-      {
-        error:
-          'INVALID_ARGUMENTS: pass at most one primary artifact selector (recordKey, specificationId, planId, or taskId)',
-      },
-    ),
-  z.strictObject(
-    {
-      operation: z.literal('semantic_flow'),
-      workspaceId,
-      modelId: modelId.optional(),
-      nodeId: nodeId.optional(),
-      scope: z
-        .enum(['roots', 'children', 'detail'], {
-          error: 'INVALID_ARGUMENTS: scope must be "roots", "children", or "detail"',
-        })
-        .optional(),
-      parentId: nodeId.optional(),
-    },
-    { error: 'INVALID_ARGUMENTS: invalid semantic_flow query parameter' },
-  ),
-  z.strictObject(
-    {
-      operation: z.literal('workspace_context'),
-      workspaceId,
-      category: z
-        .enum(['all', 'agenda', 'knowledge', 'repositories'], {
-          error: 'INVALID_ARGUMENTS: category must be "all", "agenda", "knowledge", or "repositories"',
-        })
-        .optional(),
-    },
-    { error: 'INVALID_ARGUMENTS: invalid workspace_context query parameter' },
-  ),
-]);
-
 /** SDK schema validation precedes handlers; facade enforces current bindings and exact refs again. */
 export function registerMcpTools(
   server: McpServer,
@@ -344,16 +205,12 @@ export function registerMcpTools(
   presentation: PresentationToolOptions = { granted: false },
   startup: StartupToolOptions = { granted: false },
 ): void {
-  registerPresentationAppResource(server);
-
   function add<S extends z.ZodType>(
     name: string,
     description: string,
     inputSchema: S,
     read: (args: z.output<S>, context: ServerContext) => Promise<unknown>,
     hints = annotations,
-    meta?: Record<string, unknown>,
-    title?: string,
   ) {
     const handler = async (args: z.output<S>, context: ServerContext) => {
       try {
@@ -386,7 +243,7 @@ export function registerMcpTools(
     };
     server.registerTool(
       name,
-      { ...(title ? { title } : {}), description, inputSchema, annotations: hints, ...(meta ? { _meta: meta } : {}) },
+      { description, inputSchema, annotations: hints },
       handler as ToolCallback<S>,
     );
   }
@@ -607,138 +464,17 @@ export function registerMcpTools(
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   );
 
-  async function safeHydrateCard(
-    input: PresentationInput,
-    obs: Observation<AnyPresentationData>,
-    signal?: AbortSignal,
-  ) {
-    let hydrated: Partial<Parameters<typeof buildPresentationCardFromResult>[2]> | undefined;
-    try {
-      const pane = await buildPanePayload(
-        facade,
-        runtime,
-        {
-          workspaceId: input.workspaceId,
-          view: input.view,
-          section: input.section,
-          recordKey: input.recordKey ?? obs.data.selection.recordKey,
-          contentRef: input.contentRef,
-          modelId: input.modelId,
-          nodeId: input.nodeId,
-          flowView: input.flowView,
-          repositoryId: input.repositoryId,
-          itemKey: input.itemKey,
-          commit: input.commit,
-          path: input.path,
-          url: obs.data.url,
-          delivery: obs.data.delivery,
-          skipDiscover: true,
-          suppressMissingWorkspaceError: true,
-        },
-        signal,
-      );
-      const hasRichWorkspace = Boolean(pane.card.artifact || pane.card.workspaceLabel || pane.card.semanticFlow);
-      hydrated = {
-        ...pane.cardInput,
-        title: pane.card.artifact ? pane.card.title : undefined,
-        summary: hasRichWorkspace && obs.data.delivery.status === 'applied' ? pane.cardInput.summary : undefined,
-      };
-    } catch {
-      hydrated = undefined;
-    }
-    return buildPresentationCardFromResult(input, obs, hydrated);
-  }
-
   add(
     'wb_gui_present',
-    'Present an admitted workspace view in the MCP App pane (channelMode:"pane"), an auto-connecting /p/:channelId channel (channelMode:"auto"), or an explicitly approved pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
+    'Present an admitted workspace view in an auto-connecting /p/:channelId channel (channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
     presentationInputSchema,
     async (input, context) => {
       let publicationAttempted = false;
       let admittedDestination: Observation<PresentDestination> | undefined;
       const signal = context.mcpReq.signal;
 
-      const withCard = async (obs: Observation<AnyPresentationData>) => ({
-        ...obs,
-        presentationCard: await safeHydrateCard(input, obs, signal),
-      });
-
       try {
         if (!presentation.granted) throw new Error('PRESENTATION_GRANT_REQUIRED');
-
-        if (input.channelMode === 'pane') {
-          if (input.pageHandle) throw new Error('INVALID_ARGUMENTS');
-          const admissionDeadline = Date.now() + 15000;
-          let liveOrigin: string | undefined;
-          try {
-            const discovered = await admitPresentation(
-              () => runtime.discover({ deadline: admissionDeadline, signal }),
-              admissionDeadline,
-              signal,
-            );
-            if (discovered.ok) liveOrigin = discovered.handle.origin;
-          } catch (error) {
-            if (error instanceof Error && (error.message === 'PRESENTATION_CANCELLED' || error.message === 'PRESENTATION_EXPIRED')) {
-              throw error;
-            }
-            liveOrigin = undefined;
-          }
-
-          const target = {
-            recordKey: input.recordKey,
-            contentRef: input.contentRef,
-            modelId: input.modelId,
-            nodeId: input.nodeId,
-            flowView: input.flowView,
-            repositoryId: input.repositoryId,
-            itemKey: input.itemKey,
-            commit: input.commit,
-            path: input.path,
-            ...(input.section !== undefined ? { section: input.section } : {}),
-          };
-
-          let selection: PresentDestination['selection'];
-          let liveUrl: string | undefined;
-
-          if (typeof facade.presentDestination === 'function') {
-            const destination = await admitPresentation(
-              () => facade.presentDestination(input.workspaceId, input.view, target, liveOrigin, signal),
-              admissionDeadline,
-              signal,
-            );
-            selection = destination.data.selection;
-            if (liveOrigin) {
-              liveUrl = destination.data.url;
-            }
-          } else {
-            const cleanTarget = Object.fromEntries(
-              Object.entries(target).filter(([, v]) => v !== undefined),
-            );
-            selection = { workspaceId: input.workspaceId, workspaceView: input.view, ...cleanTarget };
-            if (liveOrigin) {
-              try {
-                liveUrl = `${liveOrigin}/${encodeSelection(selection)}`;
-              } catch {
-                liveUrl = `${liveOrigin}/`;
-              }
-            }
-          }
-
-          if (signal?.aborted) throw new Error('PRESENTATION_CANCELLED');
-          if (Date.now() >= admissionDeadline) throw new Error('PRESENTATION_EXPIRED');
-
-          const delivery: PresentationDelivery = { status: 'applied', reason: 'MCP_APP_PANE' };
-          const paneObs: Observation<AnyPresentationData> = {
-            state: 'available',
-            provenance: { workspaceId: input.workspaceId, source: 'mcp-app-pane' },
-            data: {
-              selection,
-              ...(liveUrl ? { url: liveUrl } : {}),
-              delivery,
-            },
-          };
-          return await withCard(paneObs);
-        }
 
         if (input.channelMode === 'auto') {
           if (!presentation.autoPresentGranted) throw new Error('AUTO_PRESENT_GRANT_REQUIRED');
@@ -776,21 +512,21 @@ export function registerMcpTools(
         if (signal?.aborted) throw new Error('PRESENTATION_CANCELLED');
         if (Date.now() >= admissionDeadline) throw new Error('PRESENTATION_EXPIRED');
         if (!presentation.publish) {
-          return await withCard({
+          return {
             ...destination,
             data: { ...destination.data, delivery: { status: 'not_delivered', reason: 'PUBLISHER_UNAVAILABLE' } },
-          });
+          };
         }
         publicationAttempted = true;
         const publishDeadline = Date.now() + 5000;
-        return await withCard(await presentation.publish(input, destination, publishDeadline, signal, handle));
+        return await presentation.publish(input, destination, publishDeadline, signal, handle);
       } catch (error) {
         const code = failureCode(error);
         if (code === 'CHANNEL_NOT_OPEN' && admittedDestination) {
-          return await withCard({
+          return {
             ...admittedDestination,
             data: { ...admittedDestination.data, delivery: { status: 'not_delivered' as const, reason: 'CHANNEL_NOT_OPEN' } },
-          });
+          };
         }
         throw new PresentationFailure(
           input.workspaceId,
@@ -803,40 +539,6 @@ export function registerMcpTools(
       }
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    PRESENTATION_TOOL_META,
-  );
-
-  add(
-    'wb_gui_open_presentation_pane',
-    'Open the read-only WorkBundle presentation side pane or sidebar view. Accepts empty {} input or optional workspace/artifact/flow selectors and returns a rich non-secret workspace presentation card.',
-    openPaneSchema,
-    async (args, context) => {
-      const pane = await buildPanePayload(facade, runtime, args, context.mcpReq.signal);
-      return {
-        state: pane.state,
-        provenance: {
-          source: 'local-gui-presentation-pane',
-          ...(pane.effectiveWorkspaceId ? { workspaceId: pane.effectiveWorkspaceId } : {}),
-        },
-        data: {
-          workspaces: pane.workspaces,
-          ...(pane.url ? { url: pane.url } : {}),
-        },
-        presentationCard: pane.card,
-      };
-    },
-    annotations,
-    PRESENTATION_PANE_META,
-    'WorkBundle',
-  );
-
-  add(
-    'wb_gui_app_query',
-    'App-only read-only interactive query endpoint for the WorkBundle MCP App pane (workspace_overview, artifact_detail, semantic_flow, workspace_context).',
-    appQuerySchema,
-    (args, context) => handleAppQuery(facade, runtime, args as AppQueryRequest, context.mcpReq.signal),
-    annotations,
-    { ui: { resourceUri: PRESENTATION_APP_URI, visibility: ['app'] } },
   );
 
   async function interact(

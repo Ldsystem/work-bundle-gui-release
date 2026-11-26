@@ -7,7 +7,7 @@ const MAX_STDIN_BYTES = 65536;
 const MAX_TRANSCRIPT_TAIL_BYTES = 524288;
 
 export const REMINDER_MESSAGE =
-  'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_open_presentation_pane (zero-grant MCP App aux_pane) first, or wb_gui_present with channelMode: "pane" (use channelMode: "auto" only when --grant-local-auto-present is granted). If unavailable, conclude briefly without retrying.';
+  'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_present with channelMode: "auto" (calling wb_gui_ensure_runtime first if RUNTIME_UNAVAILABLE; if CHANNEL_NOT_OPEN, open data.url /p/:channelId#wb=... in the side-browser or system browser and let sign-in redirect). If unavailable, conclude briefly without retrying.';
 
 const ORCH_MILESTONE_SUBCOMMANDS = [
   'write-spec',
@@ -47,8 +47,8 @@ const MILESTONE_PATTERNS = [
   /\b(?:create|created|settle|settled|verify|verified|finalize|finalized|approve|approved|complete|completed)\b[^\n]{0,40}\b(?:spec|specification|outline|plan|agenda|sprint|phase|task|review|milestone)\b/i,
 ];
 
-const PRESENTATION_TOOL_PATTERN = /(?:^|_)wb_gui_(?:present|open_presentation_pane)$/;
-const EXACT_PRESENTATION_TOOL_PATTERN = /^wb_gui_(?:present|open_presentation_pane)$/;
+const PRESENTATION_TOOL_PATTERN = /(?:^|_)wb_gui_present$/;
+const EXACT_PRESENTATION_TOOL_PATTERN = /^wb_gui_present$/;
 const FILE_WRITE_TOOLS = new Set([
   'write_file',
   'edit_file',

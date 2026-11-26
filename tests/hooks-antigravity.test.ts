@@ -32,14 +32,13 @@ function assertContinueReminder(parsed: Record<string, unknown>): void {
   assert.equal(parsed.decision, 'continue');
   const reason = typeof parsed.reason === 'string' ? parsed.reason : '';
   assert.match(reason, /WorkBundle GUI reminder/i);
-  assert.match(reason, /wb_gui_open_presentation_pane/);
-  assert.match(reason, /aux_pane/);
   assert.match(reason, /wb_gui_present/);
-  assert.match(reason, /channelMode:\s*"pane"/);
-  assert.match(reason, /--grant-local-auto-present/);
+  assert.match(reason, /channelMode:\s*"auto"/);
+  assert.match(reason, /wb_gui_ensure_runtime/);
+  assert.match(reason, /CHANNEL_NOT_OPEN/);
   assert.match(reason, /unavailable/i);
   assert.match(reason, /without retrying/i);
-  assert.doesNotMatch(reason, /AUTO_PRESENT_GRANT_REQUIRED|PAGE_HANDLE_REQUIRED/);
+  assert.doesNotMatch(reason, /wb_gui_open_presentation_pane|channelMode:\s*"pane"|AUTO_PRESENT_GRANT_REQUIRED|PAGE_HANDLE_REQUIRED/);
 }
 
 test('hooks.json follows Antigravity Stop hook schema and references local reminder script', async () => {
@@ -218,32 +217,6 @@ test('Stop returns decision: "" on transcript turns with read-only orch.py, prio
     );
     assert.deepEqual(
       runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: presentedViaMcpTool })).parsed,
-      { decision: '' },
-    );
-
-    const presentedViaNativeAuxPane = join(dir, 'presented-native.jsonl');
-    await writeFile(
-      presentedViaNativeAuxPane,
-      jsonl([
-        { step_index: 1, type: 'USER_INPUT', content: 'Settle spec' },
-        {
-          step_index: 2,
-          type: 'PLANNER_RESPONSE',
-          tool_calls: [
-            { name: 'run_command', args: { CommandLine: 'uv run --python 3.13 --script scripts/orch.py set-spec-status --id spec-1 --status qualified' } },
-          ],
-        },
-        {
-          step_index: 3,
-          type: 'PLANNER_RESPONSE',
-          tool_calls: [
-            { name: 'mcp_wb_gui_wb_gui_open_presentation_pane', args: {} },
-          ],
-        },
-      ]),
-    );
-    assert.deepEqual(
-      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: presentedViaNativeAuxPane })).parsed,
       { decision: '' },
     );
 

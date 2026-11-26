@@ -20,18 +20,10 @@ export const presentationClientIdSchema = z
   .max(128, { error: 'INVALID_ARGUMENTS: clientId must be <= 128 characters' })
   .regex(/^[A-Za-z0-9_-]+$/, { error: 'INVALID_ARGUMENTS: clientId contains unsupported characters' });
 
-export const channelModeSchema = z.enum(['auto', 'pageHandle', 'pane'], {
-  error: 'INVALID_ARGUMENTS: channelMode must be "auto", "pageHandle", or "pane"',
+export const channelModeSchema = z.enum(['auto', 'pageHandle'], {
+  error: 'INVALID_ARGUMENTS: channelMode must be "auto" or "pageHandle"',
 });
 export type ChannelMode = z.output<typeof channelModeSchema>;
-
-export const artifactIdSelectorSchema = z
-  .string({ error: 'INVALID_ARGUMENTS: artifact selector ID must be a string' })
-  .min(1, { error: 'INVALID_ARGUMENTS: artifact selector ID must be non-empty' })
-  .max(128, { error: 'INVALID_ARGUMENTS: artifact selector ID must be <= 128 characters' })
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, {
-    error: 'INVALID_ARGUMENTS: artifact selector ID contains invalid characters',
-  });
 
 export const presentationTargetSchema = z
   .strictObject(
@@ -86,10 +78,10 @@ export const presentationInputSchema = z
           'INVALID_ARGUMENTS: pass either recordKey or contentRef, not both (use recordKey to present a record or contentRef to present raw content)',
       });
     }
-    if ((input.channelMode === 'auto' || input.channelMode === 'pane') && input.pageHandle !== undefined) {
+    if (input.channelMode === 'auto' && input.pageHandle !== undefined) {
       ctx.addIssue({
         code: 'custom',
-        message: 'INVALID_ARGUMENTS: pageHandle cannot be supplied when channelMode is "auto" or "pane"',
+        message: 'INVALID_ARGUMENTS: pageHandle cannot be supplied when channelMode is "auto"',
       });
     }
     if (
@@ -146,13 +138,3 @@ export const presentationDataSchema = presentDestinationSchema.extend({
   clients: z.array(presentationClientSchema).max(100).optional(),
 });
 export type PresentationData = z.output<typeof presentationDataSchema>;
-
-/** Pane-only delivery (channelMode: "pane") may omit url when the HTTP GUI runtime is stopped. */
-export const panePresentationDataSchema = z.strictObject({
-  url: z.string().url().optional(),
-  selection: presentationSelectionSchema,
-  delivery: presentationDeliverySchema,
-  clients: z.array(presentationClientSchema).max(100).optional(),
-});
-export type PanePresentationData = z.output<typeof panePresentationDataSchema>;
-export type AnyPresentationData = PresentationData | PanePresentationData;

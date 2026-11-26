@@ -18,19 +18,19 @@ Present resolved WorkBundle workspaces and artifacts through WorkBundle GUI on v
 
 ## Must
 
-- Discover GUI MCP tools and its companion skill before acting; rely on the companion skill for procedures, schemas, and setup options (`--export-antigravity-plugin` or `--install-mcp`/`--install-rule`).
+- Discover GUI MCP tools and its companion skill before acting; rely on the companion skill for procedures, schemas, and setup options (`--install-mcp`/`--install-rule`).
 - Proactively present affected artifacts after spec settlement, plan verification/update, agenda creation/update, and major task/review milestones when GUI tools are available.
 - Resolve the registered workspace, artifact, and section anchor before presenting; confirm ambiguous targets before acting.
-- Prefer zero-friction surfaces in order: call zero-grant `wb_gui_open_presentation_pane` (`ui://work-bundle-gui/presentation`, accepting `workspaceId`, `view`, `section`, and mutually exclusive `recordKey`, `specificationId`, `planId`, or `taskId`, plus `modelId`/`nodeId`/`flowView`) first, or `wb_gui_present` with `channelMode: "pane"` (when `--grant-local-present` is granted) or `channelMode: "auto"` (only when `--grant-local-auto-present` is also granted), using `wbgui1.*` `pageHandle` pairing only as ordinary-tab fallback.
+- Follow the guarded Web Console flow: call `wb_gui_present` with `channelMode: "auto"` (when `--grant-local-present --grant-local-auto-present` are granted). If `RUNTIME_UNAVAILABLE`, start the daemon via `wb_gui_ensure_runtime` (when `--grant-local-start` is granted) and retry `wb_gui_present`. If `CHANNEL_NOT_OPEN`, open the returned admitted `/p/:channelId#wb=...` `data.url` in the side-browser or system browser (letting sign-in redirect to the target view and attach the channel). Use `wbgui1.*` `pageHandle` pairing only as ordinary-tab fallback.
 - Use `structuredContent.hint` and descriptive `INVALID_ARGUMENTS` errors to recover cleanly; verify confirmed live delivery before claiming presentation without duplicate screenshots.
 - Preserve strict read-only semantics (separate business/implementation views, honest unloaded coverage) and distinct CLI grants (`read`, `start`, `present`, `auto-present`, `live-trace`); never expose credentials.
 - Report bounded limitations cleanly if GUI routes or grants are unavailable without blocking core WorkBundle work.
 
 ## Must Not
 
-- Do not use `wb_gui_*` read tools (`wb_gui_list_records`, `wb_gui_get_record`, `wb_gui_get_content`, `wb_gui_flow`, `wb_gui_repository`, `wb_gui_git`) for routine workspace probing or analysis when direct WorkBundle scripts (`wb.py`, `orch.py`, `ks.py`) and local files are available; never invoke app-only `wb_gui_app_query` directly as an agent.
+- Do not use `wb_gui_*` read tools (`wb_gui_list_records`, `wb_gui_get_record`, `wb_gui_get_content`, `wb_gui_flow`, `wb_gui_repository`, `wb_gui_git`) for routine workspace probing or analysis when direct WorkBundle scripts (`wb.py`, `orch.py`, `ks.py`) and local files are available.
 - Do not block core WorkBundle Main work or require GUI startup, login, or grants for ordinary answers.
-- Do not invent manual pairing steps when `wb_gui_open_presentation_pane`, `channelMode: "pane"`, or `channelMode: "auto"` works, fabricate delivery/availability, blindly retry after `unknown`, or treat visual links as workflow/acceptance gates.
+- Do not invent manual pairing steps when `channelMode: "auto"` works, weaken localhost CSRF/login boundaries, fabricate delivery/availability, blindly retry after `unknown`, or treat visual links as workflow/acceptance gates.
 
 ## Validation
 
