@@ -16,11 +16,13 @@ import type {
 import {
   SPEC_EXPLORER_TABS,
   SpecificationExplorer,
+  extractQuestions,
   formatFactSummary,
   matchSpecLifecycle,
   resolveInitialSpecTab,
   specTabForSection,
 } from '../src/components/workspace/SpecificationExplorer.tsx';
+import {OpenQuestionsTabView} from '../src/components/workspace/SpecTabPanels.tsx';
 import {
   AdmittedMarkdown,
   AdmittedYaml,
@@ -702,4 +704,142 @@ test('Dashboard hides Recent Outcomes globally while right-sidebar InFlightSideb
   assert.match(fleetHtml, /1 blocking Q/);
   assert.match(fleetHtml, /Active: task-readers/);
   assertNoJsonLeak(fleetHtml, 'WorkspaceFleet');
+});
+
+test('OpenQuestionsTabView and extractQuestions retain and mark resolved questions across canonical and legacy decision specs', () => {
+  // Case A: Canonical resolved question (even with historical blocking: true)
+  const canonicalSpec = buildSpecFixture();
+  canonicalSpec.data.context = {
+    rationale: 'Canonical resolved check.',
+    decisions: [
+      {
+        id: 'DEC-001',
+        title: 'Dual-Surface Presentation (OQ-001: A)',
+        rationale: 'Aux pane + localhost.',
+        obligation_ids: ['REQ-001'],
+      },
+    ],
+    questions: [
+      {
+        id: 'OQ-001',
+        status: 'resolved',
+        resolved: true,
+        blocking: true,
+        uncertainty: 'Confirm tab order?',
+        scope: 'REQ-001',
+        source: 'Review',
+        required_resolution: 'Choose fixed order.',
+        advised_options: ['Flowchart first', 'Overview first'],
+        resolution: 'Selected Flowchart first in DEC-001.',
+        decision_id: 'DEC-001',
+      },
+    ],
+  };
+
+  const canonicalExtracted = extractQuestions(canonicalSpec);
+  assert.equal(canonicalExtracted.length, 1);
+  assert.equal(canonicalExtracted[0].id, 'OQ-001');
+
+  const canonicalTabHtml = renderToStaticMarkup(
+    createElement(OpenQuestionsTabView, {
+      questions: canonicalExtracted,
+      blockingQuestionCount: 0,
+      contextObj: canonicalSpec.data.context as Record<string, unknown>,
+      specIndex: null,
+      onOpenFlowNode: () => {},
+    }),
+  );
+  assert.match(canonicalTabHtml, /1 resolved/);
+  assert.match(canonicalTabHtml, /All 1 question resolved/);
+  assert.match(canonicalTabHtml, /Resolved Questions/);
+  assert.match(canonicalTabHtml, /Decision: DEC-001/);
+  assert.match(canonicalTabHtml, /Selected Flowchart first in DEC-001\./);
+  assert.doesNotMatch(canonicalTabHtml, /data-field-key="resolved"/);
+  assert.doesNotMatch(canonicalTabHtml, /data-field-key="decision_id"/);
+  assert.doesNotMatch(canonicalTabHtml, /0 blocking/);
+
+  // Case B: Legacy spec where context.questions was emptied and OQ-* resolutions live in context.decisions
+  const legacySpec: Artifact = {
+    ...buildSpecFixture(),
+    id: 'spec-legacy-oq',
+    data: {
+      artifact_type: 'specification',
+      schema_version: 2,
+      id: 'spec-legacy-oq',
+      title: 'Legacy Resolved Spec',
+      status: 'draft',
+      context: {
+        rationale: 'Decisions recorded all OQ resolutions.',
+        questions: [],
+        decisions: [
+          {
+            id: 'DEC-2',
+            obligation_ids: ['REQ-001'],
+            title: 'Reusable Machine Registry (OQ-1: A)',
+            rationale: 'Store machines in $WB_CONFIG_ROOT/ssh-remote/machines.yaml.',
+          },
+          {
+            id: 'DEC-3',
+            obligation_ids: ['REQ-002'],
+            title: 'Concise Danger ACL (OQ-2)',
+            rationale: 'Keep concise 3-factor denylist.',
+          },
+        ],
+      },
+    },
+  };
+  const legacyExtracted = extractQuestions(legacySpec);
+  assert.equal(legacyExtracted.length, 2);
+  assert.equal(legacyExtracted[0].id, 'OQ-1');
+  assert.equal(legacyExtracted[0].status, 'resolved');
+  assert.equal(legacyExtracted[0].decision_id, 'DEC-2');
+  assert.match(String(legacyExtracted[0].resolution), /Option A — Store machines/);
+
+  const legacyWorkspace = buildWorkspaceFixture({
+    id: 'ws-legacy',
+    slug: 'Legacy WS',
+    specifications: [legacySpec],
+    artifacts: [legacySpec],
+    specLifecycles: [],
+    attention: undefined,
+    timelines: [],
+    latestSpec: legacySpec,
+  });
+
+  const legacyExplorerHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {
+      workspace: legacyWorkspace,
+      selection: {
+        ...initialSelection,
+        view: 'workspace',
+        workspaceId: legacyWorkspace.id,
+        operation: 'specifications',
+        specificationId: legacySpec.id,
+        specificationPath: legacySpec.path,
+        specificationFamily: legacySpec.family,
+        artifactPath: legacySpec.path,
+        artifactFamily: legacySpec.family,
+        breadcrumbs: [legacySpec.path],
+      },
+      section: 'questions',
+      navigate: () => {},
+      onRead: () => {},
+    }),
+  );
+  assert.match(legacyExplorerHtml, /Open Questions.*?2/);
+  assert.match(legacyExplorerHtml, /2 resolved/);
+  assert.match(legacyExplorerHtml, /All 2 questions resolved/);
+  assert.match(legacyExplorerHtml, /Decision: DEC-2/);
+  assert.match(legacyExplorerHtml, /Option A — Store machines/);
+  assert.doesNotMatch(legacyExplorerHtml, /No open questions recorded\./);
+
+  // Case C: Deduplication & decision_id enrichment when both context.questions and context.decisions reference OQ-1
+  const dedupeSpec = buildSpecFixture();
+  dedupeSpec.data.context = {
+    decisions: [{id: 'DEC-9', title: 'Settle choice (OQ-1: B)', rationale: 'Chosen B.'}],
+    questions: [{id: 'OQ-1', status: 'resolved', uncertainty: 'Choice?', resolution: 'Chosen B.'}],
+  };
+  const dedupeExtracted = extractQuestions(dedupeSpec);
+  assert.equal(dedupeExtracted.length, 1);
+  assert.equal(dedupeExtracted[0].decision_id, 'DEC-9');
 });

@@ -38,7 +38,7 @@ export interface FlowKnowledge extends FlowEvidence {classification:'authority'|
 export interface FlowContext {
  evidence?:FlowEvidence[];knowledge?:FlowKnowledge[];references?:FlowEvidenceReference[];rationale?:string;alternatives?:string[];
  decisions?:{id:string;title:string;rationale:string;alternatives?:string[];obligation_ids?:string[];references?:FlowEvidenceReference[]}[];
- questions?:{id:string;uncertainty:string;scope:string;source:string;blocking:boolean;required_resolution:string;advised_options:string[]}[];
+ questions?:{id:string;uncertainty:string;scope:string;source:string;blocking:boolean;required_resolution:string;advised_options:string[];status?:string;resolved?:boolean;resolution?:string;decision_id?:string}[];
 }
 export interface FlowObligation {id:string;kind?:string;text?:string;path?:string;constraint?:string;context?:FlowContext}
 export interface FlowNode {

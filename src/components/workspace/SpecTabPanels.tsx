@@ -14,7 +14,7 @@ import {
   ShieldAlert,
   Target,
 } from 'lucide-react';
-import type {NodeLinkSummary, SpecAttributeIndex} from '../../specFlowModel.ts';
+import {isQuestionResolved, type NodeLinkSummary, type SpecAttributeIndex} from '../../specFlowModel.ts';
 import {StructuredValue, formatFieldLabel} from '../StructuredYamlView.tsx';
 import {statusTone} from '../dashboard/display.ts';
 import {Badge, Chip, type Tone} from '../viz/Badge.tsx';
@@ -560,12 +560,14 @@ const QUESTION_CONSUMED_KEYS = new Set([
   'question',
   'uncertainty',
   'status',
+  'resolved',
   'blocking',
   'scope',
   'source',
   'required_resolution',
   'advised_options',
   'resolution',
+  'decision_id',
 ]);
 
 type QuestionBucket = 'blocking' | 'open' | 'resolved';
@@ -582,10 +584,7 @@ const QUESTION_BUCKET_META: Record<
 const QUESTION_BUCKET_ORDER: readonly QuestionBucket[] = ['blocking', 'open', 'resolved'];
 
 function classifyQuestion(q: Record<string, unknown>): QuestionBucket {
-  const status = (asText(q.status) ?? '').toLowerCase();
-  if (status === 'resolved' || status === 'answered' || status === 'closed' || q.resolved === true || asText(q.resolution)) {
-    return 'resolved';
-  }
+  if (isQuestionResolved(q)) return 'resolved';
   return q.blocking === true ? 'blocking' : 'open';
 }
 
@@ -651,10 +650,18 @@ export function OpenQuestionsTabView({
         aside={
           effectiveBlocking > 0 ? (
             <Badge tone="red" dot>
-              {effectiveBlocking} blocking
+              {effectiveBlocking} blocking{resolvedTotal > 0 ? ` · ${resolvedTotal} resolved` : ''}
             </Badge>
+          ) : openTotal > 0 && resolvedTotal > 0 ? (
+            <Badge tone="amber">
+              {openTotal} open · {resolvedTotal} resolved
+            </Badge>
+          ) : openTotal > 0 ? (
+            <Badge tone="amber">{openTotal} open</Badge>
+          ) : resolvedTotal > 0 ? (
+            <Badge tone="green">{resolvedTotal} resolved</Badge>
           ) : (
-            <Badge tone="green">{questions.length} recorded</Badge>
+            <Badge tone="green">0 recorded</Badge>
           )
         }
       >
@@ -666,6 +673,13 @@ export function OpenQuestionsTabView({
                   <Badge tone="red" dot>
                     <ShieldAlert size={12} aria-hidden="true" />
                     <span>{effectiveBlocking} blocking resolution required</span>
+                  </Badge>
+                ) : openTotal === 0 && resolvedTotal > 0 ? (
+                  <Badge tone="green" dot>
+                    <CheckCircle2 size={12} aria-hidden="true" />
+                    <span>
+                      All {resolvedTotal} question{resolvedTotal === 1 ? '' : 's'} resolved
+                    </span>
                   </Badge>
                 ) : (
                   <Badge tone="green" dot>
@@ -739,14 +753,22 @@ export function OpenQuestionsTabView({
                       </header>
 
                       <div className="oq-cards-stack">
-                        {entries.map(({row}, idx) => {
+                        {entries.map(({row, bucket: entryBucket}, idx) => {
                           const id = asText(row.id) ?? `OQ-${idx + 1}`;
                           const prompt = asText(row.uncertainty) ?? asText(row.question) ?? id;
                           const scopeVal = asText(row.scope);
                           const sourceVal = asText(row.source);
                           const statusVal = asText(row.status);
+                          const decisionId = asText(row.decision_id);
                           const requiredResolution = asText(row.required_resolution);
                           const resolutionText = asText(row.resolution);
+                          const resolvedFallback =
+                            entryBucket === 'resolved'
+                              ? decisionId
+                                ? `Resolved via ${decisionId}.`
+                                : 'Marked as resolved.'
+                              : null;
+                          const displayedResolution = resolutionText ?? resolvedFallback;
                           const options = Array.isArray(row.advised_options) ? row.advised_options : [];
                           const hasLongOption = options.some(o => {
                             const txt = asText(o);
@@ -769,6 +791,7 @@ export function OpenQuestionsTabView({
                                     <Badge tone={statusTone(statusVal)}>{statusVal}</Badge>
                                   )}
                                   <CopyButton value={id} label={`Copy question ${id}`} />
+                                  {decisionId && <Chip mono>Decision: {decisionId}</Chip>}
                                   {scopeVal && <Chip mono>Scope: {scopeVal}</Chip>}
                                   {sourceVal && <Chip>Source: {sourceVal}</Chip>}
                                 </header>
@@ -811,13 +834,13 @@ export function OpenQuestionsTabView({
                                   </div>
                                 )}
 
-                                {resolutionText && (
+                                {displayedResolution && (
                                   <div className="oq-resolved-banner">
                                     <div className="oq-callout-eyebrow">
                                       <CheckCircle2 size={13} aria-hidden="true" />
                                       <span>Recorded resolution</span>
                                     </div>
-                                    <p className="oq-callout-body">{resolutionText}</p>
+                                    <p className="oq-callout-body">{displayedResolution}</p>
                                   </div>
                                 )}
 

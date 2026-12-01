@@ -56,6 +56,9 @@ export interface ResolvedQuestion {
   advised_options?: string[];
   question?: string;
   status?: string;
+  resolved?: boolean;
+  resolution?: string;
+  decision_id?: string;
 }
 
 export interface NodeLinkSummary {
@@ -206,11 +209,24 @@ function normalizeQuestion(raw: Record<string, unknown>): ResolvedQuestion | nul
     ...(advised.length ? {advised_options: advised} : {}),
     ...(asString(raw.question) ? {question: asString(raw.question)} : {}),
     ...(asString(raw.status) ? {status: asString(raw.status)} : {}),
+    ...(typeof raw.resolved === 'boolean' ? {resolved: raw.resolved} : {}),
+    ...(asString(raw.resolution) ? {resolution: asString(raw.resolution)} : {}),
+    ...(asString(raw.decision_id) ? {decision_id: asString(raw.decision_id)} : {}),
   };
 }
 
+export function isQuestionResolved(q: {status?: unknown; resolved?: unknown; resolution?: unknown}): boolean {
+  if (q.resolved === true) return true;
+  if (typeof q.resolution === 'string' && q.resolution.trim().length > 0) return true;
+  if (typeof q.status === 'string') {
+    const normalized = q.status.trim().toLowerCase();
+    if (normalized === 'resolved' || normalized === 'answered' || normalized === 'closed') return true;
+  }
+  return false;
+}
+
 function isBlockingOpenQuestion(q: ResolvedQuestion): boolean {
-  return q.blocking === true && q.status !== 'resolved' && q.status !== 'answered';
+  return q.blocking === true && !isQuestionResolved(q);
 }
 
 function normalizeFlowBasis(raw: unknown, fallbackRepos: string[], fallbackSummary: string): FlowBasis {
@@ -369,12 +385,16 @@ export function resolveBranchItemsForBadge(
     }
     case 'questions':
       for (const q of attrs.questions) {
+        const resolved = isQuestionResolved(q);
+        const blocking = isBlockingOpenQuestion(q);
         push({
-          tone: 'amber',
-          kindLabel: isBlockingOpenQuestion(q) ? 'Blocking Q' : 'Question',
+          tone: resolved ? 'green' : blocking ? 'red' : 'amber',
+          kindLabel: resolved ? 'Resolved Q' : blocking ? 'Blocking Q' : 'Question',
           ...(q.id ? {code: q.id} : {}),
           title: q.question ?? q.uncertainty,
-          summary: q.required_resolution ?? (q.scope ? `Scope: ${q.scope}` : ''),
+          summary: resolved
+            ? q.resolution ?? (q.decision_id ? `Decision: ${q.decision_id}` : q.scope ? `Scope: ${q.scope}` : '')
+            : q.required_resolution ?? (q.scope ? `Scope: ${q.scope}` : ''),
         });
       }
       break;
@@ -509,10 +529,14 @@ function buildNodeBadges(input: {
     badges.push({key: 'gaps', label: plural(input.gaps.length, 'gap'), tone: 'amber'});
   }
   const blockingQuestions = input.questions.filter(isBlockingOpenQuestion).length;
+  const openQuestions = input.questions.filter(q => !isQuestionResolved(q)).length;
+  const resolvedQuestions = input.questions.length - openQuestions;
   if (blockingQuestions > 0) {
     badges.push({key: 'blocking-q', label: `${blockingQuestions} blocking Q`, tone: 'red'});
-  } else if (input.questions.length > 0) {
-    badges.push({key: 'questions', label: `${input.questions.length} Q`, tone: 'amber'});
+  } else if (openQuestions > 0) {
+    badges.push({key: 'questions', label: `${openQuestions} Q`, tone: 'amber'});
+  } else if (resolvedQuestions > 0) {
+    badges.push({key: 'questions', label: `${resolvedQuestions} resolved Q`, tone: 'green'});
   }
   if (input.specLinksCount && input.specLinksCount > 0) {
     badges.push({key: 'spec-links', label: `${input.specLinksCount} spec`, tone: 'green'});

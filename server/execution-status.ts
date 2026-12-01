@@ -262,11 +262,15 @@ export function countBlockingOpenQuestions(data: Record<string, unknown> | undef
   for (const item of questions) {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
       const row = item as Record<string, unknown>;
+      const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+      const hasResolution =
+        typeof row.resolution === 'string' ? row.resolution.trim().length > 0 : Boolean(row.resolution);
       const resolved =
         row.resolved === true ||
-        Boolean(row.resolution) ||
-        row.status === 'resolved' ||
-        row.status === 'closed';
+        hasResolution ||
+        status === 'resolved' ||
+        status === 'answered' ||
+        status === 'closed';
       const blocking = row.blocking !== false;
       if (!resolved && blocking) count++;
     } else if (typeof item === 'string' && item.trim().length > 0) {

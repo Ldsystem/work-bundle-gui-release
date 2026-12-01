@@ -21,6 +21,7 @@ import {FlowReadSlot, flowDiagnosticMessage} from '../../semanticFlowState.ts';
 import {
   buildSpecAttributeIndex,
   buildSpecFlowProjection,
+  isQuestionResolved,
   type SpecAttributeIndex,
 } from '../../specFlowModel.ts';
 import {api} from '../../api.ts';
@@ -141,11 +142,129 @@ export function matchSpecLifecycle(
   );
 }
 
-function extractQuestions(artifact: Artifact): Record<string, unknown>[] {
+function normalizeQuestionIdKey(rawId: unknown): string | null {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  return trimmed.length > 0 ? trimmed.toUpperCase() : null;
+}
+
+function collectFlowNodeQuestions(flow: unknown): Record<string, unknown>[] {
+  if (!isRecord(flow) || !Array.isArray(flow.nodes)) return [];
+  const rows: Record<string, unknown>[] = [];
+  for (const node of flow.nodes) {
+    if (!isRecord(node) || !isRecord(node.context) || !Array.isArray(node.context.questions)) continue;
+    for (const q of node.context.questions) {
+      if (isRecord(q)) rows.push(q);
+    }
+  }
+  return rows;
+}
+
+const DECISION_OQ_PATTERN = /\b(OQ-\d+)(?:\s*:\s*([A-Za-z0-9_-]+))?/gi;
+
+export function extractQuestions(artifact: Artifact): Record<string, unknown>[] {
   const context = isRecord(artifact.data.context) ? artifact.data.context : null;
   const fromContext = Array.isArray(context?.questions) ? context.questions : [];
   const fromTop = Array.isArray(artifact.data.open_questions) ? artifact.data.open_questions : [];
-  return [...fromContext, ...fromTop].filter(isRecord);
+  const fromBusinessNodes = collectFlowNodeQuestions(artifact.data.business_flow);
+  const fromImplNodes = collectFlowNodeQuestions(artifact.data.implementation_flow);
+
+  const result: Record<string, unknown>[] = [];
+  const byId = new Map<string, Record<string, unknown>>();
+  const seenTextKeys = new Set<string>();
+
+  for (const raw of [...fromContext, ...fromTop, ...fromBusinessNodes, ...fromImplNodes]) {
+    if (!isRecord(raw)) continue;
+    const idKey = normalizeQuestionIdKey(raw.id);
+    if (idKey) {
+      if (byId.has(idKey)) continue;
+      const copy = {...raw};
+      byId.set(idKey, copy);
+      result.push(copy);
+    } else {
+      const text =
+        (typeof raw.uncertainty === 'string' ? raw.uncertainty.trim() : '') ||
+        (typeof raw.question === 'string' ? raw.question.trim() : '');
+      const textKey = text.toLowerCase();
+      if (textKey && seenTextKeys.has(textKey)) continue;
+      if (textKey) seenTextKeys.add(textKey);
+      result.push({...raw});
+    }
+  }
+
+  for (const decision of extractDecisions(artifact)) {
+    const decId = typeof decision.id === 'string' && decision.id.trim() ? decision.id.trim() : null;
+    const rawTitle = typeof decision.title === 'string' ? decision.title.trim() : '';
+    const rationale = typeof decision.rationale === 'string' ? decision.rationale.trim() : '';
+    const obligationIds = Array.isArray(decision.obligation_ids)
+      ? decision.obligation_ids.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
+
+    const matches: Array<{oqId: string; option?: string}> = [];
+    const matchedIds = new Set<string>();
+    const addMatch = (rawOqId: string, option?: string) => {
+      const normalized = rawOqId.trim().toUpperCase();
+      if (!normalized || matchedIds.has(normalized)) return;
+      matchedIds.add(normalized);
+      matches.push({oqId: normalized, ...(option ? {option} : {})});
+    };
+
+    for (const field of [decision.question_id, decision.resolves_question_id]) {
+      if (typeof field === 'string' && /^OQ-\d+$/i.test(field.trim())) {
+        addMatch(field);
+      }
+    }
+
+    for (const match of rawTitle.matchAll(DECISION_OQ_PATTERN)) {
+      addMatch(match[1], match[2]);
+    }
+    if (matches.length === 0 && rationale) {
+      for (const match of rationale.matchAll(DECISION_OQ_PATTERN)) {
+        addMatch(match[1], match[2]);
+      }
+    }
+
+    if (matches.length === 0) continue;
+
+    const cleanedTitle = rawTitle.replace(/\s*\([^)]*\bOQ-\d+[^)]*\)\s*$/i, '').trim() || rawTitle;
+
+    for (const {oqId, option} of matches) {
+      const existing = byId.get(oqId);
+      if (existing) {
+        if (isQuestionResolved(existing) && decId && !existing.decision_id) {
+          existing.decision_id = decId;
+        }
+        continue;
+      }
+
+      const resolutionParts: string[] = [];
+      if (option) resolutionParts.push(`Option ${option}`);
+      if (rationale) resolutionParts.push(rationale);
+      const resolutionText =
+        resolutionParts.length > 0
+          ? resolutionParts.join(' — ')
+          : decId
+            ? `Resolved in ${decId}`
+            : 'Resolved';
+
+      const derived: Record<string, unknown> = {
+        id: oqId,
+        status: 'resolved',
+        resolved: true,
+        blocking: false,
+        uncertainty: cleanedTitle || oqId,
+        resolution: resolutionText,
+        source: decId ? `Decision ${decId}` : 'Decision',
+        ...(decId ? {decision_id: decId} : {}),
+        ...(obligationIds.length > 0 ? {scope: obligationIds.join(', ')} : {}),
+        __derived_from_decision: true,
+      };
+      byId.set(oqId, derived);
+      result.push(derived);
+    }
+  }
+
+  return result;
 }
 
 function extractDecisions(artifact: Artifact): Record<string, unknown>[] {
@@ -632,7 +751,9 @@ export function SpecificationExplorerView({
   const decisions = extractDecisions(selected);
   const blockingQuestionCount =
     lifecycleSummary?.blockingOpenQuestions ??
-    questions.filter(q => q.blocking === true && q.status !== 'resolved' && q.status !== 'answered').length;
+    questions.filter(q => q.blocking === true && !isQuestionResolved(q)).length;
+  const resolvedQuestionCount = questions.filter(q => isQuestionResolved(q)).length;
+  const openQuestionCount = Math.max(0, questions.length - blockingQuestionCount - resolvedQuestionCount);
   const flowSource = resolveFlowSource(timelineOwner, selected, context);
   const specIndex = providedSpecIndex ?? (flowSource ? buildSpecAttributeIndex(flowSource.data) : null);
   const businessNodeCount = flowNodeCount(flowSource, 'business_flow');
@@ -979,11 +1100,23 @@ export function SpecificationExplorerView({
                         <Badge tone="red" dot>
                           {blockingQuestionCount} blocking / {questions.length} total
                         </Badge>
+                      ) : openQuestionCount > 0 && resolvedQuestionCount > 0 ? (
+                        <Badge tone="amber">
+                          {openQuestionCount} open · {resolvedQuestionCount} resolved
+                        </Badge>
+                      ) : openQuestionCount > 0 ? (
+                        <Badge tone="amber">{openQuestionCount} open</Badge>
+                      ) : resolvedQuestionCount > 0 ? (
+                        <Badge tone="green">{resolvedQuestionCount} resolved</Badge>
                       ) : (
-                        <Badge tone="green">{questions.length} recorded</Badge>
+                        <Badge tone="green">0 recorded</Badge>
                       )}
                     </div>
-                    <p>Resolve blocking questions and options.</p>
+                    <p>
+                      {blockingQuestionCount === 0 && openQuestionCount === 0 && resolvedQuestionCount > 0
+                        ? 'Review resolved questions and recorded decisions.'
+                        : 'Resolve blocking questions and options.'}
+                    </p>
                   </div>
                   <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
                 </button>

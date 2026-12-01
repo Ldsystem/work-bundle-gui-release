@@ -491,3 +491,57 @@ test('resolveProjectionNodeAttributes respects scoped global_authority without d
   assert.deepEqual(attrs.obligations.map(o => o.id), ['REQ-001']);
   assert.deepEqual(attrs.authority.map(a => a.id), ['AUTH-001']);
 });
+
+test('buildSpecAttributeIndex and SemanticFlowDetail distinguish resolved node questions', () => {
+  const spec = buildRichSpecArtifact();
+  (spec.data.context as Record<string, unknown>).questions = [
+    {
+      id: 'OQ-1',
+      uncertainty: 'Should fallback wait for timeout?',
+      scope: 'Applies to REQ-001 timeout policy.',
+      source: 'Review',
+      blocking: true,
+      status: 'resolved',
+      resolved: true,
+      resolution: 'Confirmed 15s default timeout in DEC-001.',
+      decision_id: 'DEC-001',
+      required_resolution: 'Confirm 15s default timeout.',
+      advised_options: ['Use 15s default'],
+    },
+  ];
+  const index = buildSpecAttributeIndex(spec.data)!;
+  const attrs = index.byNodeId.get('bf-configure')!;
+  assert.equal(attrs.questions.length, 1);
+  assert.equal(attrs.questions[0].decision_id, 'DEC-001');
+  assert.equal(attrs.questions[0].resolution, 'Confirmed 15s default timeout in DEC-001.');
+  const qBadge = attrs.badges.find(b => b.key === 'questions');
+  assert.ok(qBadge);
+  assert.equal(qBadge.tone, 'green');
+  assert.equal(qBadge.label, '1 resolved Q');
+  assert.equal(attrs.badges.some(b => b.key === 'blocking-q'), false);
+
+  const projection = buildSpecFlowProjection('wb-1', spec, 'business')!;
+  const detail = {
+    ...projection,
+    scope: {...projection.scope, operation: 'detail' as const, node_id: 'bf-configure'},
+    selected_detail: projection.nodes.find(n => n.id === 'bf-configure'),
+  };
+  const detailHtml = renderToStaticMarkup(
+    createElement(SemanticFlowDetail, {
+      projection: detail,
+      references: [],
+      attributes: attrs,
+      onTasks: () => {},
+      onTask: () => {},
+      onFollow: () => {},
+      onBrowse: () => {},
+      onSelect: () => {},
+      onView: () => {},
+      onEntity: () => {},
+    }),
+  );
+  assert.match(detailHtml, /Resolved/);
+  assert.match(detailHtml, /Decision: DEC-001/);
+  assert.match(detailHtml, /Confirmed 15s default timeout in DEC-001\./);
+  assert.doesNotMatch(detailHtml, />Blocking</);
+});

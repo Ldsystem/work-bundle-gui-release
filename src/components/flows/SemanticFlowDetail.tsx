@@ -1,6 +1,7 @@
 import {X} from 'lucide-react';
 import type {FlowProjection, FlowReference, FlowView} from '../../../shared/semantic-flows.ts';
 import {
+  isQuestionResolved,
   resolveProjectionNodeAttributes,
   type ResolvedNodeAttributes,
   type ResolvedObligation,
@@ -290,16 +291,27 @@ export function SemanticFlowDetail({
             <h3>Open questions</h3>
             <div className="flow-attr-cards">
               {questions.map((q, i) => {
-                const blocking = q.blocking === true && q.status !== 'resolved' && q.status !== 'answered';
+                const resolved = isQuestionResolved(q);
+                const blocking = q.blocking === true && !resolved;
                 return (
                   <article className="flow-attr-card" key={q.id ?? i}>
                     <div className="flow-attr-card-head">
                       {q.id && <Copyable value={q.id} className="mono" />}
-                      {blocking && <Badge tone="red">Blocking</Badge>}
+                      {resolved ? (
+                        <Badge tone="green">Resolved</Badge>
+                      ) : blocking ? (
+                        <Badge tone="red">Blocking</Badge>
+                      ) : null}
+                      {q.decision_id && <Chip mono>Decision: {q.decision_id}</Chip>}
                       {q.scope && <Chip>{q.scope}</Chip>}
                     </div>
                     <h4>{q.uncertainty}</h4>
                     {q.required_resolution && <p>{q.required_resolution}</p>}
+                    {q.resolution && (
+                      <p>
+                        <strong>Resolution:</strong> {q.resolution}
+                      </p>
+                    )}
                     {!!q.advised_options?.length && (
                       <ul>
                         {q.advised_options.map((o, idx) => (
