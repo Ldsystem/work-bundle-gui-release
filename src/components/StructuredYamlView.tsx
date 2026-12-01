@@ -439,7 +439,7 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'purpose-overview', title: 'Purpose & Context', keys: ['purpose', 'initial_user_purpose', 'version', 'tags', 'execution_workspace', 'component', 'project']},
     {id: 'scope', title: 'Scope & Boundaries', keys: ['scope']},
     {id: 'truth-basis', title: 'Truth Basis', keys: ['truth_basis']},
-    {id: 'knowledge', title: 'Knowledge & Authority', keys: ['knowledge_disposition', 'source_knowledge', 'related_handoffs']},
+    {id: 'knowledge', title: 'Knowledge & Authority', keys: ['knowledge_disposition', 'semantic_model_disposition', 'source_knowledge', 'related_handoffs']},
     {id: 'obligations', title: 'Obligations', keys: ['obligations', 'requirement_breakdown']},
     {id: 'context', title: 'Decisions, Questions & Context', keys: ['context']},
     {id: 'flows', title: 'Business & Implementation Flows', keys: ['business_flow', 'implementation_flow']},
@@ -454,7 +454,7 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'steps', title: 'Execution Steps', keys: ['steps']},
     {id: 'interfaces', title: 'Interfaces & Context', keys: ['interfaces', 'context', 'related_artifacts']},
     {id: 'checks', title: 'Checks & Stopping Conditions', keys: ['essential_checks', 'optional_diagnostics', 'stopping_conditions']},
-    {id: 'outcome', title: 'Retained Outcome & Knowledge', keys: ['outcome', 'knowledge_disposition']},
+    {id: 'outcome', title: 'Retained Outcome & Knowledge', keys: ['outcome', 'knowledge_disposition', 'semantic_model_disposition']},
   ],
   'plan-v2': [
     {id: 'goal-strategy', title: 'Goal & Strategy', keys: ['goal', 'purpose', 'source_spec_id', 'component', 'version', 'strategy', 'execution_workspace']},
@@ -494,13 +494,13 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'identity', title: 'Acceptance Identity & Timestamps', keys: ['plan_id', 'task_id', 'started_at', 'accepted_at', 'product_identity', 'product_sha256', 'authority_identity']},
     {id: 'evidence', title: 'Accepted Evidence', keys: ['executor_result', 'implementation_review']},
     {id: 'validation', title: 'Validation Outcomes & Defects', keys: ['validation_outcomes', 'unresolved_material_defects']},
-    {id: 'knowledge', title: 'Knowledge Disposition & Action', keys: ['knowledge_disposition', 'knowledge_action']},
+    {id: 'knowledge', title: 'Knowledge Disposition & Action', keys: ['knowledge_disposition', 'knowledge_action', 'semantic_model_disposition']},
   ],
   'final-workflow-review': [
     {id: 'verdict', title: 'Final Verdict & Readiness', keys: ['plan_id', 'specification_id', 'archive_ready', 'reasons', 'plan_identity', 'candidate_identity', 'target_sha256', 'stage_binding']},
     {id: 'coverage-tests', title: 'Coverage & Test Outcomes', keys: ['coverage', 'test_outcomes']},
     {id: 'accepted', title: 'Accepted Results & Reviews', keys: ['accepted_results', 'accepted_reviews']},
-    {id: 'closure', title: 'Defects, Knowledge & Finalization', keys: ['unresolved_material_defects', 'knowledge_disposition', 'knowledge_return', 'repository_finalization']},
+    {id: 'closure', title: 'Defects, Knowledge & Finalization', keys: ['unresolved_material_defects', 'knowledge_disposition', 'semantic_model_disposition', 'knowledge_return', 'repository_finalization']},
   ],
   'semantic-model': [
     {id: 'semantic-summary', title: 'Model Overview & Basis', keys: ['summary', 'scope', 'relations_present', 'basis', 'authority_sources', 'open_questions']},
@@ -1021,12 +1021,13 @@ function renderGraphicSection(
     );
   }
   if (section.id === 'knowledge' && family === 'specification-v3') {
-    const handled = new Set(['knowledge_disposition', 'source_knowledge', 'related_handoffs']);
+    const handled = new Set(['knowledge_disposition', 'semantic_model_disposition', 'source_knowledge', 'related_handoffs']);
     const findVal = (key: string) => section.fields.find(f => f.key === key)?.value;
     const extraFields = section.fields.filter(f => !handled.has(f.key));
     return (
       <KnowledgeAuthorityVisual
         disposition={findVal('knowledge_disposition')}
+        semanticDisposition={findVal('semantic_model_disposition')}
         sourceKnowledge={findVal('source_knowledge')}
         relatedHandoffs={findVal('related_handoffs')}
         extraFields={extraFields}

@@ -32,7 +32,7 @@ export const flowQuerySchema=z.strictObject({
 });
 export type FlowQuery=z.output<typeof flowQuerySchema>;
 export interface FlowEvidenceReference {type:string;id?:string;path?:string;relation?:string;bindings?:Record<string,string>}
-export interface FlowBasis {kind:'authored'|'semantic-model'|'codegraph'|'implementation'|'runtime';availability:'available'|'partial'|'unavailable';summary:string;repository_ids:string[];model_id?:string;revision?:string;query?:string;references?:FlowEvidenceReference[]}
+export interface FlowBasis {kind:'authored'|'semantic-model'|'codegraph'|'implementation'|'runtime';availability:'available'|'partial'|'unavailable';summary:string;repository_ids:string[];model_id?:string;revision?:string;repository_revisions?:Record<string,string>;query?:string;references?:FlowEvidenceReference[]}
 export interface FlowEvidence {reference:FlowEvidenceReference;role:'supporting'|'contradicting'|'context';summary?:string}
 export interface FlowKnowledge extends FlowEvidence {classification:'authority'|'candidate'|'background'|'blocked';obligation_id?:string}
 export interface FlowContext {
@@ -67,7 +67,9 @@ export interface FlowProjection {
 }
 export interface FlowReference {id:string;label:string;role:'evidence'|'task'|'output';reference?:FlowEvidenceReference;stepId?:string;output?:{node_id:string;output_id:string}}
 export interface FlowModelSummary {id:string;title:string;summary?:string}
-export interface FlowData {projection?:FlowProjection;models?:FlowModelSummary[];references?:FlowReference[];reference?:ContentLink;destination?:{view:FlowView;nodeId:string;outputId?:string}}
+export interface FlowFreshnessRepo {repositoryId:string;basisRevision?:string;headRevision?:string;state:'current'|'behind'|'unavailable';reason?:string}
+export interface FlowFreshness {state:'current'|'behind'|'unavailable';behindCount:number;repositories:FlowFreshnessRepo[]}
+export interface FlowData {projection?:FlowProjection;models?:FlowModelSummary[];references?:FlowReference[];reference?:ContentLink;destination?:{view:FlowView;nodeId:string;outputId?:string};freshness?:FlowFreshness}
 
 /** Transport identity checks supplement the core's canonical schema validation. */
 export function assertFlowScope(p:FlowProjection,q:FlowQuery):void {

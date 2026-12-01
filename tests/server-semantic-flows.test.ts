@@ -1,10 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdtemp,mkdir,writeFile,rm,readFile,realpath} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {parse,stringify} from 'yaml';
-import {SemanticFlowReader,flowReferences,type FlowCoreRead} from '../server/semantic-flows.ts';
+import {SemanticFlowReader,computeFlowFreshness,flowReferences,parseBasisRevisions,type FlowCoreRead} from '../server/semantic-flows.ts';
+const exec=promisify(execFile);
 import {contractValidator,loadCatalog,readOrchestration,type Catalog} from '../server/orchestration.ts';
 import {ObservationFacade} from '../server/facade.ts';
 import {ContentStore} from '../server/safe-read.ts';
@@ -187,4 +190,90 @@ test('later-page task handles resolve exactly and recheck current viewer admissi
   const result=await f.facade.getFlow(q);assert.ok(result.data.reference?.recordKey);assert.equal(result.data.reference?.reason,undefined);
   await rm(join(f.workspace,path));const gone=await f.facade.getFlow(q);assert.ok(gone.data.reference?.reason);assert.equal(gone.data.reference?.recordKey,undefined);assert.deepEqual(calls,['resolve-link','resolve-link']);
  }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('parseBasisRevisions and computeFlowFreshness compare structured and legacy basis revisions without false negatives',()=>{
+ const revOrders='0123456789abcdef0123456789abcdef01234567';
+ const revFulfill='fedcba9876543210';
+ assert.deepEqual(
+  parseBasisRevisions({
+   kind:'authored',availability:'available',summary:'Mixed structured and legacy basis',
+   repository_ids:['orders','fulfillment','gui'],
+   repository_revisions:{orders:revOrders.toUpperCase(),invalid:'not-hex'},
+   revision:'fulfillment @ FEDCBA9876543210, gui@abc1234',
+  }),
+  {orders:revOrders,fulfillment:revFulfill,gui:'abc1234'},
+ );
+ assert.deepEqual(
+  parseBasisRevisions({
+   kind:'authored',availability:'partial',summary:'Single bare revision',
+   repository_ids:['orders'],revision:'ABCDEF12',
+  }),
+  {orders:'abcdef12'},
+ );
+ assert.deepEqual(
+  parseBasisRevisions({
+   kind:'authored',availability:'partial',summary:'Semicolon space-separated basis with prose 1234567',
+   repository_ids:['work-bundle-main','work-bundle-gui'],
+   revision:'work-bundle-main 01f84df7c20469019caaf8b1119af55a3eb86e1a; work-bundle-gui fa02a1aade72538efb5110afa4ebb97ee2b1f3c3; ignore 1234567',
+  }),
+  {'work-bundle-main':'01f84df7c20469019caaf8b1119af55a3eb86e1a','work-bundle-gui':'fa02a1aade72538efb5110afa4ebb97ee2b1f3c3'},
+ );
+
+ const current=computeFlowFreshness(
+  {kind:'authored',availability:'available',summary:'Synced',repository_ids:['orders','fulfillment'],repository_revisions:{orders:'0123456',fulfillment:revFulfill}},
+  new Map([['orders',revOrders],['fulfillment',revFulfill+'0000']]),
+ );
+ assert.equal(current.state,'current');assert.equal(current.behindCount,0);
+ assert.deepEqual(current.repositories.map(r=>r.state),['current','current']);
+
+ const behind=computeFlowFreshness(
+  {kind:'authored',availability:'available',summary:'Behind',repository_ids:['orders','fulfillment'],repository_revisions:{orders:'0123456',fulfillment:revFulfill}},
+  new Map([['orders','9999999'.repeat(5)+'99999'],['fulfillment',undefined]]),
+ );
+ assert.equal(behind.state,'behind');assert.equal(behind.behindCount,1);
+ assert.equal(behind.repositories[0].state,'behind');assert.equal(behind.repositories[1].state,'unavailable');
+
+ const unavail=computeFlowFreshness(
+  {kind:'authored',availability:'partial',summary:'Missing',repository_ids:['orders'],revision:'non-hex'},
+  new Map([['orders',revOrders]]),
+ );
+ assert.equal(unavail.state,'unavailable');assert.equal(unavail.behindCount,0);
+ assert.equal(unavail.repositories[0].reason,'No basis revision recorded');
+});
+
+test('ObservationFacade.getFlow attaches member HEAD freshness without snapshot hydration',async()=>{
+ const rawRoot=await mkdtemp(join(tmpdir(),'wb-flow-fresh-')),root=await realpath(rawRoot);
+ const workspace=join(root,'workspace'),config=join(root,'config'),repoDir=join(workspace,'orders'),toolkit=await resolveTestToolkitRoot();
+ const yaml=async(path:string,value:unknown)=>{await mkdir(dirname(path),{recursive:true});await writeFile(path,stringify(value))};
+ try{
+  await mkdir(repoDir,{recursive:true});
+  const git=(...args:string[])=>exec('git',['-C',repoDir,...args],{encoding:'utf8'}).then(r=>r.stdout.trim());
+  await git('init','-q');await git('config','user.email','flow@example.invalid');await git('config','user.name','Flow Test');
+  await writeFile(join(repoDir,'a.txt'),'one\n');await git('add','a.txt');await git('commit','-qm','first');
+  const firstHead=await git('rev-parse','HEAD');
+  await yaml(join(workspace,'.work-bundle/project.yaml'),{
+   metadata_version:4,workspace:{id:workspaceId,slug:'Example',mode:'multi-repository'},
+   source_repositories:[{id:'orders',workspace_binding:{type:'member',name:'orders'}}],
+  });
+  await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:toolkit,project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+  await yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{[workspaceId]:{workspace_root:workspace,repositories:{orders:{project_root:repoDir,git_common_dir:join(repoDir,'.git')}}}}});
+  const proj=structuredClone(projections.model_children) as FlowProjection;
+  proj.basis={...proj.basis,repository_ids:['orders','remote-missing'],repository_revisions:{orders:firstHead.slice(0,12),'remote-missing':'deadbeef'}};
+  const facade=new ObservationFacade({configRoot:config,allowedWorkspaceIds:[workspaceId],deviceBoundOnly:true,semantic:{read:async()=>structuredClone(proj)}});
+  facade.snapshot=async()=>assert.fail('getFlow freshness check cannot hydrate full workspace snapshot');
+
+  const firstRes=await facade.getFlow(query);
+  assert.equal(firstRes.data.freshness?.state,'unavailable'); // remote-missing lacks local HEAD while orders is current
+  assert.equal(firstRes.data.freshness?.repositories.find(r=>r.repositoryId==='orders')?.state,'current');
+
+  // Remove remote-missing to confirm clean current state, then advance HEAD for behind state
+  proj.basis={...proj.basis,repository_ids:['orders'],repository_revisions:{orders:firstHead.slice(0,12)}};
+  const currentRes=await facade.getFlow(query);
+  assert.equal(currentRes.data.freshness?.state,'current');assert.equal(currentRes.data.freshness?.behindCount,0);
+
+  await writeFile(join(repoDir,'a.txt'),'two\n');await git('add','a.txt');await git('commit','-qm','second');
+  const behindRes=await facade.getFlow(query);
+  assert.equal(behindRes.data.freshness?.state,'behind');assert.equal(behindRes.data.freshness?.behindCount,1);
+ }finally{await rm(root,{recursive:true,force:true})}
 });

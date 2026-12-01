@@ -1,7 +1,7 @@
 import {Fragment, useEffect, useMemo, useRef, useState} from 'react';
 import {ChevronRight, RefreshCw} from 'lucide-react';
 import type {Artifact, Observation} from '../../../shared/contracts.ts';
-import type {FlowData, FlowProjection, FlowQuery, FlowView} from '../../../shared/semantic-flows.ts';
+import type {FlowData, FlowFreshness, FlowProjection, FlowQuery, FlowView} from '../../../shared/semantic-flows.ts';
 import {encodeSelection} from '../../../shared/navigation.ts';
 import type {Selection} from '../../state.ts';
 import {api} from '../../api.ts';
@@ -103,6 +103,7 @@ interface Props {
   read?: (query: FlowQuery, signal: AbortSignal) => Promise<Observation<FlowData>>;
   initialModels?: NonNullable<FlowData['models']>;
   initialCatalogState?: 'loading' | 'ready' | 'unavailable';
+  initialFreshness?: FlowFreshness | null;
 }
 
 export default function SemanticFlowController({
@@ -120,12 +121,14 @@ export default function SemanticFlowController({
   read = api.flow,
   initialModels = [],
   initialCatalogState = 'loading',
+  initialFreshness = null,
 }: Props) {
   const view: FlowView = specification ? s.flowView : 'model';
   const [models, setModels] = useState<NonNullable<FlowData['models']>>(initialModels);
   const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'unavailable'>(initialCatalogState);
   const [flowDisplayMode, setFlowDisplayMode] = useState<'graph' | 'list'>('graph');
   const [trail, setTrail] = useState<Array<{id: string; title: string}>>([]);
+  const [freshness, setFreshness] = useState<FlowFreshness | null>(initialFreshness);
   const effectiveModelId = specification ? '' : s.modelId || (models.length >= 1 ? models[0].id : '');
   const sourceId = specification?.id ?? effectiveModelId;
   const scopeKey = JSON.stringify([workspaceId, sourceId, view]);
@@ -185,6 +188,7 @@ export default function SemanticFlowController({
     graphSnapshotRef.current = null;
     detailSnapshotRef.current = null;
     setGraph(null);
+    setFreshness(null);
     setDetailData(null);
     setTaskPage(null);
     setError('');
@@ -264,6 +268,7 @@ export default function SemanticFlowController({
           graphSnapshotRef.current = null;
           detailSnapshotRef.current = null;
           setGraph(null);
+          setFreshness(null);
           setDetailData(null);
           setTaskPage(null);
           detailSlot.cancel();
@@ -282,6 +287,7 @@ export default function SemanticFlowController({
         if (decision.projection) {
           graphSnapshotRef.current = {projection: decision.projection, epoch};
           if (decision.action === 'update') setGraph(decision.projection);
+          setFreshness(result.data.freshness ?? null);
         }
         if (p.diagnostic) setError(flowDiagnosticMessage(p));
       })
@@ -506,6 +512,7 @@ export default function SemanticFlowController({
       : null;
 
   const effectiveGraph = activeGraph ?? (!error ? matchingSeedGraph : null);
+  const effectiveFreshness = view === 'model' ? (activeGraph ? freshness : (!error ? initialFreshness : null)) : null;
 
   const seedDetail = useMemo(() => {
     if (activeDetail || !s.nodeId || !specification || !effectiveGraph) return null;
@@ -653,6 +660,25 @@ export default function SemanticFlowController({
               <span className={'badge tone-' + (effectiveGraph.basis.availability === 'unavailable' ? 'amber' : 'cyan')}>
                 {view === 'model' ? 'Authored understanding' : view === 'business' ? 'Expected behavior' : 'Proposed approach'}
               </span>
+              {view === 'model' && effectiveFreshness && (
+                <span
+                  className={
+                    'badge tone-' +
+                    (effectiveFreshness.state === 'current'
+                      ? 'green'
+                      : effectiveFreshness.state === 'behind'
+                        ? 'amber'
+                        : 'muted')
+                  }
+                >
+                  <i className="dot" aria-hidden="true" />
+                  {effectiveFreshness.state === 'current'
+                    ? 'Current with HEAD'
+                    : effectiveFreshness.state === 'behind'
+                      ? `Behind HEAD (${effectiveFreshness.behindCount})`
+                      : 'HEAD unavailable'}
+                </span>
+              )}
               <Clip text={effectiveGraph.basis.summary} className="flow-basis-summary" />
               <details className="flow-basis-details">
                 <summary>Basis &amp; revisions</summary>
@@ -662,6 +688,33 @@ export default function SemanticFlowController({
                     {effectiveGraph.basis.availability}
                     {effectiveGraph.basis.revision ? ' · ' + effectiveGraph.basis.revision : ''}
                   </small>
+                  {view === 'model' && effectiveFreshness && effectiveFreshness.repositories.length > 0 && (
+                    <ul className="flow-basis-revs mono">
+                      {effectiveFreshness.repositories.map(repo => (
+                        <li key={repo.repositoryId}>
+                          <span>{repo.repositoryId}</span>
+                          <span>
+                            {repo.basisRevision ? repo.basisRevision.slice(0, 7) : 'none'}
+                            {' → '}
+                            {repo.headRevision ? repo.headRevision.slice(0, 7) : repo.reason ?? 'unavailable'}
+                            {` (${repo.state})`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {(!effectiveFreshness || view !== 'model') &&
+                    effectiveGraph.basis.repository_revisions &&
+                    Object.keys(effectiveGraph.basis.repository_revisions).length > 0 && (
+                      <ul className="flow-basis-revs mono">
+                        {Object.entries(effectiveGraph.basis.repository_revisions).map(([repoId, rev]) => (
+                          <li key={repoId}>
+                            <span>{repoId}</span>
+                            <span>{rev.slice(0, 7)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                 </div>
               </details>
             </div>

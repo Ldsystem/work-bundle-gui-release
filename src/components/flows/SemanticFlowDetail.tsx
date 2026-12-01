@@ -620,6 +620,14 @@ export function SemanticFlowDetail({
                   </dd>
                 </div>
               )}
+              {planMeta.semanticModelDisposition && (
+                <div className="structured-kv-row">
+                  <dt>Semantic model disposition</dt>
+                  <dd>
+                    <StructuredValue value={planMeta.semanticModelDisposition} fieldKey="semantic_model_disposition" />
+                  </dd>
+                </div>
+              )}
             </dl>
           </section>
         )}

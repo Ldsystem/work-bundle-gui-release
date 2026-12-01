@@ -90,6 +90,7 @@ export type PlanNodeMeta =
       outcome?: Record<string, unknown>;
       products?: unknown;
       knowledgeDisposition?: Record<string, unknown>;
+      semanticModelDisposition?: Record<string, unknown>;
     };
 
 export interface ResolvedIoItem {
@@ -1604,6 +1605,7 @@ export function buildTaskPlanFlowModel(
   const stoppingConditions = asStringList(data.stopping_conditions);
   const outcomeRec = isRecord(data.outcome) ? data.outcome : undefined;
   const knowledgeDisposition = isRecord(data.knowledge_disposition) ? data.knowledge_disposition : undefined;
+  const semanticModelDisposition = isRecord(data.semantic_model_disposition) ? data.semantic_model_disposition : undefined;
   const outcomeSummary = asString(outcomeRec?.summary);
   const hasRetainedOutcome = Boolean(outcomeSummary || asString(outcomeRec?.controller_assessment));
 
@@ -1649,6 +1651,7 @@ export function buildTaskPlanFlowModel(
       ...(outcomeRec ? {outcome: outcomeRec} : {}),
       ...(data.products !== undefined ? {products: data.products} : {}),
       ...(knowledgeDisposition ? {knowledgeDisposition} : {}),
+      ...(semanticModelDisposition ? {semanticModelDisposition} : {}),
     },
     badges: outcomeBadges,
   });

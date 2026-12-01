@@ -4,7 +4,55 @@ import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {pythonVersion} from './toolchain.ts';
 import {contractValidator} from './orchestration.ts';
-import {assertFlowScope,flowLimits,type FlowData,type FlowProjection,type FlowQuery,type FlowReference,type FlowEvidenceReference} from '../shared/semantic-flows.ts';
+import {assertFlowScope,flowLimits,type FlowBasis,type FlowData,type FlowFreshness,type FlowFreshnessRepo,type FlowProjection,type FlowQuery,type FlowReference,type FlowEvidenceReference} from '../shared/semantic-flows.ts';
+
+const HEX_SHA_RE=/^[a-f0-9]{7,64}$/;
+export function parseBasisRevisions(basis:FlowBasis):Record<string,string>{
+ const result:Record<string,string>={};
+ if(basis.repository_revisions&&typeof basis.repository_revisions==='object'){
+  for(const [repoId,rev] of Object.entries(basis.repository_revisions)){
+   if(typeof rev!=='string')continue;
+   const norm=rev.trim().toLowerCase();
+   if(HEX_SHA_RE.test(norm))result[repoId]=norm;
+  }
+ }
+ const legacy=typeof basis.revision==='string'?basis.revision.trim():'';
+ if(legacy){
+  for(const match of legacy.matchAll(/([A-Za-z0-9][A-Za-z0-9._-]*)\s*[@:]\s*([a-fA-F0-9]{7,64})\b/g)){
+   const repoId=match[1],norm=match[2].toLowerCase();
+   if(!(repoId in result))result[repoId]=norm;
+  }
+  const declaredRepos=new Set(basis.repository_ids);
+  for(const match of legacy.matchAll(/([A-Za-z0-9][A-Za-z0-9._-]*)\s+([a-fA-F0-9]{7,64})\b/g)){
+   const repoId=match[1],norm=match[2].toLowerCase();
+   if(declaredRepos.has(repoId)&&!(repoId in result))result[repoId]=norm;
+  }
+  if(basis.repository_ids.length===1){
+   const singleRepo=basis.repository_ids[0];
+   if(!(singleRepo in result)&&/^[a-fA-F0-9]{7,64}$/.test(legacy))result[singleRepo]=legacy.toLowerCase();
+  }
+ }
+ return result;
+}
+function sameHexPrefix(left:string,right:string):boolean{
+ return left===right||left.startsWith(right)||right.startsWith(left);
+}
+export function computeFlowFreshness(basis:FlowBasis,heads:ReadonlyMap<string,string|undefined>):FlowFreshness{
+ const parsed=parseBasisRevisions(basis);
+ const repoIds=[...new Set([...basis.repository_ids,...Object.keys(parsed)])];
+ const repositories:FlowFreshnessRepo[]=repoIds.map(repositoryId=>{
+  const basisRevision=parsed[repositoryId];
+  const rawHead=heads.get(repositoryId);
+  const headRevision=typeof rawHead==='string'&&HEX_SHA_RE.test(rawHead.trim().toLowerCase())?rawHead.trim().toLowerCase():undefined;
+  if(!basisRevision)return {repositoryId,state:'unavailable',...(headRevision?{headRevision}:{}),reason:'No basis revision recorded'};
+  if(!headRevision)return {repositoryId,basisRevision,state:'unavailable',reason:'Repository HEAD unavailable'};
+  if(sameHexPrefix(headRevision,basisRevision))return {repositoryId,basisRevision,headRevision,state:'current'};
+  return {repositoryId,basisRevision,headRevision,state:'behind'};
+ });
+ const behindCount=repositories.filter(r=>r.state==='behind').length;
+ const state:FlowFreshness['state']=behindCount>0?'behind':repositories.length>0&&repositories.every(r=>r.state==='current')?'current':'unavailable';
+ return {state,behindCount,repositories};
+}
 
 export interface FlowReadContext {workspaceRoot:string;workspaceId:string;toolkit:string;configRoot:string}
 export type FlowCoreRead=(context:FlowReadContext,query:FlowQuery,signal?:AbortSignal)=>Promise<unknown>;

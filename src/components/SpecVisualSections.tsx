@@ -61,7 +61,8 @@ function dispositionTone(state: string | null): Tone {
   if (!state) return 'muted';
   const low = state.toLowerCase();
   if (low === 'required' || low === 'record' || low === 'recorded') return 'cyan';
-  if (low === 'none' || low === 'skip' || low === 'deferred' || low === 'optional') return 'muted';
+  if (low === 'amended' || low === 'completed') return 'green';
+  if (low === 'none' || low === 'not-needed' || low === 'skip' || low === 'deferred' || low === 'optional') return 'muted';
   return statusTone(state);
 }
 
@@ -505,6 +506,7 @@ export function ScopeBoundariesVisual({
 
 export interface KnowledgeAuthorityVisualProps {
   disposition?: unknown;
+  semanticDisposition?: unknown;
   sourceKnowledge?: unknown;
   relatedHandoffs?: unknown;
   extraFields?: Array<{key: string; label: string; value: unknown}>;
@@ -512,9 +514,10 @@ export interface KnowledgeAuthorityVisualProps {
   formatLabel: (key: string) => string;
 }
 
-/** Layered visual presentation for Knowledge Disposition, Decision Authority notes, and Related Handoffs. */
+/** Layered visual presentation for Knowledge Disposition, Semantic Model Disposition, Decision Authority notes, and Related Handoffs. */
 export function KnowledgeAuthorityVisual({
   disposition,
+  semanticDisposition,
   sourceKnowledge,
   relatedHandoffs,
   extraFields = [],
@@ -543,17 +546,36 @@ export function KnowledgeAuthorityVisual({
   const handoffItems = normalizeList(relatedHandoffs);
   const handoffDeclared = relatedHandoffs !== undefined;
 
+  const semRecord = isRecord(semanticDisposition) ? semanticDisposition : null;
+  const semState = semRecord
+    ? asText(semRecord.disposition ?? semRecord.status ?? semRecord.action)
+    : asText(semanticDisposition);
+  const semRationale = semRecord ? asText(semRecord.rationale ?? semRecord.reason) : null;
+  const semModelId = semRecord ? asText(semRecord.model_id) : null;
+  const semAffectedNodes =
+    semRecord && Array.isArray(semRecord.affected_node_ids)
+      ? semRecord.affected_node_ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+
   return (
     <div className="sv-canvas" data-component="knowledge-visual">
-      {(disposition !== undefined || authItems.length > 0 || handoffDeclared) && (
+      {(disposition !== undefined || semanticDisposition !== undefined || authItems.length > 0 || handoffDeclared) && (
         <div className="sv-ribbon">
           <div className="sv-ribbon-left">
-            <Badge tone={dispositionTone(dispState)} dot>
-              <BookOpen size={12} aria-hidden="true" />
-              <span>Knowledge disposition: {dispState ?? 'Not declared'}</span>
-            </Badge>
+            {disposition !== undefined && (
+              <Badge tone={dispositionTone(dispState)} dot>
+                <BookOpen size={12} aria-hidden="true" />
+                <span>Knowledge disposition: {dispState ?? 'Not declared'}</span>
+              </Badge>
+            )}
+            {semanticDisposition !== undefined && (
+              <Badge tone={dispositionTone(semState)} dot>
+                <span>Semantic model: {semState ?? 'Not declared'}</span>
+              </Badge>
+            )}
           </div>
           <div className="sv-chip-cluster">
+            {semModelId && <Chip mono>{semModelId}</Chip>}
             <Chip mono>Authority notes: {authItems.length}</Chip>
             {handoffDeclared && <Chip mono>Handoffs: {handoffItems.length}</Chip>}
           </div>
@@ -567,6 +589,22 @@ export function KnowledgeAuthorityVisual({
             <span>Disposition rationale</span>
           </div>
           <p className="sv-hero-text">{dispRationale}</p>
+        </div>
+      )}
+
+      {(semRationale || semAffectedNodes.length > 0) && (
+        <div className="sv-hero-banner" data-field-key="semantic_model_disposition">
+          <div className="sv-eyebrow">
+            <span>Semantic model disposition{semModelId ? ` · ${semModelId}` : ''}</span>
+          </div>
+          {semRationale && <p className="sv-hero-text">{semRationale}</p>}
+          {semAffectedNodes.length > 0 && (
+            <div className="sv-chip-cluster">
+              {semAffectedNodes.map(nodeId => (
+                <Chip key={nodeId} mono>{nodeId}</Chip>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

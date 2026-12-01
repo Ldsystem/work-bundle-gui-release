@@ -14,7 +14,8 @@ import { frontmatter } from './safe-read.ts';
 import { encodeSelection, workspaceIdSchema, workspaceViewSchema, type Selection, type WorkspaceView } from '../shared/navigation.ts';
 import { presentationTargetSchema, type PresentationTarget, type PresentationSelection, type PresentDestination } from '../shared/presentation.ts';
 import {flowQuerySchema,type FlowData,type FlowQuery} from '../shared/semantic-flows.ts';
-import {SemanticFlowReader} from './semantic-flows.ts';
+import {SemanticFlowReader,computeFlowFreshness,parseBasisRevisions} from './semantic-flows.ts';
+import {admitRepository,runRepositoryGit} from './repository-git.ts';
 import {validFlowTarget} from '../shared/navigation.ts';
 import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations,PlanExecutionStatusSnapshot } from '../shared/contracts.ts';
 export interface RecordSummary {recordKey:string;workspaceId:string;collection:RecordCollection;id:string;title:string;family?:string;path?:string;sourceScope:string;contentRef?:string;status?:string|null}
@@ -45,6 +46,24 @@ export class ObservationFacade {
     if(ref.type==='source_note'&&ref.path){const notes=current.workspace.notes.filter(n=>n.path===ref.path);const note=notes.length===1?notes[0]:undefined;link={label:reference.label,workspaceId:query.workspaceId,...(note?.contentRef?{contentRef:note.contentRef}:{reason:'Declared note unavailable or excluded'})};}
     data={reference:{...link,label:reference.label}};
    }
+  }
+  if(query.sourceKind==='semantic-model'&&data.projection&&!data.projection.diagnostic&&data.projection.basis.availability!=='unavailable'&&(query.operation==='roots'||query.operation==='children'||query.operation==='detail')){
+   const basisRevs=parseBasisRevisions(data.projection.basis);
+   const repoIds=[...new Set([...data.projection.basis.repository_ids,...Object.keys(basisRevs)])];
+   const memberById=new Map(context.members.map(m=>[m.id,m]));
+   const heads=new Map<string,string|undefined>();
+   await Promise.all(repoIds.map(async repoId=>{
+    const member=memberById.get(repoId);
+    if(!member?.root||member.admissionReason){heads.set(repoId,undefined);return;}
+    try{
+     const identity=await admitRepository(member.root,{expectedCommonDir:member.expectedCommonDir,signal,timeoutMs:2000});
+     const head=(await runRepositoryGit(identity.root,['rev-parse','--verify','HEAD^{commit}'],{signal,timeoutMs:2000})).toString('utf8').trim().toLowerCase();
+     heads.set(repoId,/^[a-f0-9]{7,64}$/.test(head)?head:undefined);
+    }catch{
+     heads.set(repoId,undefined);
+    }
+   }));
+   data={...data,freshness:computeFlowFreshness(data.projection.basis,heads)};
   }
   const current=await this.workspace(query.workspaceId,true);signal?.throwIfAborted();if(this.reader.workspaceRoot(query.workspaceId,current.snapshot)!==context.workspaceRoot||this.reader.toolkitFor(current.snapshot)!==context.toolkit)throw Error('WORKSPACE_UNAVAILABLE');
   const unavailable=!!data.projection?.diagnostic||data.projection?.basis.availability==='unavailable';

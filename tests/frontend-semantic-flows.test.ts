@@ -26,7 +26,7 @@ import {flowReferences} from '../server/semantic-flows.ts';
 import {readSelection,selectionHash,initialSelection} from '../src/state.ts';
 import {encodeSelection,decodeSelection} from '../shared/navigation.ts';
 import {resolvePresentation} from '../src/presentation.ts';
-import type {FlowProjection} from '../shared/semantic-flows.ts';
+import type {FlowFreshness, FlowProjection} from '../shared/semantic-flows.ts';
 import {semanticExample} from './fixtures/semantic-flows.ts';
 import {semanticScaleExample} from './fixtures/semantic-flows-v2.ts';
 
@@ -329,4 +329,49 @@ test('SemanticFlowDetail renders directional I/O graphic strip and SemanticFlowC
   ],
  }));
  assert.match(multiModelHtml,/<select aria-label="Authored semantic model"/);
+
+ const seedModelProj=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
+ seedModelProj.scope={...seedModelProj.scope,workspace_id:'wb-example',source_id:'model-work-bundle',node_id:undefined,operation:'roots'};
+ seedModelProj.basis={...seedModelProj.basis,repository_ids:['wb-main'],repository_revisions:{'wb-main':'abcdef123456'}};
+ const freshnessCases:Array<[FlowFreshness,RegExp]>=[
+  [{state:'current',behindCount:0,repositories:[{repositoryId:'wb-main',basisRevision:'abcdef123456',headRevision:'abcdef1234567890',state:'current'}]},/Current with HEAD/],
+  [{state:'behind',behindCount:1,repositories:[{repositoryId:'wb-main',basisRevision:'abcdef123456',headRevision:'9999999888887777',state:'behind'}]},/Behind HEAD \(1\)/],
+  [{state:'unavailable',behindCount:0,repositories:[{repositoryId:'wb-main',basisRevision:'abcdef123456',state:'unavailable',reason:'Repository HEAD unavailable'}]},/HEAD unavailable/],
+ ];
+ for(const [freshness,expectedText] of freshnessCases){
+  const html=renderToStaticMarkup(createElement(SemanticFlowController,{
+   workspaceId:'wb-example',
+   selection:{...initialSelection,view:'workspace',operation:'flows',workspaceId:'wb-example'},
+   navigate:()=>{},
+   onRead:()=>{},
+   initialCatalogState:'ready',
+   initialModels:[{id:'model-work-bundle',title:'WorkBundle workspace semantic graph'}],
+   seedProjection:seedModelProj,
+   initialFreshness:freshness,
+  }));
+  assert.match(html,expectedText);
+  assert.match(html,/wb-main/);
+  assert.match(html,/abcdef1/);
+ }
+
+ const detailAttrs:ResolvedNodeAttributes={
+  obligations:[],decisions:[],authority:[],knowledge:[],evidence:[],questions:[],
+  observations:[],gaps:[],references:[],unresolvedIds:[],ioItems:[],specNodeLinks:[],badges:[],
+  planMeta:{
+   kind:'outcome',
+   essentialChecks:[],
+   optionalDiagnostics:[],
+   stoppingConditions:[],
+   knowledgeDisposition:{action:'none',reason:'No durable note delta'},
+   semanticModelDisposition:{disposition:'required',rationale:'New component edge added',model_id:'model-work-bundle'},
+  },
+ };
+ const detailWithSemDisp=renderToStaticMarkup(createElement(SemanticFlowDetail,{
+  projection:structuredClone(semanticScaleExample.projections.business_detail) as FlowProjection,
+  references:flowReferences(semanticScaleExample.projections.business_detail as FlowProjection),
+  attributes:detailAttrs,
+  ...detailProps,
+ }));
+ assert.match(detailWithSemDisp,/Semantic model disposition/);
+ assert.match(detailWithSemDisp,/New component edge added/);
 });

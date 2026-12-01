@@ -436,35 +436,48 @@ function OrchestrationSummary({roots}: {roots: Artifact[]}) {
 
 function TaskPlanOutcome({artifact}: {artifact: Artifact}) {
   const outcome = isRecord(artifact.data.outcome) ? artifact.data.outcome : null;
+  const semanticModelDisposition = artifact.data.semantic_model_disposition ?? outcome?.semantic_model_disposition;
   return (
     <HudPanel id="task-plan-outcome" title="Retained outcome" icon={FileText}>
-      {outcome ? (
+      {outcome || semanticModelDisposition !== undefined ? (
         <div className="disclosure-body">
-          {outcome.summary !== undefined && <StructuredValue value={outcome.summary} fieldKey="summary" />}
+          {outcome?.summary !== undefined && <StructuredValue value={outcome.summary} fieldKey="summary" />}
           <dl className="planning-facts">
-            <div>
-              <dt>Validation outcomes</dt>
-              <dd>
-                {Array.isArray(outcome.validation_outcomes) && outcome.validation_outcomes.length ? (
-                  <StructuredValue value={outcome.validation_outcomes} fieldKey="validation_outcomes" />
-                ) : (
-                  'None declared'
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Controller assessment</dt>
-              <dd>
-                <StructuredValue value={outcome.controller_assessment} fieldKey="controller_assessment" />
-              </dd>
-            </div>
-            <div>
-              <dt>Knowledge disposition</dt>
-              <dd>
-                <StructuredValue value={outcome.knowledge_disposition} fieldKey="knowledge_disposition" />
-              </dd>
-            </div>
-            {Array.isArray(outcome.advice) && outcome.advice.length > 0 && (
+            {outcome && (
+              <>
+                <div>
+                  <dt>Validation outcomes</dt>
+                  <dd>
+                    {Array.isArray(outcome.validation_outcomes) && outcome.validation_outcomes.length ? (
+                      <StructuredValue value={outcome.validation_outcomes} fieldKey="validation_outcomes" />
+                    ) : (
+                      'None declared'
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Controller assessment</dt>
+                  <dd>
+                    <StructuredValue value={outcome.controller_assessment} fieldKey="controller_assessment" />
+                  </dd>
+                </div>
+                <div>
+                  <dt>Knowledge disposition</dt>
+                  <dd>
+                    <StructuredValue value={outcome.knowledge_disposition} fieldKey="knowledge_disposition" />
+                  </dd>
+                </div>
+              </>
+            )}
+            {semanticModelDisposition !== undefined && (
+              <div>
+                <dt>Semantic model disposition</dt>
+                <dd>
+                  <StructuredValue value={semanticModelDisposition} fieldKey="semantic_model_disposition" />
+                </dd>
+              </div>
+            )}
+            {outcome && Array.isArray(outcome.advice) && outcome.advice.length > 0 && (
               <div>
                 <dt>Advice</dt>
                 <dd>

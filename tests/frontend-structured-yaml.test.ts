@@ -1001,4 +1001,46 @@ test('StructuredYamlView renders graphic pipelines, dataflows, scorecards, gauge
   assert.match(rootArrayHtml, /ingest/);
   assert.match(rootArrayHtml, /biz/);
   assertNoJsonLeak(rootArrayHtml, 'StructuredYamlView root JSON array');
+
+  // semantic_model_disposition beside knowledge_disposition on spec-v3, final-workflow-review, task-plan-v3, and semantic-model repository_revisions
+  const specWithSemDisp = structuredClone(ARTIFACT_FIXTURES['specification-v3'].data) as Record<string, unknown>;
+  specWithSemDisp.knowledge_disposition = {disposition: 'not-needed', rationale: 'No new note needed'};
+  specWithSemDisp.semantic_model_disposition = {
+    disposition: 'amended',
+    rationale: 'Updated model-ordering edges',
+    model_id: 'model-ordering',
+    affected_node_ids: ['entity-intake', 'entity-validator'],
+  };
+  const specSemHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: specWithSemDisp}));
+  assert.match(specSemHtml, /Semantic model: amended/);
+  assert.match(specSemHtml, /Updated model-ordering edges/);
+  assert.match(specSemHtml, /entity-intake/);
+  assertNoJsonLeak(specSemHtml, 'StructuredYamlView specification-v3 semantic_model_disposition');
+
+  // Legacy specification-v3 without semantic_model_disposition omits badge cleanly
+  assert.doesNotMatch(specHtml, /Semantic model:/);
+
+  const finalWithSemDisp = {
+    ...ARTIFACT_FIXTURES['final-workflow-review'].data,
+    semantic_model_disposition: {
+      disposition: 'required',
+      rationale: 'Reconcile model-work-bundle before archival',
+      model_id: 'model-work-bundle',
+    },
+  };
+  const finalSemHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: finalWithSemDisp}));
+  assert.match(finalSemHtml, /Reconcile model-work-bundle before archival/);
+  assertNoJsonLeak(finalSemHtml, 'StructuredYamlView final-workflow-review semantic_model_disposition');
+
+  const modelWithRevs = {
+    ...ARTIFACT_FIXTURES['semantic-model'].data,
+    basis: {
+      ...(ARTIFACT_FIXTURES['semantic-model'].data.basis as Record<string, unknown>),
+      repository_revisions: {'work-bundle-main': 'abcdef1234567', 'work-bundle-gui': '7654321fedcba'},
+    },
+  };
+  const modelRevsHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: modelWithRevs}));
+  assert.match(modelRevsHtml, /Repository revisions/);
+  assert.match(modelRevsHtml, /work-bundle-main: abcdef123456/);
+  assertNoJsonLeak(modelRevsHtml, 'StructuredYamlView semantic-model basis.repository_revisions');
 });

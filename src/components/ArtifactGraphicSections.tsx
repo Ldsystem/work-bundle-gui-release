@@ -1128,6 +1128,16 @@ export function SemanticModelSummaryVisual({
               <span className="mono">{asText(basis.revision)}</span>
             </div>
           )}
+          {isRecord(basis.repository_revisions) && Object.keys(basis.repository_revisions).length > 0 && (
+            <div className="ag-context-block" data-field-key="repository_revisions">
+              <div className="ag-sub-label">Repository revisions</div>
+              <div className="ag-semantic-meta-strip">
+                {Object.entries(basis.repository_revisions).map(([repoId, rev]) => (
+                  <Chip key={repoId} mono>{repoId}: {String(rev).slice(0, 12)}</Chip>
+                ))}
+              </div>
+            </div>
+          )}
           {basisRefs.length > 0 && (
             <div className="ag-context-block">
               <div className="ag-sub-label">Observed references ({basisRefs.length})</div>
