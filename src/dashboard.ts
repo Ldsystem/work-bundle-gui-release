@@ -1,5 +1,5 @@
 import {activityTimestamp} from '../shared/observation.ts';
-import type {Defect,Invocations,Rule,Snapshot,Workspace} from '../shared/contracts.ts';
+import type {Defect,Invocations,RemoteExecutionMarker,RemoteMachineCapabilities,Rule,Snapshot,Workspace} from '../shared/contracts.ts';
 
 /** Returned records do not establish a complete total when an input index or workspace was unreadable. */
 export const ruleIndexIncomplete=(snapshot:Pick<Snapshot,'diagnostics'|'workspaces'>):boolean=>
@@ -204,3 +204,25 @@ export function memberProgressCounts(links:readonly Parameters<typeof memberProg
 
 export type RepositoryState='clean'|'changes'|'unknown'|'unavailable';
 export const repositoryState=(r:Workspace['repositories'][number]):RepositoryState=>!r.available?'unavailable':r.dirty===true?'changes':r.dirty===false?'clean':'unknown';
+
+export function formatBytes(bytes:number|null|undefined):string{
+ if(bytes===null||bytes===undefined||!Number.isFinite(bytes)||bytes<0)return 'Unavailable';
+ if(bytes<1024)return `${Math.round(bytes)} B`;
+ const units=['KiB','MiB','GiB','TiB'];
+ let value=bytes/1024,unit=0;
+ while(value>=1024&&unit<units.length-1){value/=1024;unit++;}
+ return `${value>=100?Math.round(value):value.toFixed(1)} ${units[unit]}`;
+}
+
+export function remoteCapabilitiesList(capabilities:RemoteMachineCapabilities):string[]{
+ const entries:[keyof RemoteMachineCapabilities,string][]=[['hasTar','tar'],['hasRsync','rsync'],['hasGit','git'],['hasPython3','python3'],['hasPwsh','pwsh'],['hasPowerShell','powershell']];
+ return entries.filter(([k])=>capabilities[k]===true).map(([,label])=>label);
+}
+
+export interface RemoteEnvironmentDescriptor{name:string;osFamily:'linux'|'windows';arch?:string;purpose?:string;preferredSync?:'auto'|'tar'|'rsync';isDefault:boolean}
+export function remoteMarkerSummary(marker:RemoteExecutionMarker):{modeLabel:string;environments:RemoteEnvironmentDescriptor[]}{
+ const environments=Object.entries(marker.environments)
+  .map(([name,env])=>({name,osFamily:env.osFamily,arch:env.arch,purpose:env.purpose,preferredSync:env.preferredSync,isDefault:name===marker.defaultEnvironment}))
+  .sort((a,b)=>Number(b.isDefault)-Number(a.isDefault)||a.name.localeCompare(b.name));
+ return {modeLabel:marker.mode==='required'?'Remote required':'Remote preferred',environments};
+}

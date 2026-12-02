@@ -3,7 +3,7 @@ const error='SELECTION_UNAVAILABLE';
 export const workspaceIdSchema=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[^\u0000-\u001f\u007f/\\]+$/,{error});
 export const recordKeySchema=z.string({error}).regex(/^[a-f0-9]{64}$/,{error});
 export const contentRefSchema=z.string({error}).regex(/^[a-f0-9]{32}$/,{error});
-export const workspaceViewSchema=z.enum(['overview','agenda','specifications','knowledge','rules','credentials','repository','flows'],{error});
+export const workspaceViewSchema=z.enum(['overview','agenda','specifications','knowledge','rules','credentials','repository','flows','remote'],{error});
 export type WorkspaceView=z.output<typeof workspaceViewSchema>;
 export const PRESENTATION_SECTIONS=['overview','requirements','questions','flows','timeline','phase','task','raw'] as const;
 export const sectionAnchorSchema=z.enum(PRESENTATION_SECTIONS,{error});
@@ -26,7 +26,7 @@ export function validRepositoryTarget(v:TargetFields):boolean {
 }
 /** Existing issued artifact links retain their optional workspaceView. */
 export const selectionSchema=z.strictObject({workspaceId:workspaceIdSchema,workspaceView:workspaceViewSchema.optional(),recordKey:recordKeySchema.optional(),contentRef:contentRefSchema.optional(),specificationKey:recordKeySchema.optional(),taskKey:recordKeySchema.optional(),section:sectionAnchorSchema.optional(),...repositorySelectionFields,...flowSelectionFields},{error})
- .refine(v=>validRepositoryTarget(v)&&validFlowTarget(v)&&(!v.repositoryId||v.workspaceView==='repository')&&(v.workspaceView!=='repository'||!v.recordKey&&!v.contentRef&&!v.specificationKey&&!v.taskKey)&&(v.workspaceView!=='flows'||!v.recordKey&&!v.contentRef&&!v.specificationKey&&!v.taskKey),{error});
+ .refine(v=>validRepositoryTarget(v)&&validFlowTarget(v)&&(!v.repositoryId||v.workspaceView==='repository')&&(v.workspaceView!=='repository'||!v.recordKey&&!v.contentRef&&!v.specificationKey&&!v.taskKey)&&(v.workspaceView!=='flows'||!v.recordKey&&!v.contentRef&&!v.specificationKey&&!v.taskKey)&&(v.workspaceView!=='remote'||!v.recordKey&&!v.contentRef&&!v.specificationKey&&!v.taskKey),{error});
 export type Selection=z.output<typeof selectionSchema>;
 export function encodeSelection(selection:Selection):string {const result=selectionSchema.safeParse(selection);if(!result.success)throw new Error(error);return '#wb='+encodeURIComponent(JSON.stringify(result.data));}
 export function decodeSelection(fragment:string):Selection|null {if(fragment.length>16384||!fragment.startsWith('#wb='))return null;try{const result=selectionSchema.safeParse(JSON.parse(decodeURIComponent(fragment.slice(4))));return result.success?result.data:null}catch{return null}}

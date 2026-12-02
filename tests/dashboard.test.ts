@@ -7,13 +7,12 @@ import {estimateTaskCardHeight,layoutTimeline,TIMELINE} from '../src/timelineLay
 import type {CalendarDay} from '../src/dashboard.ts';
 import {QUICK_OPERATIONS} from '../src/state.ts';
 
-test('quick operations start with Overview and pair Visible Rules with Credentials in the last row',()=>{
- assert.deepEqual(QUICK_OPERATIONS,['overview','specifications','knowledge','agenda','rules','credentials']);
- const rows=[0,2,4].map(i=>QUICK_OPERATIONS.slice(i,i+2));
- assert.deepEqual(rows.at(-1),['rules','credentials']);
+test('quick operations start with Overview and end with Visible Rules and Credentials',()=>{
+ assert.deepEqual(QUICK_OPERATIONS,['overview','specifications','flows','knowledge','agenda','rules','credentials']);
+ assert.deepEqual(QUICK_OPERATIONS.slice(-2),['rules','credentials']);
 });
 import type {TimelinePlan,TimelineTask} from '../shared/contracts.ts';
-import {activityCalendar,activityContribution,calendarWeeks,countBy,memberProgress,memberProgressCounts,defectDistribution,fleetSummary,invocationSummary,keyed,latencyBand,latencyBySlowest,monthLabels,recordColumns,repositoryState,ruleDistribution,sharedValue,weeklyActivity,workspacesByRecentActivity} from '../src/dashboard.ts';
+import {activityCalendar,activityContribution,calendarWeeks,countBy,formatBytes,memberProgress,memberProgressCounts,defectDistribution,fleetSummary,invocationSummary,keyed,latencyBand,latencyBySlowest,monthLabels,recordColumns,remoteCapabilitiesList,remoteMarkerSummary,repositoryState,ruleDistribution,sharedValue,weeklyActivity,workspacesByRecentActivity} from '../src/dashboard.ts';
 
 const workspace=(id:string,patch:Partial<Workspace>={}):Workspace=>({id,slug:id,available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:0,notes:0,rules:0,credentials:null},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'No index',entries:[]},diagnostics:[],...patch});
 const artifact=(data:Record<string,unknown>):Artifact=>({id:'record',family:'agenda',artifactType:'agenda',title:'Record',schemaVersion:1,status:'open',lifecycle:'active',path:'record.agenda.yaml',data,references:[]});
@@ -89,7 +88,7 @@ test('weekly activity buckets by ISO week ending with the capture week and ignor
 });
 
 test('invocation summary reports the producer overall median and never infers failures beyond the listed page',()=>{
- const base:Invocations={state:'available',window:{from:null,to:null},range:null,activity:[],overall:{samples:4,medianMs:25},frequency:[{surface:'wb',command:'a',count:3},{surface:'orch',command:'b',count:5},{surface:'wb',command:'c',count:4}],latency:[{command:'a',samples:1,medianMs:100},{command:'b',samples:3,medianMs:20},{command:'c',samples:0,medianMs:null}],failures:[],aggregation:''};
+ const base:Invocations={state:'available',window:{from:null,to:null},range:null,activity:[],overall:{samples:4,medianMs:25},frequency:[{surface:'wb',command:'a',count:3},{surface:'orch',command:'b',count:5},{surface:'wb',command:'c',count:4}],latency:[{surface:'wb',command:'a',samples:1,medianMs:100},{surface:'orch',command:'b',samples:3,medianMs:20},{surface:'wb',command:'c',samples:0,medianMs:null}],failures:[],aggregation:''};
  const s=invocationSummary(base)!;
  assert.equal(s.samples,12);assert.equal(s.timedSamples,4);assert.equal(s.medianMs,25,'medians of commands are not recombined');
  assert.deepEqual(s.surfaces,[{surface:'wb',count:7},{surface:'orch',count:5}]);
@@ -161,7 +160,7 @@ test('month labels need three columns of room; a crowded leading partial month y
 const task=(id:string,patch:Partial<TimelineTask>={}):TimelineTask=>({id,path:id+'.task.yaml',planId:'P',phaseId:'H',title:'Task '+id,purpose:'Short purpose.',status:'done',order:0,timing:{state:'unavailable',totalMs:null,basis:'',intervals:[],timestamps:[],sources:[]},categories:[],...patch});
 test('task cards are sized from their content and the first card follows the phase head without a gap',()=>{
  const short=estimateTaskCardHeight(task('a'));
- assert.ok(short<180,'a minimal card with keyboard/copy controls stays compact: '+short);
+ assert.ok(short<220,'a minimal card with keyboard/copy controls and repository labels stays compact: '+short);
  assert.ok(estimateTaskCardHeight(task('b',{purpose:'x'.repeat(600)}))>short+80,'long purposes grow the card');
  const plan:TimelinePlan={id:'P',path:'p.plan.yaml',specificationId:'S',title:'Plan',status:null,ordering:'canonical',phases:[{id:'H',path:'h.phase.yaml',title:'Phase',status:null,order:0,tasks:[task('a'),task('b')]},{id:'J',path:'j.phase.yaml',title:'Empty',status:null,order:1,tasks:[]}]};
  const layout=layoutTimeline(plan),[first,second]=layout.rows;
@@ -171,4 +170,15 @@ test('task cards are sized from their content and the first card follows the pha
  assert.ok(layout.phases[1].y>second.y+second.height,'phases never overlap cards');
  assert.equal(layout.height,layout.phases[1].end+TIMELINE.phaseGap);
  assert.deepEqual(layoutTimeline(plan),layout,'positions are stable for the same data');
+});
+
+test('remote formatting helpers handle bytes, capabilities, and default-first marker environments',()=>{
+ assert.equal(formatBytes(null),'Unavailable');
+ assert.equal(formatBytes(0),'0 B');
+ assert.equal(formatBytes(1024),'1.0 KiB');
+ assert.equal(formatBytes(1048576),'1.0 MiB');
+ assert.deepEqual(remoteCapabilitiesList({hasTar:true,hasRsync:false,hasGit:true,hasPython3:null,hasPwsh:true,hasPowerShell:false}),['tar','git','pwsh']);
+ const summary=remoteMarkerSummary({schemaVersion:1,mode:'preferred',defaultEnvironment:'win',environments:{linux:{osFamily:'linux'},win:{osFamily:'windows',arch:'amd64'}}});
+ assert.equal(summary.modeLabel,'Remote preferred');
+ assert.deepEqual(summary.environments.map(e=>[e.name,e.isDefault]),[['win',true],['linux',false]]);
 });

@@ -1171,3 +1171,30 @@ button.flow-node-attr-pill.is-interactive:focus-visible{outline:2px solid var(--
 @container semantic-flow (max-width:560px){.flow-interaction-hint{display:none}.flow-interaction-hint+.flow-expand-button{margin-left:auto}}
 @container semantic-flow (max-width:500px){.flow-io{grid-template-columns:1fr}.flow-heading .segmented button{flex:1;padding-inline:6px}.flow-stage-tools .flow-scope{order:3;flex-basis:100%}.flow-detail-head{flex-direction:column}.flow-heading label{max-width:none}.flow-basis{align-items:start}}
 @media(forced-colors:active){.flow-workbench:has(.flow-stage.is-expanded),.flow-stage.is-expanded,.flow-edge-label,button.flow-node-attr-pill.is-interactive.is-active{border:1px solid CanvasText}.flow-node-box,.flow-branch-box{stroke:CanvasText}.flow-node.is-selected .flow-node-box,.flow-branch-node.is-expanded .flow-branch-box{stroke:Highlight}}
+
+/* Remote execution observability (Dashboard HUD, repo badges, and 9th focused workspace view) */
+.remote-badge-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+.remote-badge-row .badge{display:inline-flex;align-items:center;gap:4px}
+.remote-rollup{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--fill-soft)}
+.remote-rollup>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.remote-rollup dt{font-size:var(--text-xs);color:var(--muted)}
+.remote-rollup dd{margin:0;font-size:15px;font-weight:600;color:var(--text)}
+.remote-rollup dd small{font-size:12px;font-weight:400;color:var(--muted)}
+.remote-id-line,.remote-chip-list,.remote-activity-counts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:5px}
+.remote-view{display:flex;flex-direction:column;gap:14px}
+.remote-heading{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px}
+.remote-subtitle{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:4px 0 0;color:var(--muted);font-size:13px}
+.remote-env-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font-size:12px}
+.remote-tables-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.remote-subpanel{margin-top:12px;padding-top:10px;border-top:1px solid var(--border-soft)}
+.remote-subpanel h3{margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.remote-compact-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.remote-compact-list>li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid var(--border-soft)}
+.remote-compact-list>li:last-child{border-bottom:0}
+.remote-machines-table .c-machine{width:24%}.remote-machines-table .c-platform{width:16%}.remote-machines-table .c-caps{width:24%}.remote-machines-table .c-activity{width:22%}.remote-machines-table .c-probed{width:14%}
+.remote-repos-table .c-repo{width:22%}.remote-repos-table .c-bindings{width:20%}.remote-repos-table .c-mirror{width:16%}.remote-repos-table .c-usage{width:16%}.remote-repos-table .c-sync{width:13%}.remote-repos-table .c-active{width:13%}
+.remote-jobs-table .c-job{width:14%}.remote-jobs-table .c-scope{width:16%}.remote-jobs-table .c-machine{width:15%}.remote-jobs-table .c-state{width:12%}.remote-jobs-table .c-pid{width:14%}.remote-jobs-table .c-logs{width:11%}.remote-jobs-table .c-times{width:18%}
+.remote-tunnels-table .c-tunnel{width:13%}.remote-tunnels-table .c-scope{width:14%}.remote-tunnels-table .c-machine{width:13%}.remote-tunnels-table .c-route{width:26%}.remote-tunnels-table .c-pid{width:10%}.remote-tunnels-table .c-state{width:11%}.remote-tunnels-table .c-opened{width:13%}
+.remote-temp-table .c-file{width:34%}.remote-temp-table .c-kind{width:18%}.remote-temp-table .c-machine{width:18%}.remote-temp-table .c-size{width:14%}.remote-temp-table .c-state{width:16%}
+.remote-conn-table .c-conn{width:30%}.remote-conn-table .c-machine{width:28%}.remote-conn-table .c-state{width:18%}.remote-conn-table .c-used{width:24%}
+@media(max-width:960px){.remote-tables-pair{grid-template-columns:minmax(0,1fr)}}

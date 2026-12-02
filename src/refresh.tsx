@@ -1,6 +1,6 @@
 import {createContext,useContext,useEffect,useRef} from 'react';
 import type {BrowserObservation} from '../shared/observation.ts';
-import type {Snapshot,WorkspaceInvalidationEvent} from '../shared/contracts.ts';
+import type {RemoteInvalidationEvent,Snapshot,WorkspaceInvalidationEvent} from '../shared/contracts.ts';
 import {admittedSelection,type Selection} from './state.ts';
 
 export const LiveRefresh=createContext(true);
@@ -8,14 +8,16 @@ export const useLiveRefresh=()=>useContext(LiveRefresh);
 export const LIVE_REFRESH_KEY='workbundle.liveRefresh';
 
 export type WorkspaceInvalidationListener=(event:WorkspaceInvalidationEvent)=>void;
+export type RemoteInvalidationListener=(event:RemoteInvalidationEvent)=>void;
 export interface WorkspaceInvalidationTransport {
  subscribe:(workspaceId:string)=>void;
  unsubscribe:(workspaceId:string)=>void;
 }
 
-/** Ref-counted workspace invalidation bus shared across App, SprintTimeline, and ReadOnlyViewer. */
+/** Ref-counted workspace and global remote invalidation bus shared across App, RemoteView, SprintTimeline, and ReadOnlyViewer. */
 export class WorkspaceInvalidationBus {
  private listeners=new Map<string,Set<WorkspaceInvalidationListener>>();
+ private remoteListeners=new Set<RemoteInvalidationListener>();
  private transport:WorkspaceInvalidationTransport|null=null;
 
  setTransport(transport:WorkspaceInvalidationTransport|null):void {
@@ -43,6 +45,11 @@ export class WorkspaceInvalidationBus {
   };
  }
 
+ subscribeRemote(listener:RemoteInvalidationListener):()=>void {
+  this.remoteListeners.add(listener);
+  return ()=>{this.remoteListeners.delete(listener);};
+ }
+
  emit(event:WorkspaceInvalidationEvent):void {
   if(!event||typeof event.workspaceId!=='string'||!event.workspaceId||typeof event.revision!=='string')return;
   const set=this.listeners.get(event.workspaceId);
@@ -50,8 +57,17 @@ export class WorkspaceInvalidationBus {
   for(const listener of [...set])listener(event);
  }
 
+ emitRemote(event:RemoteInvalidationEvent):void {
+  if(!event||event.scope!=='remote'||typeof event.revision!=='string'||!event.revision)return;
+  for(const listener of [...this.remoteListeners])listener(event);
+ }
+
  watchedWorkspaceIds():string[] {
   return [...this.listeners.keys()];
+ }
+
+ remoteListenerCount():number {
+  return this.remoteListeners.size;
  }
 }
 
@@ -72,6 +88,22 @@ export function useWorkspaceInvalidation(
   if(!bus||!workspaceId||!live||!enabled)return;
   return bus.subscribe(workspaceId,event=>callbackRef.current(event));
  },[bus,workspaceId,live,enabled]);
+}
+
+/** Subscribe to config-root remote:invalidated pushes while Live mode is enabled. */
+export function useRemoteInvalidation(
+ onInvalidate:RemoteInvalidationListener,
+ options:{enabled?:boolean}={},
+):void {
+ const live=useLiveRefresh();
+ const bus=useContext(WorkspaceInvalidationContext);
+ const enabled=options.enabled??true;
+ const callbackRef=useRef(onInvalidate);
+ callbackRef.current=onInvalidate;
+ useEffect(()=>{
+  if(!bus||!live||!enabled)return;
+  return bus.subscribeRemote(event=>callbackRef.current(event));
+ },[bus,live,enabled]);
 }
 
 /** Header refresh icon: live mode loads on push (not a trigger); paused/manual mode loads on click. Spins only while a load is in flight. */

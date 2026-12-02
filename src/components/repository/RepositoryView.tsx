@@ -1,11 +1,12 @@
-import {AlertTriangle, Archive, Bot, CheckCircle2, ChevronRight, File, FileCode2, Folder, FolderGit2, GitBranch, GitCommitHorizontal, GitFork, GitPullRequestArrow, Layers, ListTree, PieChart, ShieldCheck, Tag, UserRound, Workflow} from 'lucide-react';
+import {AlertTriangle, Archive, Bot, CheckCircle2, ChevronRight, File, FileCode2, Folder, FolderGit2, GitBranch, GitCommitHorizontal, GitFork, GitPullRequestArrow, Layers, ListTree, PieChart, Server, ShieldCheck, Tag, UserRound, Workflow} from 'lucide-react';
 import type {LucideIcon} from 'lucide-react';
 import {lazy,Suspense,type CSSProperties,type ReactNode} from 'react';
 import {encodeSelection} from '../../../shared/navigation.ts';
+import {remoteMarkerSummary} from '../../dashboard.ts';
 import {acceptanceFact, ageText, branchText, chainLinks, changeParts, countNumber, countValue, driftText, integrationFact, inventoryComposition, inventorySummary, itemKindLabel, kindLabel, ownerLabel, shortSha, upstreamFact, workingTreeFact, type Fact} from '../../repository/derive.ts';
 import type {CheckoutKind, Known, OwnerChain, RepositoryItem, RepositoryObservationDraft} from '../../repository/model.ts';
 import {formatCount, shortDate} from '../dashboard/display.ts';
-import {Badge} from '../viz/Badge.tsx';
+import {Badge, Chip} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
 import {Copyable,CopyButton} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
@@ -18,7 +19,7 @@ import {FactBadge} from './FactBadge.tsx';
 import {rowClick} from './rowClick.ts';
 const CodeViewer=lazy(()=>import('../CodeViewer.tsx'));
 
-export interface RepositoryControls {workspaceId:string;selectItem:(key:string)=>void;selectCommit:(commit:string)=>void;selectPath:(path:string)=>void;inventoryNext?:()=>void;inventoryFirst:()=>void;inventoryPaged?:boolean;logNext?:()=>void;logFirst:()=>void;logPaged?:boolean;changesNext?:()=>void;treeNext?:()=>void;blobNext?:()=>void;blobBack?:()=>void;busy:Record<string,boolean>;errors:Record<string,string>;selectedPath:string;blobOffset:number;blobTotal?:number;parents?:string[]}
+export interface RepositoryControls {workspaceId:string;selectItem:(key:string)=>void;selectCommit:(commit:string)=>void;selectPath:(path:string)=>void;openRemote?:()=>void;inventoryNext?:()=>void;inventoryFirst:()=>void;inventoryPaged?:boolean;logNext?:()=>void;logFirst:()=>void;logPaged?:boolean;changesNext?:()=>void;treeNext?:()=>void;blobNext?:()=>void;blobBack?:()=>void;busy:Record<string,boolean>;errors:Record<string,string>;selectedPath:string;blobOffset:number;blobTotal?:number;parents?:string[]}
 const readState=(controls:RepositoryControls|undefined,key:string,empty:string)=>controls?.errors[key]?<p className="warning" role="alert">{controls.errors[key]}</p>:<p className="empty" role={controls?.busy[key]?'status':undefined}>{controls?.busy[key]?'Reading…':empty}</p>;
 
 const kindIcon:Record<CheckoutKind,LucideIcon>={'member-checkout':FolderGit2,'execution-worktree':Workflow,'linked-worktree':GitFork,'branch-only':GitBranch,'unknown':Layers};
@@ -69,7 +70,8 @@ function TaskCell({item}:{item:RepositoryItem}){
  </span>;
 }
 
-function Heading({draft,title,picker}:{draft:RepositoryObservationDraft|null;title:string;picker?:ReactNode}){
+function Heading({draft,title,picker,controls}:{draft:RepositoryObservationDraft|null;title:string;picker?:ReactNode;controls?:RepositoryControls}){
+ const remoteSummary=draft?.remoteExecution?remoteMarkerSummary(draft.remoteExecution):null;
  return <div className="page-heading view-heading repository-heading">
   <div className="repository-title">
    <h1>{draft?<Copyable value={draft.repositoryId} label="Copy repository ID"/>:title}</h1>
@@ -78,6 +80,11 @@ function Heading({draft,title,picker}:{draft:RepositoryObservationDraft|null;tit
     <span className="meta-item"><GitBranch size={13} aria-hidden="true"/><span className="sr-only">Default branch </span>{draft.inventory&&draft.inventory.defaultBranch.state!=='known'?<Muted>Default branch unavailable</Muted>:<Copyable value={draft.inventory?.defaultBranch.state==='known'?draft.inventory.defaultBranch.value:draft.defaultBranch} text={draft.defaultBranch} textClassName="mono" label="Copy default branch ref"/>}</span>
     <span className="meta-item">Observed <time className="mono" dateTime={draft.observedAt}>{shortDate(draft.observedAt)}</time></span>
    </p>}
+   {remoteSummary&&<div className="remote-badge-row" aria-label="Remote execution policy">
+    <Badge tone={draft!.remoteExecution!.mode==='required'?'amber':'cyan'}><Server size={11} aria-hidden="true"/>{remoteSummary.modeLabel}</Badge>
+    {remoteSummary.environments.map(env=><Chip key={env.name} mono>{env.name} · {env.osFamily}{env.arch?'/'+env.arch:''}{env.isDefault?' · default':''}</Chip>)}
+    {controls?.openRemote&&<button type="button" className="link-button" onClick={controls.openRemote}>Remote resources <ChevronRight size={12} aria-hidden="true"/></button>}
+   </div>}
   </div>
   {picker}
  </div>;
@@ -300,15 +307,15 @@ function FilesPanel({draft,controls}:{draft:RepositoryObservationDraft;controls?
 
 /** Repository observation page, driven by the live projection or the DEV-only fixture preview. */
 export function RepositoryView({draft,controls,picker,title='Repository',pending}:{draft:RepositoryObservationDraft|null;controls?:RepositoryControls;picker?:ReactNode;title?:string;pending?:ReactNode}){
- if(!draft)return <div className="workspace-view repository-view"><Heading draft={null} title={title} picker={picker}/>{pending}</div>;
+ if(!draft)return <div className="workspace-view repository-view"><Heading draft={null} title={title} picker={picker} controls={controls}/>{pending}</div>;
  const summary=inventorySummary(draft);
  if(!summary.available)return <div className="workspace-view repository-view">
-  <Heading draft={draft} title={title} picker={picker}/>
+  <Heading draft={draft} title={title} picker={picker} controls={controls}/>
   <div className="hud-panel panel-state"><p className="warning">Inventory unavailable · {draft.available.state==='unknown'?draft.available.reason:''}</p></div>
  </div>;
  const selected=draft.items.find(i=>i.key===draft.selectedKey)??(draft.inventory?undefined:draft.items[0]);
  return <div className="workspace-view repository-view">
-  <Heading draft={draft} title={title} picker={picker}/>
+  <Heading draft={draft} title={title} picker={picker} controls={controls}/>
   <Kpis draft={draft}/>
   <div className="repository-top">
    <RepositoryPanel draft={draft}/>

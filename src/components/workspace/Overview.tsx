@@ -9,6 +9,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   KeyRound,
+  Server,
   ShieldCheck,
 } from 'lucide-react';
 import type {
@@ -17,7 +18,7 @@ import type {
   WorkspaceAttentionItem,
   WorkspaceRecentOutcome,
 } from '../../../shared/contracts.ts';
-import {countBy, repositoryState, ruleDistribution} from '../../dashboard.ts';
+import {countBy, remoteMarkerSummary, repositoryState, ruleDistribution} from '../../dashboard.ts';
 import {orchestrationRoots} from '../../orchestration-roots.ts';
 import {clearExploration, type Selection} from '../../state.ts';
 import {formatCount, shortDate} from '../dashboard/display.ts';
@@ -165,6 +166,9 @@ function Repositories({
           {w.repositories.map(r => {
             const state = repositoryState(r);
             const commit = r.latestCommit;
+            const summaryEntry = summaries.value?.items.find(v => v.repositoryId === r.id);
+            const remoteExecution = r.remoteExecution ?? summaryEntry?.remoteExecution;
+            const remoteSummary = remoteExecution ? remoteMarkerSummary(remoteExecution) : null;
             return (
               <li className="repo-row" key={r.id}>
                 <div className="repo-id">
@@ -181,7 +185,24 @@ function Repositories({
                     <span className="sr-only">{state === 'unavailable' ? 'Repository: ' : 'Working tree: '}</span>
                     {repositoryLabel[state]}
                   </Badge>
+                  {remoteSummary && (
+                    <Badge tone={remoteExecution!.mode === 'required' ? 'amber' : 'cyan'}>
+                      <Server size={11} aria-hidden="true" />
+                      {remoteSummary.modeLabel}
+                    </Badge>
+                  )}
                 </div>
+                {remoteSummary && (
+                  <div className="remote-badge-row" aria-label="Declared remote environments">
+                    {remoteSummary.environments.map(env => (
+                      <Chip key={env.name} mono>
+                        {env.name} · {env.osFamily}
+                        {env.arch ? '/' + env.arch : ''}
+                        {env.isDefault ? ' · default' : ''}
+                      </Chip>
+                    ))}
+                  </div>
+                )}
                 {!r.available ? (
                   <p className="warning repo-reason">{r.reason ?? 'Reason unavailable'}</p>
                 ) : (
@@ -213,7 +234,7 @@ function Repositories({
                   </>
                 )}
                 <RepositoryInventoryMetric
-                  counts={summaries.value?.items.find(v => v.repositoryId === r.id)?.counts}
+                  counts={summaryEntry?.counts}
                   loading={summaries.busy}
                 />
               </li>
@@ -221,6 +242,11 @@ function Repositories({
           })}
         </ul>
       )}
+      <div className="panel-foot spec-state-foot">
+        <button type="button" onClick={() => navigate({...clearExploration, operation: 'remote'})}>
+          <Server size={14} aria-hidden="true" /> Remote execution &amp; resources <ChevronRight size={15} aria-hidden="true" />
+        </button>
+      </div>
     </HudPanel>
   );
 }

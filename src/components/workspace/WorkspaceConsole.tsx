@@ -10,6 +10,7 @@ import {
  Network,
  PanelLeftClose,
  PanelLeftOpen,
+ Server,
  ShieldCheck,
 } from 'lucide-react';
 import type {Workspace} from '../../../shared/contracts.ts';
@@ -30,6 +31,7 @@ export const RAIL_OPERATIONS:Array<{id:Operation;label:string;icon:typeof FileTe
   } as const)[id],
  })),
  {id:'repository',label:'Repository',icon:GitBranch},
+ {id:'remote',label:'Remote',icon:Server},
 ];
 
 export interface WorkspaceConsoleProps {

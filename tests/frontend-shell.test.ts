@@ -37,7 +37,7 @@ test('readLivePreference defaults to Event-Driven Live (true) when unset or unav
 test('layoutModeFor separates Operational mode (Dashboard/Overview) from Focused Topic mode',()=>{
  assert.equal(layoutModeFor({...initialSelection,view:'dashboard'}),'operational');
  assert.equal(layoutModeFor({...initialSelection,view:'workspace',operation:'overview'}),'operational');
- for(const op of ['specifications','flows','knowledge','agenda','rules','credentials','repository'] as const){
+ for(const op of ['specifications','flows','knowledge','agenda','rules','credentials','repository','remote'] as const){
   assert.equal(layoutModeFor({...initialSelection,view:'workspace',operation:op}),'focused',op);
  }
 });
@@ -92,6 +92,8 @@ test('WorkspaceConsole renders collapsible left rail with topic navigation and w
  assert.match(expanded,/Specifications/);
  assert.match(expanded,/Business flow/);
  assert.match(expanded,/Repository/);
+ assert.match(expanded,/Remote/);
+ assert.match(expanded,/data-operation="remote"/);
  assert.match(expanded,/Alpha/);
 
  const collapsed=renderToStaticMarkup(createElement(WorkspaceConsole,{
@@ -148,6 +150,16 @@ test('WorkspaceInvalidationBus ref-counts workspace subscriptions and delivers o
  assert.deepEqual(calls,[{op:'sub',workspaceId:'wb-1'},{op:'sub',workspaceId:'wb-2'},{op:'unsub',workspaceId:'wb-1'}]);
  offB();
  assert.deepEqual(bus.watchedWorkspaceIds(),[]);
+
+ const remoteEvents:string[]=[];
+ const offRemote=bus.subscribeRemote(ev=>remoteEvents.push(ev.revision));
+ assert.equal(bus.remoteListenerCount(),1);
+ bus.emitRemote({scope:'remote',revision:'rem-1'});
+ assert.deepEqual(remoteEvents,['rem-1']);
+ offRemote();
+ assert.equal(bus.remoteListenerCount(),0);
+ bus.emitRemote({scope:'remote',revision:'rem-2'});
+ assert.deepEqual(remoteEvents,['rem-1']);
 });
 
 test('DEFAULT_SOCKET_OPTIONS enables bounded reconnection and connectPresentationPage forwards workspace:invalidated and resubscribes on reconnect',async()=>{
@@ -170,12 +182,14 @@ test('DEFAULT_SOCKET_OPTIONS enables bounded reconnection and connectPresentatio
  }
  const fake=new FakeSocket();
  const invalidated:Array<{workspaceId:string;revision:string}>=[];
+ const remoteInvalidated:Array<{scope:string;revision:string}>=[];
  let reconnects=0;
  const page=await connectPresentationPage({
   summary:()=>({workspaceId:'wb-1',workspaceView:'specifications'}),
   apply:async()=>({status:'applied'}),
   cancel:()=>{},
   onWorkspaceInvalidated:e=>invalidated.push(e),
+  onRemoteInvalidated:e=>remoteInvalidated.push(e),
   onReconnect:()=>{reconnects++;},
  },fake as any);
 
@@ -184,6 +198,9 @@ test('DEFAULT_SOCKET_OPTIONS enables bounded reconnection and connectPresentatio
  fake.trigger('workspace:invalidated',{workspaceId:'wb-2',revision:'r42'});
  fake.trigger('workspace:invalidated',{workspaceId:'',revision:'bad'});
  assert.deepEqual(invalidated,[{workspaceId:'wb-2',revision:'r42'}]);
+ fake.trigger('remote:invalidated',{scope:'remote',revision:'rem-9'});
+ fake.trigger('remote:invalidated',{scope:'other',revision:'bad'});
+ assert.deepEqual(remoteInvalidated,[{scope:'remote',revision:'rem-9'}]);
 
  // Simulate disconnect + bounded reconnect
  fake.emitted.length=0;

@@ -17,7 +17,7 @@ import {flowQuerySchema,type FlowData,type FlowQuery} from '../shared/semantic-f
 import {SemanticFlowReader,computeFlowFreshness,parseBasisRevisions} from './semantic-flows.ts';
 import {admitRepository,runRepositoryGit} from './repository-git.ts';
 import {validFlowTarget} from '../shared/navigation.ts';
-import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations,PlanExecutionStatusSnapshot } from '../shared/contracts.ts';
+import type { Snapshot, Workspace, Observation, RecordCollection, BoundedPage, Content,SprintPolicy,SprintHistoryPage,SprintHistoryQuery,SprintHistoryTarget,Artifact,InvocationRange,Invocations,PlanExecutionStatusSnapshot,WorkspaceRemoteViewData } from '../shared/contracts.ts';
 export interface RecordSummary {recordKey:string;workspaceId:string;collection:RecordCollection;id:string;title:string;family?:string;path?:string;sourceScope:string;contentRef?:string;status?:string|null}
 interface Row {summary:RecordSummary;detail:unknown}
 export interface Page<T> {items:T[];nextCursor:string|null}
@@ -85,6 +85,13 @@ export class ObservationFacade {
   const current=await this.workspace(workspaceId,true);signal?.throwIfAborted();
   if(this.reader.workspaceRoot(workspaceId,current.snapshot)!==root||this.reader.toolkitFor(current.snapshot)!==toolkit)throw new Error('WORKSPACE_UNAVAILABLE');
   return this.envelope(data,{workspaceId,source:'core-plan-execution-status'},data.state,data.reason);
+ }
+ async getRemoteStatus(workspaceId:string,signal?:AbortSignal):Promise<Observation<WorkspaceRemoteViewData>>{
+  const {snapshot}=await this.workspace(workspaceId,true),root=this.reader.workspaceRoot(workspaceId,snapshot),toolkit=this.reader.toolkitFor(snapshot);if(!root||!toolkit)throw new Error('WORKSPACE_UNAVAILABLE');
+  const data=await this.reader.readRemoteStatus({toolkit,configRoot:this.reader.configRoot,scope:'workspace',workspaceId},signal);
+  const current=await this.workspace(workspaceId,true);signal?.throwIfAborted();
+  if(this.reader.workspaceRoot(workspaceId,current.snapshot)!==root||this.reader.toolkitFor(current.snapshot)!==toolkit)throw new Error('WORKSPACE_UNAVAILABLE');
+  return this.envelope(data,{workspaceId,source:'core-remote-status',dataFreshness:data.dataFreshness},data.state,data.reason);
  }
  private bindLifecycleRecordKeys(w:Workspace,keys:ReadonlyMap<string,string|undefined>):void{
   if(w.specLifecycles){
@@ -228,6 +235,11 @@ export class ObservationFacade {
   const localOrigin=this.localOrigin(origin);if(new URL(localOrigin).hostname==='[::1]')throw new Error('ORIGIN_UNAVAILABLE');
   const cleanTarget=Object.fromEntries(Object.entries(parsedTarget.data).filter(([,v])=>v!==undefined)) as PresentationTarget;
   const selection:PresentationSelection={workspaceId,workspaceView:view,...cleanTarget};
+  if(view==='remote'){
+   if(selection.recordKey||selection.contentRef||selection.repositoryId||selection.itemKey||selection.commit||selection.path||selection.modelId||selection.nodeId||selection.flowView)throw new Error('TARGET_UNAVAILABLE');
+   await this.workspace(workspaceId,true);signal?.throwIfAborted();
+   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+  }
   if(view==='flows'){
    if(selection.recordKey||selection.contentRef)throw Error('TARGET_UNAVAILABLE');
    if(selection.modelId){const result=await this.getFlow({workspaceId,sourceKind:'semantic-model',sourceId:selection.modelId,view:'model',operation:selection.nodeId?'detail':'roots',...(selection.nodeId?{nodeId:selection.nodeId}:{})},signal);if(result.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}

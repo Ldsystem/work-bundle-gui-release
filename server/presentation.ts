@@ -51,12 +51,21 @@ export function attachPresentation(server:HttpServer,auth:Auth,facade:Observatio
  const connectionAuthenticated=({clientId}:{clientId:string})=>sessionAuthenticated(clientId)&&!!io.sockets.sockets.get(clientId)?.connected;
  const watcher=new WorkspaceWatcher({
   debounceMs:options.watchDebounceMs??250,
+  configRoot:facade.reader.configRoot,
   onInvalidate(event,subscriberIds){
    if(disposed)return;
    facade.reader.invalidate(event.workspaceId);
    for(const clientId of subscriberIds){
     if(!connectionAuthenticated({clientId})){watcher.unsubscribeClient(clientId);io.sockets.sockets.get(clientId)?.disconnect(true);continue;}
     io.sockets.sockets.get(clientId)?.emit('workspace:invalidated',event);
+   }
+  },
+  onRemoteInvalidate(event){
+   if(disposed)return;
+   facade.reader.invalidate();
+   for(const [clientId,socket] of io.sockets.sockets){
+    if(!connectionAuthenticated({clientId})){watcher.unsubscribeClient(clientId);socket.disconnect(true);continue;}
+    socket.emit('remote:invalidated',event);
    }
   },
  });

@@ -75,12 +75,14 @@ test('activity bars place UTC days inside the extent and mark days overlapping t
  assert.ok(activityBars([{date:'2026-10-02',count:4}],e,null).every(b=>b.selected));
 });
 
-test('latency panel ranks by median, exposes three labelled sliders, opens on the last day with an icon reset',()=>{
- const inv:Invocations={state:'available',window:{from:'2026-10-01T00:00:00Z',to:'2026-10-02T12:00:00Z'},range:null,activity:[{date:'2026-10-01',count:2},{date:'2026-10-02',count:1}],overall:{samples:3,medianMs:30},
-  frequency:[{surface:'cli',command:'fast',count:2},{surface:'cli',command:'slow',count:1}],latency:[{command:'fast',samples:2,medianMs:20},{command:'slow',samples:1,medianMs:12000}],failures:[],aggregation:'Global retained-row observation.'};
+test('latency panel ranks by median, keys and displays (surface, command), exposes three labelled sliders, opens on the last day with an icon reset',()=>{
+ const inv:Invocations={state:'available',window:{from:'2026-10-01T00:00:00Z',to:'2026-10-02T12:00:00Z'},range:null,activity:[{date:'2026-10-01',count:2},{date:'2026-10-02',count:1}],overall:{samples:4,medianMs:30},
+  frequency:[{surface:'wb',command:'fast',count:2},{surface:'remote',command:'slow',count:1},{surface:'wb',command:'guide',count:1},{surface:'remote',command:'guide',count:1}],latency:[{surface:'wb',command:'fast',samples:2,medianMs:20},{surface:'remote',command:'slow',samples:1,medianMs:12000},{surface:'wb',command:'guide',samples:1,medianMs:40},{surface:'remote',command:'guide',samples:1,medianMs:120}],failures:[],aggregation:'Global retained-row observation.'};
  const html=renderToStaticMarkup(createElement(InvocationPanel,{inv,capturedAt:'2026-10-02T12:00:00Z'}));
  const latency=html.slice(html.indexOf('id="inv-latency"'),html.indexOf('id="inv-failures"'));
  assert.match(latency,/Median latency by command/);assert.ok(latency.indexOf('>slow<')>0&&latency.indexOf('>slow<')<latency.indexOf('>fast<'),'slowest median first');assert.match(latency,/12,000 ms|12000 ms/);
+ assert.match(latency,/>remote</);assert.match(latency,/>wb</);
+ assert.equal((latency.match(/>guide</g)??[]).length,2,'same command on wb and remote renders as two distinct surface-qualified rows');
  assert.equal(html.match(/role="slider"/g)?.length,3);
  for(const label of ['Latency range: start','Latency range: end','Latency range: selected window'])assert.match(html,new RegExp('aria-label="'+label+'"'));
  const reset=/<button[^>]*class="icon-button range-reset"[^>]*>/.exec(html)?.[0]??'';

@@ -105,6 +105,24 @@ export const presentationInputSchema = z
           'INVALID_ARGUMENTS: flow selectors require view "flows" (with modelId, optional nodeId) or view "specifications" (with recordKey and flowView), and view "flows" cannot be combined with recordKey/contentRef',
       });
     }
+    if (
+      input.view === 'remote' &&
+      (input.recordKey ||
+        input.contentRef ||
+        input.repositoryId ||
+        input.itemKey ||
+        input.commit ||
+        input.path ||
+        input.modelId ||
+        input.nodeId ||
+        input.flowView)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'INVALID_ARGUMENTS: view "remote" cannot be combined with recordKey, contentRef, repository selectors, or flow selectors',
+      });
+    }
   });
 
 export type PresentationInput = z.output<typeof presentationInputSchema>;

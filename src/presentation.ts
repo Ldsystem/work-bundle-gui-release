@@ -1,5 +1,5 @@
 import type {FlowQuery,FlowData} from '../shared/semantic-flows.ts';
-import type {Observation,WorkspaceInvalidationEvent} from '../shared/contracts.ts';
+import type {Observation,RemoteInvalidationEvent,WorkspaceInvalidationEvent} from '../shared/contracts.ts';
 import type { Artifact, Content, Snapshot, PlanningLink, Workspace } from '../shared/contracts.ts';
 import { encodeSelection, selectionSchema, type Selection as OpaqueSelection } from '../shared/navigation.ts';
 import type { RecordObservation } from './api.ts';
@@ -41,6 +41,7 @@ export async function resolvePresentation(input:OpaqueSelection,snapshot:Snapsho
  const opaque=selectionSchema.parse(input);
  const w=snapshot.workspaces.find(workspace=>workspace.id===opaque.workspaceId);
  if(!w?.available)throw new Error('WORKSPACE_UNAVAILABLE');
+ if(opaque.workspaceView==='remote'){if(opaque.recordKey||opaque.contentRef||opaque.specificationKey||opaque.taskKey||opaque.repositoryId||opaque.itemKey||opaque.commit||opaque.path||opaque.modelId||opaque.nodeId||opaque.flowView)throw new Error('TARGET_UNAVAILABLE');return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'remote',section:opaque.section??''},viewer:null};}
  if(opaque.workspaceView==='flows'){if(opaque.modelId){if(!readers.flow)throw Error('TARGET_UNAVAILABLE');const flow=await readers.flow({workspaceId:w.id,sourceKind:'semantic-model',sourceId:opaque.modelId,view:'model',operation:opaque.nodeId?'detail':'roots',...(opaque.nodeId?{nodeId:opaque.nodeId}:{})},signal);if(flow.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'flows',section:opaque.section??'',modelId:opaque.modelId??'',nodeId:opaque.nodeId??''},viewer:null};}
  if(opaque.workspaceView==='repository')return {selection:{...initialSelection,view:'workspace',workspaceId:w.id,operation:'repository',section:opaque.section??'',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''},viewer:null};
  const keys=[...new Set([opaque.recordKey,opaque.specificationKey,opaque.taskKey].filter((key):key is string=>!!key))];
@@ -145,6 +146,7 @@ export interface PresentationPageOptions {
  cancel:()=>void;
  state?:(state:InteractionState)=>void;
  onWorkspaceInvalidated?:(event:WorkspaceInvalidationEvent)=>void;
+ onRemoteInvalidated?:(event:RemoteInvalidationEvent)=>void;
  onReconnect?:()=>void;
  channelId?:string;
  routePath?:string;
@@ -215,6 +217,13 @@ export async function connectPresentationPage(options:PresentationPageOptions,so
   const event=value as {workspaceId?:unknown;revision?:unknown};
   if(typeof event.workspaceId==='string'&&event.workspaceId&&typeof event.revision==='string'&&event.revision){
    options.onWorkspaceInvalidated?.({workspaceId:event.workspaceId,revision:event.revision});
+  }
+ });
+ socket.on('remote:invalidated',value=>{
+  if(disposed||!value||typeof value!=='object')return;
+  const event=value as {scope?:unknown;revision?:unknown};
+  if(event.scope==='remote'&&typeof event.revision==='string'&&event.revision){
+   options.onRemoteInvalidated?.({scope:'remote',revision:event.revision});
   }
  });
  const update=()=>{if(socket.connected)socket.emit('presentation:state',options.summary());};

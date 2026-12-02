@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { RemoteExecutionMarker } from './contracts.ts';
 import { workspaceIdSchema } from './navigation.ts';
 
 export const producerReasons = [
@@ -116,6 +117,7 @@ export interface RepositoryCounts {
 }
 export interface RepositorySummary {
  schemaVersion: 1; repositoryId: string; observedAt: string; defaultBranch: Fact<string>; remoteHost: Fact<string>;
+ remoteExecution?: RemoteExecutionMarker;
  member: Fact<{ checkoutKey: string; branch: Fact<string | null>; tip: Fact<string | null> }>;
  counts: RepositoryCounts; coverage: Coverage;
 }
@@ -165,9 +167,65 @@ const statusSchema = z.object({ staged: natural, unstaged: natural, untracked: n
 const driftSchema = z.object({ executionId: id, field: z.enum(['branch', 'git-common-directory', 'checkout-presence', 'lifecycle', 'binding-repository', 'binding-checkout']), state: z.enum(['matches', 'differs', 'unknown', 'not-applicable']), recorded: z.union([z.string().max(4096), z.boolean(), z.null()]).optional(), live: z.union([z.string().max(4096), z.boolean(), z.null()]).optional(), reason: reasonSchema.optional() }).strict();
 export const repositoryCheckoutSchema = z.object({ checkoutKey: opaque, path: z.string().max(4096), presence: factSchema(z.enum(['present', 'missing'])), type: factSchema(z.enum(['member-checkout', 'execution-worktree', 'linked-worktree'])), branch: factSchema(branchRefSchema.nullable()), tip: factSchema(commitSchema.nullable()), status: factSchema(statusSchema), associations: collectionSchema(associationSchema), drift: z.array(driftSchema), acceptance: factSchema(z.boolean()), acceptanceFreshness: factSchema(z.enum(['at-accepted-commit', 'head-moved'])) }).strict();
 export const repositoryItemSchema = z.object({ itemKey: opaque, rowKind: z.enum(['branch', 'branch-only', 'detached', 'unborn']), branch: factSchema(branchRefSchema.nullable()), tip: factSchema(commitSchema.nullable()), checkouts: collectionSchema(repositoryCheckoutSchema), status: factSchema(statusSchema), associations: collectionSchema(associationSchema), acceptance: factSchema(z.boolean()), ancestry: factSchema(z.object({ ahead: natural, behind: natural, contained: z.boolean() }).strict()), upstream: factSchema(z.object({ ref: z.string().regex(/^refs\/[^\x00-\x20\x7f]+$/), ahead: natural, behind: natural, basis: z.literal('as of last fetch') }).strict().nullable()), mandatoryRoles: z.array(z.enum(['default', 'release'])), latestChain: factSchema(ownerChainSchema.nullable()), additionalTaskCount: countSchema }).strict();
+const remoteEnvKeySchema = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
+const remoteSyncExcludeSchema = z.string().min(1).refine(
+ v => !/^(?:\/|\\|~|[A-Za-z]:)/.test(v) && !/(?:^|[/\\])\.\.(?:[/\\]|$)/.test(v),
+);
+export const remoteExecutionEnvironmentSchema = z.object({
+ osFamily: z.enum(['linux', 'windows']),
+ arch: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).optional(),
+ purpose: z.string().min(1).max(240).optional(),
+ preferredSync: z.enum(['auto', 'tar', 'rsync']).optional(),
+ syncExcludes: z.array(remoteSyncExcludeSchema).optional(),
+}).strict();
+export const remoteExecutionMarkerSchema = z.object({
+ schemaVersion: z.literal(1),
+ mode: z.enum(['required', 'preferred']),
+ defaultEnvironment: remoteEnvKeySchema,
+ environments: z.record(remoteEnvKeySchema, remoteExecutionEnvironmentSchema).refine(envs => Object.keys(envs).length >= 1),
+}).strict().refine(marker => Object.prototype.hasOwnProperty.call(marker.environments, marker.defaultEnvironment));
+
+const rawRemoteEnvSchema = z.object({
+ os_family: z.enum(['linux', 'windows']),
+ arch: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).optional(),
+ purpose: z.string().min(1).max(240).optional(),
+ preferred_sync: z.enum(['auto', 'tar', 'rsync']).optional(),
+ sync_excludes: z.array(remoteSyncExcludeSchema).optional(),
+}).strict();
+const rawRemoteExecutionMarkerSchema = z.object({
+ schema_version: z.literal(1),
+ mode: z.enum(['required', 'preferred']),
+ default_environment: remoteEnvKeySchema,
+ environments: z.record(remoteEnvKeySchema, rawRemoteEnvSchema).refine(envs => Object.keys(envs).length >= 1),
+}).strict().refine(marker => Object.prototype.hasOwnProperty.call(marker.environments, marker.default_environment));
+
+/** Parse a portable `source_repositories[].remote_execution` block matching `repository-remote-execution-v1`. */
+export function parseRawRemoteExecutionMarker(raw: unknown): RemoteExecutionMarker | undefined {
+ const parsed = rawRemoteExecutionMarkerSchema.safeParse(raw);
+ if (!parsed.success) return undefined;
+ const environments: RemoteExecutionMarker['environments'] = {};
+ for (const [envKey, env] of Object.entries(parsed.data.environments)) {
+  environments[envKey] = {
+   osFamily: env.os_family,
+   ...(env.arch !== undefined ? { arch: env.arch } : {}),
+   ...(env.purpose !== undefined ? { purpose: env.purpose } : {}),
+   ...(env.preferred_sync !== undefined ? { preferredSync: env.preferred_sync } : {}),
+   ...(env.sync_excludes !== undefined ? { syncExcludes: env.sync_excludes } : {}),
+  };
+ }
+ const marker: RemoteExecutionMarker = {
+  schemaVersion: 1,
+  mode: parsed.data.mode,
+  defaultEnvironment: parsed.data.default_environment,
+  environments,
+ };
+ return remoteExecutionMarkerSchema.safeParse(marker).success ? marker : undefined;
+}
+
 const summaryFields = {
  schemaVersion: z.literal(1), repositoryId: id, observedAt: z.string().datetime(), defaultBranch: factSchema(branchRefSchema),
  remoteHost: factSchema(z.string().min(1).max(253).regex(/^[a-z0-9.:[\]-]+$/)),
+ remoteExecution: remoteExecutionMarkerSchema.optional(),
  member: factSchema(z.object({ checkoutKey: opaque, branch: factSchema(branchRefSchema.nullable()), tip: factSchema(commitSchema.nullable()) }).strict()),
  counts: z.object({ branches: countSchema, checkouts: countSchema, ownedCheckouts: countSchema, changed: countSchema, integrated: countSchema, accepted: countSchema, attributed: countSchema, unattributed: countSchema, unknownAttribution: countSchema, retiredOrMissing: countSchema }).strict(), coverage: coverageSchema,
 };

@@ -21,7 +21,7 @@ async function fixture(repository?: RepositoryServiceOptions, installedSchema=fa
  const yaml = async (path: string, value: unknown) => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, stringify(value)); };
  await mkdir(member, { recursive: true }); git(member, 'init', '-q', '-b', 'main'); git(member, 'config', 'user.name', 'Synthetic'); git(member, 'config', 'user.email', 'synthetic@example.invalid');
  await writeFile(join(member, 'tracked.txt'), 'base\n'); git(member, 'add', '.'); git(member, 'commit', '-qm', 'Base');
- await yaml(join(workspace, '.work-bundle/project.yaml'), { metadata_version: 4, workspace: { id: 'wb-a', slug: 'A', mode: 'multi-repository' }, source_repositories: [{ id: 'member', default_branch: 'main', remote: {canonical: 'https://USER_CANARY:PASS_CANARY@example.invalid/PATH_CANARY?QUERY_CANARY#FRAGMENT_CANARY', aliases: []}, workspace_binding: { type: 'member', name: 'member' } }], control_plane: { remote: 'git@control.invalid:SECRET_PATH' } });
+ await yaml(join(workspace, '.work-bundle/project.yaml'), { metadata_version: 4, workspace: { id: 'wb-a', slug: 'A', mode: 'multi-repository' }, source_repositories: [{ id: 'member', default_branch: 'main', remote: {canonical: 'https://USER_CANARY:PASS_CANARY@example.invalid/PATH_CANARY?QUERY_CANARY#FRAGMENT_CANARY', aliases: []}, remote_execution: { schema_version: 1, mode: 'required', default_environment: 'linux', environments: { linux: { os_family: 'linux', arch: 'amd64', purpose: 'Linux build & pytest', preferred_sync: 'auto', sync_excludes: ['dist/**'] } } }, workspace_binding: { type: 'member', name: 'member' } }], control_plane: { remote: 'git@control.invalid:SECRET_PATH' } });
  let selectedToolkit = toolkit;
  if(installedSchema){
   selectedToolkit=join(root,'toolkit');const loaded=await loadCatalog(toolkit);
@@ -44,6 +44,9 @@ test('public registry metadata screens remote authority hosts before any outward
   assert.ok(serialized.includes('example.invalid')); assert.ok(serialized.includes('control.invalid'));
   const summary:any=await f.facade.getRepository({operation:'summary',workspaceId:'wb-a'});
   assert.deepEqual(summary.data.items[0].remoteHost,{state:'known',value:'example.invalid'});
+  assert.deepEqual(summary.data.items[0].remoteExecution,{schemaVersion:1,mode:'required',defaultEnvironment:'linux',environments:{linux:{osFamily:'linux',arch:'amd64',purpose:'Linux build & pytest',preferredSync:'auto',syncExcludes:['dist/**']}}});
+  const inv:any=await f.facade.getRepository({operation:'inventory',workspaceId:'wb-a',repositoryId:'member'});
+  assert.deepEqual(inv.data.remoteExecution,summary.data.items[0].remoteExecution);
   for (const secret of ['USER_CANARY', 'PASS_CANARY', 'PATH_CANARY', 'QUERY_CANARY', 'FRAGMENT_CANARY']) assert.ok(!JSON.stringify(summary).includes(secret),secret);
  } finally { await f.clean(); }
 });

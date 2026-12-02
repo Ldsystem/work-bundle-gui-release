@@ -404,3 +404,18 @@ test('deep section anchors round-trip through navigation hash, resolvePresentati
  assert.match(manualHtml,/Connect agent/);
  assert.match(manualHtml,/Copy page reference/);
 });
+
+test('remote view round-trips through navigation hash and presentation publishing while rejecting incompatible target selectors',async()=>{
+ const encoded=encodeSelection({workspaceId:'wb-a',workspaceView:'remote'});
+ assert.deepEqual(decodeSelection(encoded),{workspaceId:'wb-a',workspaceView:'remote'});
+ assert.equal(readSelection(encoded).operation,'remote');
+ const f=await fixture();
+ try{
+  let presented:any=null;
+  await f.page(selection=>{presented=selection;return {status:'applied'};});
+  const dest={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encoded,selection:{workspaceId:'wb-a',workspaceView:'remote' as const}}};
+  const out=await f.publish({workspaceId:'wb-a',view:'remote'},dest);
+  assert.equal(out.data.delivery.status,'applied');
+  assert.deepEqual(presented,{workspaceId:'wb-a',workspaceView:'remote'});
+ }finally{await f.close();}
+});

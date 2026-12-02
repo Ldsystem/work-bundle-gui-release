@@ -378,7 +378,7 @@ test('completed missing or unavailable exact workspace requests leave loading an
 });
 
 test('view-only opaque links keep section projections; opaque targets explicitly demand detail',()=>{
- for(const operation of ['rules','credentials'] as const){const query=observationFor(initialSelection,encodeSelection({workspaceId:'w',workspaceView:operation}));assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation,detail:false});}
+ for(const operation of ['rules','credentials','remote'] as const){const query=observationFor(initialSelection,encodeSelection({workspaceId:'w',workspaceView:operation}));assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation,detail:false});}
  assert.equal((observationFor(initialSelection,encodeSelection({workspaceId:'w',recordKey:'a'.repeat(64)})) as {detail?:boolean}).detail,true);
 });
 test('pausing an enabled automatic history read clears busy; explicit retained read remains usable while paused',async()=>{

@@ -1,3 +1,4 @@
+import type {RemoteExecutionMarker} from '../../shared/contracts.ts';
 import type {RepositoryInventory,RepositoryItem as LiveRepositoryItem,OwnerReference} from '../../shared/repository.ts';
 /**
  * GUI-local draft view model for repository observation (stage 1).
@@ -57,6 +58,7 @@ export interface RepositoryObservationDraft{
  inventory?:RepositoryInventory;
  /** Display form: userinfo is always stripped before it reaches the view. */
  remote?:string;
+ remoteExecution?:RemoteExecutionMarker;
  defaultBranch:string;
  available:Known<true>;
  member:{branch:Known<string|null>;head:Known<string>;workingTree:Known<WorkingTreeCounts>};

@@ -7,14 +7,14 @@ import {
  type ExecutionInventory, type ExecutionRecord, type OwnerChain, type OwnerReference,
  type RepositoryData, type Drift, type StatusCounts,
 } from '../shared/repository.ts';
-import type { Observation } from '../shared/contracts.ts';
+import type { Observation, RemoteExecutionMarker } from '../shared/contracts.ts';
 import type { Catalog } from './orchestration.ts';
 import { observeGit, readAncestry, runRepositoryGit, RepositoryReadError, INVENTORY_LIMIT, type GitObservation, type GitCheckout, type BoundedCommandOptions } from './repository-git.ts';
 import { readExecutionInventory, validateExecutionInventory, type ExecutionInventoryReader } from './execution-inventory.ts';
 import { RepositoryHistory, HistoryReadError } from './repository-history.ts';
 import { SafeReadError } from './safe-read.ts';
 
-export interface RepositoryMember { id: string; root?: string; expectedCommonDir?: string; admissionReason?: 'REPOSITORY_UNAVAILABLE' | 'REPOSITORY_IDENTITY_MISMATCH'; defaultBranch?: string; remoteHost?: string }
+export interface RepositoryMember { id: string; root?: string; expectedCommonDir?: string; admissionReason?: 'REPOSITORY_UNAVAILABLE' | 'REPOSITORY_IDENTITY_MISMATCH'; defaultBranch?: string; remoteHost?: string; remoteExecution?: RemoteExecutionMarker }
 export interface RepositoryContext { workspaceId: string; workspaceRoot: string; toolkit: string; configRoot: string; catalog: Catalog; members: RepositoryMember[] }
 export interface RepositoryServiceOptions { producer?: ExecutionInventoryReader; git?: Omit<BoundedCommandOptions, 'cwd' | 'env' | 'signal'> }
 type ReadContext = RepositoryContext & { repositoryId: string };
@@ -143,8 +143,8 @@ export class RepositoryService {
   return { state: observed.data.coverage.state === 'unavailable' ? 'unavailable' : 'available', provenance: { ...provenance, repositoryId: member.id, detail: query.detail ?? 'summary' }, data: { ...observed.data, ...page } };
  }
  private summary(data: RepositoryInventory): RepositorySummary {
-  const { schemaVersion, repositoryId, observedAt, defaultBranch, remoteHost, member, counts, coverage } = data;
-  return { schemaVersion, repositoryId, observedAt, defaultBranch, remoteHost, member, counts, coverage };
+  const { schemaVersion, repositoryId, observedAt, defaultBranch, remoteHost, remoteExecution, member, counts, coverage } = data;
+  return { schemaVersion, repositoryId, observedAt, defaultBranch, remoteHost, ...(remoteExecution ? { remoteExecution } : {}), member, counts, coverage };
  }
  private async inventory(context: RepositoryContext, member: RepositoryMember, detail: 'summary' | 'owners' | undefined, signal?: AbortSignal, budget = { remaining: INVENTORY_LIMIT }): Promise<{ data: RepositoryInventory; signature: string }> {
   const options = { ...this.options.git, signal, budget, expectedCommonDir: member.expectedCommonDir };
@@ -153,7 +153,7 @@ export class RepositoryService {
   const defaultBranch = defaultRef ? known(defaultRef) : unknown();
   const emptyCount: Count = { state: 'unavailable', reason: 'REPOSITORY_UNAVAILABLE' };
   const emptyOwnerCount: Count = detail === 'owners' ? { state: 'unavailable', reason: 'ATTRIBUTION_UNAVAILABLE' } : { state: 'not-loaded' };
-  const base: RepositoryInventory = { schemaVersion: 1, repositoryId: member.id, observedAt, defaultBranch, remoteHost: member.remoteHost ? known(member.remoteHost) : unknown(), member: unknown(), counts: { branches: emptyCount, checkouts: emptyCount, ownedCheckouts: detail ? {state:'unavailable',reason:'ATTRIBUTION_UNAVAILABLE'} : {state:'not-loaded'}, changed: emptyCount, integrated: emptyCount, accepted: emptyOwnerCount, attributed: emptyOwnerCount, unattributed: emptyOwnerCount, unknownAttribution: emptyOwnerCount, retiredOrMissing: detail ? { state: 'unavailable', reason: 'ATTRIBUTION_UNAVAILABLE' } : { state: 'not-loaded' } }, coverage: unavailable('REPOSITORY_UNAVAILABLE'), detail: detail ?? 'summary', mandatoryBranches: { items: defaultRef ? [{ ref: defaultRef, roles: ['default'], present: unknown() }] : [], coverage: unavailable('REPOSITORY_UNAVAILABLE') }, items: [], nextCursor: null, producerCoverage: detail ? producerUnavailable() : { runtime_records: unloaded, bindings: unloaded, owner_chains: unloaded, accepted_results: unloaded } };
+  const base: RepositoryInventory = { schemaVersion: 1, repositoryId: member.id, observedAt, defaultBranch, remoteHost: member.remoteHost ? known(member.remoteHost) : unknown(), ...(member.remoteExecution ? { remoteExecution: member.remoteExecution } : {}), member: unknown(), counts: { branches: emptyCount, checkouts: emptyCount, ownedCheckouts: detail ? {state:'unavailable',reason:'ATTRIBUTION_UNAVAILABLE'} : {state:'not-loaded'}, changed: emptyCount, integrated: emptyCount, accepted: emptyOwnerCount, attributed: emptyOwnerCount, unattributed: emptyOwnerCount, unknownAttribution: emptyOwnerCount, retiredOrMissing: detail ? { state: 'unavailable', reason: 'ATTRIBUTION_UNAVAILABLE' } : { state: 'not-loaded' } }, coverage: unavailable('REPOSITORY_UNAVAILABLE'), detail: detail ?? 'summary', mandatoryBranches: { items: defaultRef ? [{ ref: defaultRef, roles: ['default'], present: unknown() }] : [], coverage: unavailable('REPOSITORY_UNAVAILABLE') }, items: [], nextCursor: null, producerCoverage: detail ? producerUnavailable() : { runtime_records: unloaded, bindings: unloaded, owner_chains: unloaded, accepted_results: unloaded } };
   let git: GitObservation;
   const failed=(reason:'REPOSITORY_UNAVAILABLE'|'REPOSITORY_IDENTITY_MISMATCH'|'REPOSITORY_READ_LIMIT'|'REPOSITORY_READ_CANCELLED')=>({data:{...base,coverage:unavailable(reason),member:unknown(reason)},signature:key([member,reason])});
   try { if (member.admissionReason || !member.root || !member.expectedCommonDir) return failed(member.admissionReason??'REPOSITORY_UNAVAILABLE'); git = await observeGit(member.root, options); }

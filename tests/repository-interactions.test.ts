@@ -16,7 +16,7 @@ test('repository selection round trips root, directory and file without weakenin
  assert.deepEqual(decodeSelection(encodeSelection({workspaceId:'workspace-a',recordKey:'c'.repeat(64)})),{workspaceId:'workspace-a',recordKey:'c'.repeat(64)});
 });
 test('repository fields cannot accompany artifact selections, unrelated views or incomplete paths',()=>{
- for(const value of [{...repository,workspaceView:'overview'},{...repository,recordKey:'c'.repeat(64)},{...repository,commit:undefined,path:'src/'},{...repository,path:'src//'}, {...repository,path:'../private'}])assert.equal(selectionSchema.safeParse(value).success,false);
+ for(const value of [{...repository,workspaceView:'overview'},{...repository,workspaceView:'remote'},{...repository,recordKey:'c'.repeat(64)},{...repository,commit:undefined,path:'src/'},{...repository,path:'src//'}, {...repository,path:'../private'}])assert.equal(selectionSchema.safeParse(value).success,false);
 });
 
 import {RepositoryReadSlot,repositoryReadIntents} from '../src/state.ts';

@@ -466,7 +466,7 @@ export function registerMcpTools(
 
   add(
     'wb_gui_present',
-    'Present an admitted workspace view in an auto-connecting /p/:channelId channel (channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
+    'Present an admitted workspace view (including overview, agenda, specifications, knowledge, rules, credentials, repository, flows, or remote) in an auto-connecting /p/:channelId channel (channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
     presentationInputSchema,
     async (input, context) => {
       let publicationAttempted = false;

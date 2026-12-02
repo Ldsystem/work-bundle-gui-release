@@ -1,16 +1,20 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, realpathSync, watch, type FSWatcher } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { WorkspaceInvalidationEvent } from '../shared/contracts.ts';
+import type { RemoteInvalidationEvent, WorkspaceInvalidationEvent } from '../shared/contracts.ts';
 
 const BLOCKED_COMPONENT = /^(?:credentials?|\.git|\.local|node_modules|\.env(?:\..*)?|.*\.(?:pem|key|p12|sqlite3?|db))$/i;
+const REMOTE_STATE_DIR = 'ssh-remote';
+const REMOTE_EXCLUDED_DIR = 'control-sockets';
 const RUNTIME_INDEX_FILE = /\.(?:json|jsonl|ya?ml)$/i;
 const MAX_FALLBACK_SUBDIRS = 64;
 const MAX_FALLBACK_DEPTH = 4;
 
 export interface WorkspaceWatcherOptions {
   debounceMs?: number;
+  configRoot?: string;
   onInvalidate: (event: WorkspaceInvalidationEvent, subscriberIds: readonly string[]) => void;
+  onRemoteInvalidate?: (event: RemoteInvalidationEvent) => void;
 }
 
 interface WatchEntry {
@@ -66,7 +70,19 @@ function filenameHasBlockedComponent(relPath: string): boolean {
   return relPath.split('/').some(part => part === '..' || BLOCKED_COMPONENT.test(part));
 }
 
-function listNonSymlinkSubdirs(dir: string, baseRoot: string, depth: number, out: string[]): void {
+function remoteFilenameExcluded(relPath: string): boolean {
+  return relPath
+    .split('/')
+    .some(part => part === '..' || part === REMOTE_EXCLUDED_DIR || BLOCKED_COMPONENT.test(part));
+}
+
+function listNonSymlinkSubdirs(
+  dir: string,
+  baseRoot: string,
+  depth: number,
+  out: string[],
+  excludedNames?: ReadonlySet<string>,
+): void {
   if (depth <= 0 || out.length >= MAX_FALLBACK_SUBDIRS) return;
   let entries;
   try {
@@ -77,14 +93,14 @@ function listNonSymlinkSubdirs(dir: string, baseRoot: string, depth: number, out
   for (const entry of entries) {
     if (out.length >= MAX_FALLBACK_SUBDIRS) return;
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-    if (BLOCKED_COMPONENT.test(entry.name)) continue;
+    if (BLOCKED_COMPONENT.test(entry.name) || excludedNames?.has(entry.name)) continue;
     const child = resolve(dir, entry.name);
     try {
       const actual = realpathSync(child);
       const rel = relative(baseRoot, actual);
       if (actual !== child || rel.startsWith('..') || isAbsolute(rel)) continue;
       out.push(child);
-      listNonSymlinkSubdirs(child, baseRoot, depth - 1, out);
+      listNonSymlinkSubdirs(child, baseRoot, depth - 1, out, excludedNames);
     } catch {
       // Ignore vanished or inaccessible directories
     }
@@ -94,13 +110,23 @@ function listNonSymlinkSubdirs(dir: string, baseRoot: string, depth: number, out
 export class WorkspaceWatcher {
   private readonly debounceMs: number;
   private readonly onInvalidate: WorkspaceWatcherOptions['onInvalidate'];
+  private readonly onRemoteInvalidate?: WorkspaceWatcherOptions['onRemoteInvalidate'];
   private readonly entries = new Map<string, WatchEntry>();
   private readonly clientWorkspaces = new Map<string, Set<string>>();
+  private readonly remoteWatchers = new Map<string, FSWatcher>();
+  private readonly remotePendingKeys = new Set<string>();
+  private remoteBaseRoot: string | null = null;
+  private remoteTimer?: ReturnType<typeof setTimeout>;
+  private remoteSeq = 0;
   private closed = false;
 
   constructor(options: WorkspaceWatcherOptions) {
     this.debounceMs = Math.max(10, Math.min(5000, options.debounceMs ?? 250));
     this.onInvalidate = options.onInvalidate;
+    this.onRemoteInvalidate = options.onRemoteInvalidate;
+    if (options.configRoot && options.onRemoteInvalidate) {
+      this.attachRemoteWatchers(options.configRoot);
+    }
   }
 
   subscribe(clientId: string, workspaceId: string, workspaceRoot: string): boolean {
@@ -193,9 +219,13 @@ export class WorkspaceWatcher {
   }
 
   activeWatcherCount(): number {
-    let count = 0;
+    let count = this.remoteWatchers.size;
     for (const entry of this.entries.values()) count += entry.watchers.size;
     return count;
+  }
+
+  isWatchingRemote(): boolean {
+    return this.remoteWatchers.size > 0;
   }
 
   close(): void {
@@ -204,6 +234,138 @@ export class WorkspaceWatcher {
     for (const entry of this.entries.values()) this.disposeEntry(entry);
     this.entries.clear();
     this.clientWorkspaces.clear();
+    this.closeRemoteWatchers();
+  }
+
+  private attachRemoteWatchers(configRoot: string): void {
+    const baseRoot = resolveAdmittedRoot(configRoot);
+    if (!baseRoot) return;
+    this.remoteBaseRoot = baseRoot;
+
+    // 1. Non-recursive watch on $WB_CONFIG_ROOT solely for ssh-remote directory creation/removal
+    try {
+      const watcher = watch(baseRoot, { persistent: false, recursive: false }, (_eventType, rawName) => {
+        const name = normalizeFilename(rawName);
+        if (name !== null && name !== REMOTE_STATE_DIR) return;
+        this.refreshRemoteSubtreeWatchers();
+        this.scheduleRemote(`config-root:${name ?? '*'}`);
+      });
+      watcher.on('error', () => {
+        this.removeRemoteWatcher('config-root');
+      });
+      this.remoteWatchers.set('config-root', watcher);
+    } catch {
+      // Config root vanished or watch unavailable; never throw
+    }
+
+    // 2. Watch $WB_CONFIG_ROOT/ssh-remote/ (excluding control-sockets/) if already present
+    this.refreshRemoteSubtreeWatchers();
+  }
+
+  private refreshRemoteSubtreeWatchers(): void {
+    if (this.closed || !this.remoteBaseRoot) return;
+    const baseRoot = this.remoteBaseRoot;
+    const remoteDir = safeContainedDir(baseRoot, [REMOTE_STATE_DIR]);
+    if (!remoteDir) {
+      for (const key of [...this.remoteWatchers.keys()]) {
+        if (key !== 'config-root') this.removeRemoteWatcher(key);
+      }
+      return;
+    }
+
+    if (this.remoteWatchers.has(REMOTE_STATE_DIR)) return;
+
+    const filter = (filename: string | null) => {
+      if (filename === null) return true;
+      return !remoteFilenameExcluded(filename);
+    };
+
+    try {
+      const watcher = watch(remoteDir, { persistent: false, recursive: true }, (_eventType, rawName) => {
+        const name = normalizeFilename(rawName);
+        if (!filter(name)) return;
+        this.scheduleRemote(`${REMOTE_STATE_DIR}:${name ?? '*'}`);
+      });
+      watcher.on('error', () => {
+        this.removeRemoteWatcher(REMOTE_STATE_DIR);
+      });
+      this.remoteWatchers.set(REMOTE_STATE_DIR, watcher);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM') return;
+    }
+
+    // Fallback on platforms without recursive fs.watch: watch bounded non-symlink subdirs excluding control-sockets
+    const dirs = [remoteDir];
+    listNonSymlinkSubdirs(remoteDir, baseRoot, MAX_FALLBACK_DEPTH, dirs, new Set([REMOTE_EXCLUDED_DIR]));
+    for (const subdir of dirs) {
+      const relKey = relative(baseRoot, subdir).split(sep).join('/');
+      if (this.remoteWatchers.has(relKey)) continue;
+      try {
+        const watcher = watch(subdir, { persistent: false }, (_eventType, rawName) => {
+          const name = normalizeFilename(rawName);
+          if (!filter(name)) return;
+          if (name && !remoteFilenameExcluded(name)) {
+            this.refreshRemoteSubtreeWatchers();
+          }
+          this.scheduleRemote(`${relKey}:${name ?? '*'}`);
+        });
+        watcher.on('error', () => {
+          this.removeRemoteWatcher(relKey);
+        });
+        this.remoteWatchers.set(relKey, watcher);
+      } catch {
+        // Ignore individual subdir watch errors
+      }
+    }
+  }
+
+  private removeRemoteWatcher(key: string): void {
+    const watcher = this.remoteWatchers.get(key);
+    if (!watcher) return;
+    this.remoteWatchers.delete(key);
+    try {
+      watcher.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
+
+  private scheduleRemote(changeKey: string): void {
+    if (this.closed || !this.onRemoteInvalidate) return;
+    this.remotePendingKeys.add(changeKey);
+    if (this.remoteTimer) clearTimeout(this.remoteTimer);
+    this.remoteTimer = setTimeout(() => {
+      this.remoteTimer = undefined;
+      if (this.closed || !this.onRemoteInvalidate) return;
+      this.remoteSeq++;
+      const keys = [...this.remotePendingKeys].sort();
+      this.remotePendingKeys.clear();
+      const revision = createHash('sha256')
+        .update(JSON.stringify(['remote', this.remoteSeq, Date.now(), keys]))
+        .digest('hex')
+        .slice(0, 24);
+      this.onRemoteInvalidate({ scope: 'remote', revision });
+    }, this.debounceMs);
+    this.remoteTimer.unref?.();
+  }
+
+  private closeRemoteWatchers(): void {
+    if (this.remoteTimer) {
+      clearTimeout(this.remoteTimer);
+      this.remoteTimer = undefined;
+    }
+    this.remotePendingKeys.clear();
+    for (const watcher of this.remoteWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.remoteWatchers.clear();
+    this.remoteBaseRoot = null;
   }
 
   private attachWatchers(entry: WatchEntry): void {

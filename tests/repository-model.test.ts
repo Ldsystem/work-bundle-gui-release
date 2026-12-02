@@ -157,3 +157,15 @@ test('row clicks select unless they land on a control or end a text selection',(
   selection='text';click(event(false));assert.equal(selected,1);
  }finally{g.window=previous;}
 });
+
+test('projectRepository carries typed remoteExecution onto draft and RepositoryView renders remote policy badges',()=>{
+ const inv:RepositoryInventory={
+  ...inventory([row('a',known('refs/heads/topic'))]),
+  remoteExecution:{schemaVersion:1,mode:'preferred',defaultEnvironment:'linux',environments:{linux:{osFamily:'linux',arch:'amd64'}}},
+ };
+ const draft=projectRepository(inv,{itemKey:'',commit:'',path:''});
+ assert.deepEqual(draft.remoteExecution,inv.remoteExecution);
+ const html=renderToStaticMarkup(RepositoryView({draft,controls:controls()}));
+ assert.match(html,/Remote preferred/);
+ assert.match(html,/linux · linux\/amd64 · default/);
+});

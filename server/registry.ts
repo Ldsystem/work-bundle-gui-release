@@ -10,11 +10,21 @@ import {activityTimestamp,projectionFor,type BrowserObservation} from '../shared
 import { readRules, readNotes, readDefects, markDuplicateRules } from './indexes.ts';
 import { readCredentials } from './credentials.ts';
 import { emptyInvocations, readInvocations } from './invocations.ts';
+import {
+ projectRemoteStatusSummary,
+ readRemoteStatus,
+ stripRemoteObservedAt,
+ unavailableRemoteStatus,
+ type RemoteStatusContext,
+ type RemoteStatusReader,
+} from './remote-status.ts';
 import { remoteAuthorityHost, runRepositoryGit } from './repository-git.ts';
+import { parseRawRemoteExecutionMarker } from '../shared/repository.ts';
 import type { RepositoryContext, RepositoryMember, RepositoryServiceOptions } from './repository.ts';
-import type { Snapshot, Workspace, Repository, Diagnostic, Rule, KnowledgeLanguagePolicy } from '../shared/contracts.ts';
+import type { Snapshot, Workspace, Repository, Diagnostic, Rule, KnowledgeLanguagePolicy, RemoteExecutionMarker } from '../shared/contracts.ts';
 import type {FlowCoreRead} from './semantic-flows.ts';
 export const unloadedInvocations=()=>emptyInvocations('Invocation observations are not loaded for this view','Retained observations only');
+export const unloadedRemoteStatus=()=>projectRemoteStatusSummary(unavailableRemoteStatus('global',null,'Remote status is not loaded for restricted views'));
 export interface ReaderOptions {
  configRoot?:string;store?:ContentStore;ttlMs?:number;allowedWorkspaceIds?:readonly string[];
  /** MCP admission uses current device bindings; browser locator observations keep their TTL. */
@@ -22,12 +32,13 @@ export interface ReaderOptions {
  repository?:RepositoryServiceOptions;
  semantic?:{read?:FlowCoreRead};
  executionStatus?:PlanExecutionStatusReader;
+ remoteStatus?:RemoteStatusReader;
 }
 function registryIdentities(raw:any,id?:string):Set<string>{return new Set([id,raw?.id,raw?.workspace_id,raw?.slug,raw?.name,...(Array.isArray(raw?.aliases)?raw.aliases:[])].filter((value):value is string=>typeof value==='string'&&value.length>0))}
-function screenedMetadata(value:unknown,remote=false):unknown {
+export function screenedMetadata(value:unknown,remote=false,inRemoteExecution=false):unknown {
  if(typeof value==='string')return remote||/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)||/^[^/\s]+@[^/\s]+:/.test(value)?remoteAuthorityHost(value):value;
- if(Array.isArray(value))return value.map(item=>screenedMetadata(item,remote)).filter(item=>item!==undefined);
- if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).flatMap(([key,item])=>{const screened=screenedMetadata(item,remote||/remote|origin|url|locator/i.test(key));return screened===undefined?[]:[[key,screened]]}));
+ if(Array.isArray(value))return value.map(item=>screenedMetadata(item,remote,inRemoteExecution)).filter(item=>item!==undefined);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).flatMap(([key,item])=>{const enteringRemoteExec=!remote&&key==='remote_execution';const nextInRemoteExec=inRemoteExecution||enteringRemoteExec;const nextRemote=remote||(!nextInRemoteExec&&/remote|origin|url|locator/i.test(key));const screened=screenedMetadata(item,nextRemote,nextInRemoteExec);return screened===undefined?[]:[[key,screened]]}));
  return value;
 }
 const KNOWLEDGE_LANGUAGE_TAG_RE=/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$/;
@@ -67,7 +78,8 @@ function directMemberPath(repo:any):string|undefined {
 /** New repository observations require the current v4 direct member and exact
  * device binding. The generic snapshot's historical locator support is separate. */
 function repositoryMember(repo:any,binding:any,workspaceRoot:string,declarations:any[]):RepositoryMember {
- const value:RepositoryMember={id:String(repo.id),defaultBranch:typeof repo.default_branch==='string'?repo.default_branch:undefined,remoteHost:remoteAuthorityHost(typeof repo.remote==='string'?repo.remote:repo.remote?.canonical??repo.remote?.url??repo.remote_url??repo.origin)};
+ const remoteExecution=parseRawRemoteExecutionMarker(screenedMetadata(repo.remote_execution,false,true));
+ const value:RepositoryMember={id:String(repo.id),defaultBranch:typeof repo.default_branch==='string'?repo.default_branch:undefined,remoteHost:remoteAuthorityHost(typeof repo.remote==='string'?repo.remote:repo.remote?.canonical??repo.remote?.url??repo.remote_url??repo.origin),...(remoteExecution?{remoteExecution}:{})};
  const child=directMemberPath(repo),local=binding?.repositories?.[repo.id];
  if(!child||declarations.filter(other=>other.id===repo.id||directMemberPath(other)===child).length!==1){value.admissionReason='REPOSITORY_IDENTITY_MISMATCH';return value}
  if(!local||typeof local.project_root!=='string'||!isAbsolute(local.project_root)){value.admissionReason='REPOSITORY_UNAVAILABLE';return value}
@@ -81,7 +93,7 @@ function repositoryMember(repo:any,binding:any,workspaceRoot:string,declarations
 }
 const credentials={state:'unavailable' as const,reason:'No supported public credential index is declared. Protected credentials are never inspected.',entries:[]};
 function unavailable(id:string,slug:string,reason:string):Workspace{return {id,slug,available:false,reason,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:null,notes:null,rules:null,credentials:null},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials,diagnostics:[]}}
-async function repository(id:string,path:unknown):Promise<Repository>{if(typeof path!=='string'||!isAbsolute(path))return {id,available:false,reason:'No device-local source binding'};try{safeDirectory(path,'');const run=async(args:string[])=>(await runRepositoryGit(path,args,{maxBytes:65536})).toString('utf8').trim();if(realpathSync(await run(['rev-parse','--show-toplevel']))!==realpathSync(path))throw new Error('SOURCE_ROOT_MISMATCH');const [branch,head,status,log]=await Promise.all([run(['branch','--show-current']),run(['rev-parse','HEAD']).catch(()=>''),run(['status','--porcelain','--untracked-files=normal']),run(['show','-s','--no-show-signature','--format=%H%x00%cI%x00%s','HEAD']).catch(()=>'')]);const [idCommit,date,subject]=log.split('\0');return {id,available:true,branch,head,dirty:status.length>0,latestCommit:idCommit&&date?{id:idCommit,date,subject,repositoryId:id}:undefined};}catch{return {id,available:false,reason:'Source repository unavailable'}}}
+async function repository(id:string,path:unknown,remoteExecution?:RemoteExecutionMarker):Promise<Repository>{const marker=remoteExecution?{remoteExecution}:{};if(typeof path!=='string'||!isAbsolute(path))return {id,available:false,reason:'No device-local source binding',...marker};try{safeDirectory(path,'');const run=async(args:string[])=>(await runRepositoryGit(path,args,{maxBytes:65536})).toString('utf8').trim();if(realpathSync(await run(['rev-parse','--show-toplevel']))!==realpathSync(path))throw new Error('SOURCE_ROOT_MISMATCH');const [branch,head,status,log]=await Promise.all([run(['branch','--show-current']),run(['rev-parse','HEAD']).catch(()=>''),run(['status','--porcelain','--untracked-files=normal']),run(['show','-s','--no-show-signature','--format=%H%x00%cI%x00%s','HEAD']).catch(()=>'')]);const [idCommit,date,subject]=log.split('\0');return {id,available:true,branch,head,dirty:status.length>0,latestCommit:idCommit&&date?{id:idCommit,date,subject,repositoryId:id}:undefined,...marker};}catch{return {id,available:false,reason:'Source repository unavailable',...marker}}}
 const MAX_SCOPED_CACHE_ENTRIES=64;
 const WORKSPACE_READ_CONCURRENCY=6;
 async function mapBounded<T,R>(items:readonly T[],limit:number,fn:(item:T)=>Promise<R>):Promise<R[]>{
@@ -95,7 +107,7 @@ async function mapBounded<T,R>(items:readonly T[],limit:number,fn:(item:T)=>Prom
 export class SnapshotReader {
  readonly store:ContentStore;readonly configRoot:string;private allowed?:Set<string>;private roots=new Map<string,string>();// scope roots are internal only
  private deviceBoundOnly:boolean;private contexts=new WeakMap<Snapshot,{store:ContentStore;roots:Map<string,string>;catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>}>();
- private ttlMs:number;private cache?:{at:number;value:Snapshot};private pending?:Promise<Snapshot>;private executionStatusReader:PlanExecutionStatusReader;
+ private ttlMs:number;private cache?:{at:number;value:Snapshot};private pending?:Promise<Snapshot>;private executionStatusReader:PlanExecutionStatusReader;private remoteStatusReader:RemoteStatusReader;
  private scopedCache=new Map<string,{at:number;value:Snapshot;workspaceId?:string}>();
  private scopedPending=new Map<string,Promise<Snapshot>>();
  private sharedStoreInFlight=false;
@@ -105,8 +117,9 @@ export class SnapshotReader {
  private workspaceInvalidationSeq=new Map<string,number>();
  /** Global invocation rows are readable only by an unrestricted browser reader. */
  get globalInvocations():boolean{return !(this.allowed||this.deviceBoundOnly)}
- constructor(options:ReaderOptions={}){this.deviceBoundOnly=options.deviceBoundOnly??false;this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.store=options.store??new ContentStore();this.configRoot=options.configRoot??join(homedir(),'.work-bundle');this.ttlMs=options.ttlMs??3000;this.executionStatusReader=options.executionStatus??readPlanExecutionStatus}
+ constructor(options:ReaderOptions={}){this.deviceBoundOnly=options.deviceBoundOnly??false;this.allowed=options.allowedWorkspaceIds===undefined?undefined:new Set(options.allowedWorkspaceIds);this.store=options.store??new ContentStore();this.configRoot=options.configRoot??join(homedir(),'.work-bundle');this.ttlMs=options.ttlMs??3000;this.executionStatusReader=options.executionStatus??readPlanExecutionStatus;this.remoteStatusReader=options.remoteStatus??readRemoteStatus}
  readExecutionStatus(context:PlanExecutionStatusContext,signal?:AbortSignal){return this.executionStatusReader(context,signal)}
+ readRemoteStatus(context:RemoteStatusContext,signal?:AbortSignal){return this.remoteStatusReader(context,signal)}
  invalidate(workspaceId?:string):void{
   this.cache=undefined;
   this.pending=undefined;
@@ -194,7 +207,7 @@ export class SnapshotReader {
  private async read(store:ContentStore,roots:Map<string,string>,context:{catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>},workspaceId?:string,request?:BrowserObservation|'registry'):Promise<Snapshot>{store.clear();roots.clear();context.repositoryMembers=new Map();const diagnostics:Diagnostic[]=[];let bindingRoots:[string,string|null][]=[];let bootstrap:any,registry:any,toolkit:string,loaded:Awaited<ReturnType<typeof loadCatalog>>;try{bootstrap=parse(await safeRead(this.configRoot,'bootstrap.yaml'));toolkit=bootstrap.work_bundle_root;const raw=String(bootstrap.project_registry??'').replaceAll('$work_bundle_config_root',this.configRoot).replaceAll('${work_bundle_config_root}',this.configRoot);const registryPath=raw.startsWith('~/')?join(homedir(),raw.slice(2)):raw;if(!isAbsolute(registryPath))throw new Error();const parent=resolve(registryPath,'..');registry=parse(await safeRead(parent,registryPath.slice(parent.length+1)));if(!registry||typeof registry!=='object'||Array.isArray(registry)||registry.device_bindings!==undefined&&(!registry.device_bindings||typeof registry.device_bindings!=='object'||Array.isArray(registry.device_bindings)))throw new Error();bindingRoots=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const root=(binding as any)?.workspace_root;return [id,typeof root==='string'?root:null]});loaded=await loadCatalog(toolkit);context.catalog=loaded.catalog;context.toolkit=toolkit;}catch{return this.finish({workspaces:[],rules:[],defects:[],invocations:emptyInvocations('Bootstrap or current catalog unavailable','Retained observations only'),contracts:{catalog:'unavailable',families:[]},diagnostics:[{code:'BOOTSTRAP_UNAVAILABLE',message:'Bootstrap, registry, or installed current catalog unavailable'}]},roots,bindingRoots)}
   const readScope=async(root:string,path:string,scope:Rule['scope'],workspaceId?:string)=>{const result=await readRules(root,path,scope,store,workspaceId,scope!=='toolkit',request!==undefined);diagnostics.push(...result.diagnostics);return result};
   const dashboard=request===undefined||request!=='registry'&&request.view==='dashboard';
-  const [toolkitRules,globalRules,defects,invocations]=await Promise.all([readScope(toolkit,'rules/index.yaml','toolkit'),readScope(this.configRoot,'rules/index.yaml','global'),dashboard?readDefects(this.configRoot,store):Promise.resolve({defects:[],diagnostics:[]}),dashboard&&this.globalInvocations?readInvocations(this.configRoot):Promise.resolve(unloadedInvocations())]);diagnostics.push(...defects.diagnostics);
+  const [toolkitRules,globalRules,defects,invocations,globalRemoteStatus]=await Promise.all([readScope(toolkit,'rules/index.yaml','toolkit'),readScope(this.configRoot,'rules/index.yaml','global'),dashboard?readDefects(this.configRoot,store):Promise.resolve({defects:[],diagnostics:[]}),dashboard&&this.globalInvocations?readInvocations(this.configRoot):Promise.resolve(unloadedInvocations()),dashboard?(this.globalInvocations?this.remoteStatusReader({toolkit,configRoot:this.configRoot,scope:'global'}).then(projectRemoteStatusSummary):Promise.resolve(unloadedRemoteStatus())):Promise.resolve(undefined)]);diagnostics.push(...defects.diagnostics);
   const boundOnly=this.deviceBoundOnly||workspaceId!==undefined&&request==='registry';
   const boundCandidates=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const b=binding as any;let localIdentityRoot:string|undefined;if(boundOnly&&(!this.allowed||this.allowed.has(id))&&typeof b?.workspace_root==='string'&&isAbsolute(b.workspace_root)){try{localIdentityRoot=safeDirectory(b.workspace_root,'')}catch{}}return {id,localIdentityRoot,slug:String(b?.slug??b?.name??id),root:b?.workspace_root,binding:b,portable:undefined as any}});const candidates=[...boundCandidates,...(boundOnly?[]:registry.projects??[]).map((p:any)=>({id:String(p.slug??p.name??'unavailable'),slug:String(p.name??p.slug??'Unavailable workspace'),root:p.workspace_root,binding:null,portable:p}))];
   const filteredCandidates=candidates.filter(c=>!this.allowed||this.allowed.has(c.id)&&!!c.binding).slice(0,boundOnly||workspaceId!==undefined?undefined:100);
@@ -223,15 +236,21 @@ export class SnapshotReader {
     const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=kind==='detail'||kind==='overview'||kind==='credentials';
     const selectedWorkspace=request!==undefined&&request!=='registry'&&request.view==='workspace'&&request.workspaceId===id;
     const loadExecutionStatus=selectedWorkspace&&(kind==='overview'||kind==='detail');
-    const [graph,notes,localRules,repositories,credentials,ordering,planIndex,executionStatus]=await Promise.all([
+    const loadRemoteStatus=selectedWorkspace&&kind==='remote';
+    const [graph,notes,localRules,repositories,credentials,ordering,planIndex,executionStatus,remoteStatus]=await Promise.all([
      graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,includeTaskPlans:summary||kind==='specifications',expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[],blockingQuestions:new Map<string,number>()}),
      notesLoaded?readNotes(c.root,store,kind!=='knowledge'&&kind!=='detail'):Promise.resolve({notes:[],diagnostics:[],available:false}),
      rulesLoaded?readRules(c.root,'.work-bundle/rules/index.yaml','workspace',store,id,true,request!==undefined):Promise.resolve({rules:[],available:false,diagnostics:[]}),
-     summary||kind==='detail'?Promise.all(raw.source_repositories.map((repo:any)=>repository(String(repo.id),localRoot(repo)))):Promise.resolve([]),
+     summary||kind==='detail'
+      ? Promise.all(raw.source_repositories.map((repo:any)=>repository(String(repo.id),localRoot(repo),parseRawRemoteExecutionMarker(screenedMetadata(repo.remote_execution,false,true)))))
+      : kind==='remote'
+       ? Promise.resolve<Repository[]>(raw.source_repositories.map((repo:any):Repository=>{const marker=parseRawRemoteExecutionMarker(screenedMetadata(repo.remote_execution,false,true));const local=localRoot(repo);return {id:String(repo.id),available:typeof local==='string',...(typeof local!=='string'?{reason:'No device-local source binding'}:{}),...(marker?{remoteExecution:marker}:{})};}))
+       : Promise.resolve<Repository[]>([]),
      credentialsLoaded?readCredentials(c.root,id):Promise.resolve({state:'unavailable' as const,reason:'Credential index not loaded for this view',entries:[]}),
      summary?indexedActivity(c.root,loaded.catalog):Promise.resolve({date:undefined,incomplete:false}),
      graphLoaded?readPlanIndexSummary(c.root,loaded.catalog):Promise.resolve({spans:new Map<string,{start:string;end:string}>(),planHints:new Map(),recentOutcomes:[]}),
-     loadExecutionStatus?this.executionStatusReader({toolkit,workspaceRoot:c.root,configRoot:this.configRoot,workspaceId:id,...(kind==='overview'?{state:'active' as const}:{}) }):Promise.resolve(undefined)
+     loadExecutionStatus?this.executionStatusReader({toolkit,workspaceRoot:c.root,configRoot:this.configRoot,workspaceId:id,...(kind==='overview'?{state:'active' as const}:{}) }):Promise.resolve(undefined),
+     loadRemoteStatus?this.remoteStatusReader({toolkit,configRoot:this.configRoot,scope:'workspace',workspaceId:id}):Promise.resolve(undefined),
     ]);
     let indexedActivityAt=ordering.date;
     if(summary)for(const note of notes.notes)for(const key of ['created_at','updated_at']){const date=note.metadata[key];if(typeof date==='string'&&Number.isFinite(activityTimestamp(date))&&(!indexedActivityAt||activityTimestamp(date)>activityTimestamp(indexedActivityAt)))indexedActivityAt=date;}
@@ -241,7 +260,7 @@ export class SnapshotReader {
     const recentOutcomes=kind==='detail'?extractRecentOutcomesFromArtifacts(graph.artifacts):planIndex.recentOutcomes;
     const attention=graphLoaded&&specLifecycles?buildWorkspaceAttention({lifecycles:specLifecycles,taskPlans:graph.artifacts.filter(a=>a.family==='task-plan'),recentOutcomes,basis:attentionBasis}):undefined;
     const specCount={active:specifications.filter(a=>a.lifecycle==='active'&&a.status!=='superseded').length,archived:specifications.filter(a=>a.lifecycle==='archived').length,superseded:specifications.filter(a=>a.lifecycle!=='archived'&&a.status==='superseded').length,total:specifications.length};const dated=specifications.filter(a=>typeof a.data.last_updated==='string').sort((a,b)=>String(b.data.last_updated).localeCompare(String(a.data.last_updated))||a.id.localeCompare(b.id));const commits=repositories.flatMap(r=>r.latestCommit?[r.latestCommit]:[]).filter(r=>Number.isFinite(Date.parse(r.date))).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const activity=new Map<string,number>();for(const s of specifications)if(typeof s.data.date_created==='string')activity.set(s.data.date_created,(activity.get(s.data.date_created)??0)+1);
-    return {kind:'workspace',id,root:c.root,members:repositoryMembers,diagnostics:localRules.diagnostics,workspace:{id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,...(activityRoots?{activityRoots}:{}),...(specLifecycles?{specLifecycles}:{}),...(attention?{attention}:{}),...(executionStatus?{executionStatus}:{}),artifacts:kind==='summary'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships,executionStatus):[],notes:summary?[]:notes.notes,knowledgeLanguage,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]}};
+    return {kind:'workspace',id,root:c.root,members:repositoryMembers,diagnostics:localRules.diagnostics,workspace:{id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,...(activityRoots?{activityRoots}:{}),...(specLifecycles?{specLifecycles}:{}),...(attention?{attention}:{}),...(executionStatus?{executionStatus}:{}),...(remoteStatus?{remoteStatus}:{}),artifacts:kind==='summary'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships,executionStatus):[],notes:summary?[]:notes.notes,knowledgeLanguage,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]}};
    }catch{
     return {kind:'unavailable',workspace:unavailable(c.id,c.slug,'Workspace metadata unavailable, unsupported, or inconsistent with device binding')};
    }
@@ -276,7 +295,7 @@ export class SnapshotReader {
    await mapBounded(portableToRead,WORKSPACE_READ_CONCURRENCY,async({index,candidate})=>{portableResults[index]=await readCandidate(candidate,boundAvailableIds)});
    commitResults(portableResults as CandidateResult[]);
   }
-  const rules=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...workspaces.flatMap(w=>w.rules.filter(r=>r.scope==='workspace'))]);return this.finish({workspaces:workspaceId===undefined?workspaces:workspaces.filter(w=>w.id===workspaceId),rules,defects:defects.defects,invocations,contracts:{catalog:loaded.catalog.catalog_id,families:loaded.catalog.families.filter(f=>f.anchor==='workspace_root').map(f=>({family:f.name,schema:f.schema.id}))},diagnostics},roots,bindingRoots);
+  const rules=markDuplicateRules([...toolkitRules.rules,...globalRules.rules,...workspaces.flatMap(w=>w.rules.filter(r=>r.scope==='workspace'))]);return this.finish({workspaces:workspaceId===undefined?workspaces:workspaces.filter(w=>w.id===workspaceId),rules,defects:defects.defects,invocations,...(globalRemoteStatus?{remoteStatus:globalRemoteStatus}:{}),contracts:{catalog:loaded.catalog.catalog_id,families:loaded.catalog.families.filter(f=>f.anchor==='workspace_root').map(f=>({family:f.name,schema:f.schema.id}))},diagnostics},roots,bindingRoots);
  }
  toolkitFor(snapshot:Snapshot):string|undefined{return this.contexts.get(snapshot)?.toolkit}
  repositoryContext(id:string,snapshot:Snapshot):RepositoryContext|undefined {const context=this.contexts.get(snapshot),workspaceRoot=context?.roots.get(id);return workspaceRoot&&context?.toolkit&&context.catalog?{workspaceId:id,workspaceRoot,toolkit:context.toolkit,configRoot:this.configRoot,catalog:context.catalog,members:context.repositoryMembers?.get(id)??[]}:undefined}
@@ -285,8 +304,16 @@ export class SnapshotReader {
  workspaceRoot(id:string,snapshot?:Snapshot):string|undefined{return (snapshot?this.contexts.get(snapshot)?.roots:this.roots)?.get(id)}
  private finish(data:Omit<Snapshot,'revision'|'capturedAt'>,roots:ReadonlyMap<string,string>,bindingRoots:readonly [string,string|null][]):Snapshot{
   // Include unavailable binding identities too, without admitting or exposing their locators.
-  // Exclude wall-clock executionStatus.observedAt so unchanged workspaces keep a stable revision.
-  const stable={...data,workspaces:data.workspaces.map(w=>w.executionStatus?{...w,executionStatus:{...w.executionStatus,observedAt:undefined}}:w)};
+  // Exclude wall-clock observedAt fields so unchanged workspaces keep a stable revision.
+  const stable={
+   ...data,
+   ...(data.remoteStatus?{remoteStatus:stripRemoteObservedAt(data.remoteStatus)}:{}),
+   workspaces:data.workspaces.map(w=>w.executionStatus||w.remoteStatus?{
+    ...w,
+    ...(w.executionStatus?{executionStatus:{...w.executionStatus,observedAt:undefined}}:{}),
+    ...(w.remoteStatus?{remoteStatus:stripRemoteObservedAt(w.remoteStatus)}:{}),
+   }:w),
+  };
   const revision=createHash('sha256').update(JSON.stringify([stable,[...roots],bindingRoots])).digest('hex').slice(0,24);
   return {...data,revision,capturedAt:new Date().toISOString()};
  }

@@ -57,10 +57,10 @@ function LatencySection({inv,capturedAt}:{inv:Invocations;capturedAt:string}){
     <button type="button" className="icon-button range-reset" aria-label="Show full range" title={range?'Show full range':'Full range shown'} disabled={!range} onClick={()=>setSelection(null)}><RotateCcw size={14} aria-hidden="true"/></button>
    </div>
   </div>}
-  <div className={'bounded-list telemetry-list latency-list'+(stale?' is-stale':'')} aria-busy={loading}><BarList label="Median latency by command, slowest first" empty="No latency samples available."
-   items={keyed(latencyBySlowest(shown.latency),l=>l.command).map(({key,item:l})=>{const band=latencyBand(l.medianMs);return {key,value:l.medianMs,tone:band?bandTone[band]:'muted',
+  <div className={'bounded-list telemetry-list latency-list'+(stale?' is-stale':'')} aria-busy={loading}><BarList label="Median latency by surface and command, slowest first" empty="No latency samples available."
+   items={keyed(latencyBySlowest(shown.latency),l=>l.surface+'\u0000'+l.command).map(({key,item:l})=>{const band=latencyBand(l.medianMs);return {key,value:l.medianMs,tone:band?bandTone[band]:'muted',
     display:<><span className={'latency-value'+(band?' tone-'+bandTone[band]:'')}>{formatMs(l.medianMs)}</span><small> · {formatCount(l.samples)} samples</small></>,
-    label:<><Clip text={l.command}/>{band==='slow'||band==='very-slow'?<Badge tone={bandTone[band]}><span className="sr-only">Latency band: </span>{bandLabel[band]}</Badge>:band&&<span className="sr-only">Latency band: {bandLabel[band]}</span>}</>};})}/></div>
+    label:<><Chip mono>{l.surface}</Chip><Clip text={l.command}/>{band==='slow'||band==='very-slow'?<Badge tone={bandTone[band]}><span className="sr-only">Latency band: </span>{bandLabel[band]}</Badge>:band&&<span className="sr-only">Latency band: {bandLabel[band]}</span>}</>};})}/></div>
  </section>;
 }
 

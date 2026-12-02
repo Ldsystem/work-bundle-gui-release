@@ -38,7 +38,7 @@ export function RepositoryController({workspaceId,repositoryIds,selection,naviga
  const tree=useRepositoryRead<RepositoryTree>(intent('tree')?{...intent('tree')!,...(treePage.scope===treeScope&&treePage.cursor?{cursor:treePage.cursor}:{})} as RepositoryQuery:null,refresh,'entries');
  const [blobPage,setBlobPage]=useState<{scope:string;offset:number}>({scope:'',offset:0});const blobScope=commitScope+':'+path,offset=blobPage.scope===blobScope?blobPage.offset:0;
  const blob=useRepositoryRead<RepositoryBlob>(intent('blob')?{...intent('blob')!,offset} as RepositoryQuery:null,refresh,'text');
- const controls:RepositoryControls={workspaceId,selectItem:key=>navigate({itemKey:key,commit:'',path:''}),selectCommit:id=>navigate({commit:id,path:''}),selectPath:value=>navigate({path:value}),
+ const controls:RepositoryControls={workspaceId,selectItem:key=>navigate({itemKey:key,commit:'',path:''}),selectCommit:id=>navigate({commit:id,path:''}),selectPath:value=>navigate({path:value}),openRemote:()=>navigate({...clearExploration,operation:'remote'}),
   inventoryNext:inventory.value?.nextCursor?()=>setInventoryPage({scope:inventoryScope,cursor:inventory.value!.nextCursor!}):undefined,
   inventoryFirst:()=>setInventoryPage({scope:inventoryScope}),logNext:log.value?.nextCursor?()=>setLogPage({scope:logScope,cursor:log.value!.nextCursor!,restart:logPage.restart}):undefined,
   logFirst:()=>setLogPage({scope:logScope,restart:logPage.restart+1}),changesNext:detail.value?.nextCursor?()=>setChangesPage({scope:commitScope,cursor:detail.value!.nextCursor!}):undefined,

@@ -10,6 +10,7 @@ import {ActivityPanel} from './ActivityPanel.tsx';
 import {DefectPanel} from './DefectPanel.tsx';
 import {InvocationPanel} from './InvocationPanel.tsx';
 import {KpiStrip} from './KpiStrip.tsx';
+import {RemoteMachinesPanel} from './RemoteMachinesPanel.tsx';
 import {RulePanel} from './RulePanel.tsx';
 import {SchedulePanel} from './SchedulePanel.tsx';
 import {WorkspaceFleet} from './WorkspaceFleet.tsx';
@@ -87,6 +88,7 @@ export default function Dashboard({
         onOpen={id => navigate({...initialSelection, view: 'workspace', workspaceId: id})}
       />
       <DashboardActivity workspaces={snapshot.workspaces} endDay={endDay} navigate={navigate} />
+      <RemoteMachinesPanel remoteStatus={snapshot.remoteStatus} />
       <InvocationPanel inv={snapshot.invocations} capturedAt={snapshot.capturedAt} />
       <div className="dash-pair">
         <RulePanel
