@@ -91,6 +91,8 @@ export function taskMatchesFilter(task:TimelineTask,statusFilter:TaskStatusFilte
   task.objective??'',
   task.status??'',
   task.bindingSummary??'',
+  task.runtimeProgress?.owner??'',
+  task.runtimeProgress?.note??'',
   task.reviewStatus??'',
   task.acceptanceStatus??'',
   ...(task.repositoryIds??[]),

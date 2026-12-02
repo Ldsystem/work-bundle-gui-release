@@ -10,7 +10,7 @@ import addFormats from 'ajv-formats';
 import { utcTimestamp } from './credentials.ts';
 import { safeRead, frontmatter, ContentStore, safeDirectory } from './safe-read.ts';
 import { countBlockingOpenQuestions, emptyStageCounts, formatBindingSummary, type PlanIndexSummaryHint } from './execution-status.ts';
-import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference, PlanExecutionStatusSnapshot, StageCounts, TaskAcceptanceStatus, TaskAcceptedResultSummary, TaskExecutionBinding, TaskReviewSummary, TaskValidationEntry, WorkspaceRecentOutcome } from '../shared/contracts.ts';
+import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference, PlanExecutionStatusSnapshot, StageCounts, TaskAcceptanceStatus, TaskAcceptedResultSummary, TaskExecutionBinding, TaskReviewSummary, TaskRuntimeState, TaskValidationEntry, WorkspaceRecentOutcome } from '../shared/contracts.ts';
 interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};read_variants?:Pick<Family,'schema'|'representation'|'locator'>[];identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]};index?:{path?:string}}
 export interface Catalog {catalog_id:string;families:Family[]}
 export async function loadCatalog(toolkit:string):Promise<{catalog:Catalog;path:string}> {const owner=await safeRead(toolkit,'scripts/orchestration/documents.py');const path=owner.match(/"(references\/assets\/orchestration\/contract\/artifact-family-catalog-v\d+\.yaml)"/)?.[1];if(!path)throw new Error('CATALOG_UNAVAILABLE');return {catalog:parse(await safeRead(toolkit,path)),path};}
@@ -332,14 +332,28 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
   }
  }
  const bindingsByPlanTask=new Map<string,TaskExecutionBinding>();
+ const taskStatesByPlanTask=new Map<string,TaskRuntimeState>();
  if(executionStatus?.state==='available'){
   for(const planStatus of executionStatus.plans){
    for(const binding of planStatus.bindings){
     const key=planStatus.planId+'\0'+binding.taskId;
     if(!bindingsByPlanTask.has(key))bindingsByPlanTask.set(key,binding);
    }
+   if(planStatus.taskStates){
+    for(const [taskId,stateEntry] of Object.entries(planStatus.taskStates)){
+     const key=planStatus.planId+'\0'+taskId;
+     if(!taskStatesByPlanTask.has(key))taskStatesByPlanTask.set(key,stateEntry);
+    }
+   }
   }
  }
+ const acceptanceFromRuntimeState=(state:TaskRuntimeState['state']):TaskAcceptanceStatus=>{
+  if(state==='accepted')return 'accepted';
+  if(state==='blocked')return 'blocked';
+  if(state==='completed')return 'completed';
+  if(state==='in_progress')return 'in-progress';
+  return 'pending';
+ };
  const item=(a:Artifact):TaskItem=>({id:a.id,label:a.title,type:a.family,sourceScope:'workspace',path:a.path,availability:a.contentRef?'available':'unavailable',contentRef:a.contentRef,...(!a.contentRef?{reason:'Artifact content unavailable or excluded'}:{})});
  return artifacts.filter(a=>a.family==='root-plan').flatMap(plan=>{const specification=parent(plan,'specification');if(!specification)return [];
   const planCounts=emptyStageCounts();
@@ -364,12 +378,20 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
     const latestReviewSummary=latestReview?reviewSummaryOf(latestReview):null;
     const acceptedResult=latestAccepted?acceptedResultOf(latestAccepted):null;
     const executionBinding=bindingsByPlanTask.get(plan.id+'\0'+task.id)??null;
+    const runtimeState=taskStatesByPlanTask.get(plan.id+'\0'+task.id);
     const bindingSummary=formatBindingSummary(executionBinding);
+    const runtimeProgress=runtimeState&&(runtimeState.basis==='runtime-progress'||runtimeState.owner||runtimeState.note)?{
+     basis:runtimeState.basis,
+     ...(runtimeState.owner?{owner:runtimeState.owner}:{}),
+     ...(runtimeState.note?{note:runtimeState.note}:{}),
+     ...(runtimeState.updatedAt?{updatedAt:runtimeState.updatedAt}:{}),
+    }:null;
     const resState=typeof latestResult?.data.result_state==='string'?latestResult.data.result_state:'';
     const revVerdict=latestReviewSummary?.verdict??'';
     const ownState=executionBinding?.ownershipState??'';
     let acceptanceStatus:TaskAcceptanceStatus='pending';
-    if(acceptedResult)acceptanceStatus='accepted';
+    if(runtimeState)acceptanceStatus=acceptanceFromRuntimeState(runtimeState.state);
+    else if(acceptedResult)acceptanceStatus='accepted';
     else if(resState==='blocked'||revVerdict==='repair'||revVerdict==='blocked')acceptanceStatus='blocked';
     else if(resState==='completed'||resState==='implemented')acceptanceStatus='completed';
     else if(['active','repair_owned','rereview_owned','releasable'].includes(ownState)||resState==='partial'||task.status==='in_progress')acceptanceStatus='in-progress';
@@ -387,7 +409,7 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
      id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose,objective:purpose,status:task.status,order:Number(task.data.order),
      steps,acceptance,completionCriteria:acceptance,validation,dependsOn,targetFiles,sourceFiles,
      reviewStatus:latestReviewSummary?.verdict??null,reviewSummary:latestReviewSummary?.summary??null,reviews,
-     acceptanceStatus,acceptedResult,executionBinding,bindingSummary,
+     acceptanceStatus,acceptedResult,executionBinding,bindingSummary,...(runtimeProgress?{runtimeProgress}:{}),
      timing:aggregateTaskTiming(task.id,plan.id,[],metadata),
      elapsedEstimate:taskElapsedEstimate(task,taskAcceptedArtifacts,taskIdEdgesByTarget.get(task.path)??[]),
      categories,

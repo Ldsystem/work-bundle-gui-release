@@ -700,3 +700,121 @@ test('superseded specs, root-plans, and terminal task-plans do not inflate spans
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('readPlanExecutionStatus and ObservationFacade project advisory runtime task-progress.json into timelines and specLifecycles', async () => {
+  const toolkit = toolkitRoot();
+  if (!existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA))) return;
+
+  const f = await createTaskPlanIntegrationFixture();
+  try {
+    await f.write(
+      join(f.workspace, '.work-bundle/orchestration/spec/active/spec-prog.spec.md'),
+      '---\n' + stringify(specification('spec-prog')) + '---\n# Progress Spec\n',
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-prog.plan.yaml'),
+      plan('plan-prog', 'spec-prog'),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-prog/phase-1.phase.yaml'),
+      phase('phase-1', 'plan-prog', 1, ['task-1', 'task-2', 'task-3']),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-prog/phase-1/task-1.task.yaml'),
+      task('task-1', 'plan-prog', 'phase-1', 1),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-prog/phase-1/task-2.task.yaml'),
+      task('task-2', 'plan-prog', 'phase-1', 2),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-prog/phase-1/task-3.task.yaml'),
+      task('task-3', 'plan-prog', 'phase-1', 3),
+    );
+
+    await f.write(
+      join(f.workspace, '.work-bundle/runtime/execution/plan-prog/task-1/task-progress.json'),
+      JSON.stringify({
+        schema_version: 1,
+        workspace_id: f.workspaceId,
+        plan_id: 'plan-prog',
+        task_id: 'task-1',
+        state: 'completed',
+        source: 'set-task-progress',
+        updated_at: '2026-12-02T10:00:00Z',
+        owner: 'worker-alpha',
+        note: 'Core implementation ready',
+      }),
+    );
+    await f.write(
+      join(f.workspace, '.work-bundle/runtime/execution/plan-prog/task-2/task-progress.json'),
+      JSON.stringify({
+        schema_version: 1,
+        workspace_id: f.workspaceId,
+        plan_id: 'plan-prog',
+        task_id: 'task-2',
+        state: 'in_progress',
+        source: 'build-task-brief',
+        updated_at: '2026-12-02T10:05:00Z',
+        owner: 'worker-beta',
+        note: 'Wiring GUI timeline',
+      }),
+    );
+
+    const facade = new ObservationFacade({ configRoot: f.config, ttlMs: 0 });
+    const first = await facade.observe({
+      view: 'workspace',
+      workspaceId: f.workspaceId,
+      operation: 'specifications',
+      detail: true,
+    });
+    await new Promise(r => setTimeout(r, 15));
+    const second = await facade.observe({
+      view: 'workspace',
+      workspaceId: f.workspaceId,
+      operation: 'specifications',
+      detail: true,
+    });
+    assert.equal(first.revision, second.revision, 'runtime taskStates must not churn snapshot revision');
+
+    const ws = first.workspaces.find(w => w.id === f.workspaceId)!;
+    assert.equal(ws.executionStatus?.state, 'available');
+    const planEntry = ws.executionStatus?.plans[0];
+    assert.equal(planEntry?.lifecycleStage, 'executing');
+    assert.equal(planEntry?.activeTaskId, 'task-2');
+    assert.equal(planEntry?.taskStates?.['task-1']?.state, 'completed');
+    assert.equal(planEntry?.taskStates?.['task-2']?.state, 'in_progress');
+    assert.equal(planEntry?.taskStates?.['task-3']?.state, 'planned');
+
+    const lifecycle = ws.specLifecycles?.[0];
+    assert.equal(lifecycle?.stage, 'executing');
+    assert.equal(lifecycle?.activeOwner, 'worker-beta');
+    assert.deepEqual(lifecycle?.reviewTaskIds, ['task-1']);
+    assert.deepEqual(lifecycle?.stageCounts, {
+      total: 3,
+      planned: 1,
+      inProgress: 1,
+      completed: 1,
+      blocked: 0,
+      accepted: 0,
+    });
+
+    const tasks = ws.timelines[0].phases[0].tasks;
+    assert.equal(tasks[0].acceptanceStatus, 'completed');
+    assert.equal(tasks[0].runtimeProgress?.owner, 'worker-alpha');
+    assert.equal(tasks[0].runtimeProgress?.note, 'Core implementation ready');
+    assert.equal(tasks[1].acceptanceStatus, 'in-progress');
+    assert.equal(tasks[1].runtimeProgress?.owner, 'worker-beta');
+    assert.equal(tasks[2].acceptanceStatus, 'pending');
+    assert.deepEqual(ws.timelines[0].stageCounts, {
+      total: 3,
+      planned: 1,
+      inProgress: 1,
+      completed: 1,
+      blocked: 0,
+      accepted: 0,
+    });
+  } finally {
+    await f.clean();
+  }
+});

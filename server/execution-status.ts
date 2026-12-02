@@ -18,6 +18,9 @@ import type {
   SpecLifecycleSummary,
   StageCounts,
   TaskExecutionBinding,
+  TaskRuntimeState,
+  TaskRuntimeStateBasis,
+  TaskRuntimeStateValue,
   WorkspaceAttentionItem,
   WorkspaceAttentionSummary,
   WorkspaceRecentOutcome,
@@ -96,6 +99,16 @@ interface RawPlanExecutionStatus {
       checkout_presence: CheckoutPresence;
       lifecycle_status: BindingLifecycleStatus;
     }>;
+    task_states?: Record<
+      string,
+      {
+        state: TaskRuntimeStateValue;
+        basis: TaskRuntimeStateBasis;
+        updated_at?: string;
+        owner?: string;
+        note?: string;
+      }
+    >;
     amendment_divergence: boolean | null;
   }>;
   diagnostics: Array<{
@@ -178,6 +191,22 @@ export async function validatePlanExecutionStatus(
         checkoutPresence: binding.checkout_presence,
         lifecycleStatus: binding.lifecycle_status,
       })),
+      ...(plan.task_states
+        ? {
+            taskStates: Object.fromEntries(
+              Object.entries(plan.task_states).map(([taskId, stateEntry]): [string, TaskRuntimeState] => [
+                taskId,
+                {
+                  state: stateEntry.state,
+                  basis: stateEntry.basis,
+                  ...(stateEntry.updated_at ? { updatedAt: stateEntry.updated_at } : {}),
+                  ...(stateEntry.owner ? { owner: stateEntry.owner } : {}),
+                  ...(stateEntry.note ? { note: stateEntry.note } : {}),
+                },
+              ]),
+            ),
+          }
+        : {}),
       amendmentDivergence: plan.amendment_divergence,
     });
   }
@@ -332,6 +361,20 @@ function activeOwnerFromBindings(bindings: readonly TaskExecutionBinding[]): str
   return null;
 }
 
+function activeOwnerFromTaskStates(plan: PlanExecutionStatusEntry): string | null {
+  const states = plan.taskStates;
+  if (!states) return null;
+  if (plan.activeTaskId && states[plan.activeTaskId]?.owner) {
+    return states[plan.activeTaskId].owner ?? null;
+  }
+  for (const entry of Object.values(states)) {
+    if (entry.owner && (entry.state === 'in_progress' || entry.state === 'blocked')) {
+      return entry.owner;
+    }
+  }
+  return null;
+}
+
 const STAGE_PRIORITY: Record<LifecycleStage, number> = {
   blocked: 0,
   reviewing: 1,
@@ -482,13 +525,24 @@ export function buildSpecLifecycles(
       const reviewTaskIds: string[] = [];
       for (const t of tasks) {
         if (accepted.has(t.id)) continue;
+        const runtimeState = statusPlan.taskStates?.[t.id];
         const res = results.get(t.id);
         const rev = reviews.get(t.id);
         const resState = typeof res?.data.result_state === 'string' ? res.data.result_state : '';
         const revVerdict = typeof rev?.data.verdict === 'string' ? rev.data.verdict : '';
-        if (resState === 'blocked' || revVerdict === 'repair' || revVerdict === 'blocked') {
+        if (
+          runtimeState?.state === 'blocked' ||
+          resState === 'blocked' ||
+          revVerdict === 'repair' ||
+          revVerdict === 'blocked'
+        ) {
           blockedTaskIds.push(t.id);
-        } else if (rev || resState === 'completed' || resState === 'implemented') {
+        } else if (
+          runtimeState?.state === 'completed' ||
+          rev ||
+          resState === 'completed' ||
+          resState === 'implemented'
+        ) {
           reviewTaskIds.push(t.id);
         }
       }
@@ -535,7 +589,7 @@ export function buildSpecLifecycles(
         stageCounts: { ...statusPlan.stageCounts },
         blockingOpenQuestions: Math.max(baseBlocking, statusPlan.blockingOpenQuestions),
         bindings: statusPlan.bindings,
-        activeOwner: activeOwnerFromBindings(statusPlan.bindings),
+        activeOwner: activeOwnerFromBindings(statusPlan.bindings) ?? activeOwnerFromTaskStates(statusPlan),
         amendmentDivergence: statusPlan.amendmentDivergence,
         lastUpdated,
         source: 'execution-status',

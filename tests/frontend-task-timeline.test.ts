@@ -287,3 +287,42 @@ test('styles-timeline.css defines responsive HTML/CSS timeline lanes and drawer 
  assert.match(css,/\.task-drawer-tabs/);
  assert.doesNotMatch(css,/foreignObject/i);
 });
+
+test('TaskTimeline renders runtime progress status badge, owner fallback, note chip, and live row tone',()=>{
+ const plan:TimelinePlan={
+  id:'plan-rt',
+  path:'plan-rt/plan.yaml',
+  specificationId:'spec-rt',
+  title:'Runtime Progress Plan',
+  status:'verified',
+  ordering:'canonical',
+  phases:[{
+   id:'phase-1',
+   path:'plan-rt/phase-1/phase.yaml',
+   title:'Phase 1',
+   status:'planned',
+   order:1,
+   tasks:[
+    richTask('task-rt',{
+     status:'planned',
+     acceptanceStatus:'in-progress',
+     executionBinding:null,
+     bindingSummary:null,
+     runtimeProgress:{basis:'runtime-progress',owner:'swarm-worker-1',note:'Syncing remote status'},
+    }),
+   ],
+  }],
+ };
+ const html=renderToStaticMarkup(createElement(TaskTimeline,{
+  plans:[plan],
+  selection:{...initialSelection,workspaceId:'wb-1'},
+  navigate:()=>{},
+ }));
+ assert.match(html,/timeline-task-row tone-cyan/);
+ assert.match(html,/Declared status: .*planned/);
+ assert.match(html,/in-progress/);
+ assert.match(html,/swarm-worker-1/);
+ assert.match(html,/Syncing remote status/);
+ const filtered=filterPlanTasks(plan,'in_progress','swarm-worker-1');
+ assert.equal(filtered.matchedTasks,1);
+});

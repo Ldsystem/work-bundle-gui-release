@@ -54,9 +54,11 @@ function acceptanceTone(status:TimelineTask['acceptanceStatus']):Tone {
 function bindingLabel(task:TimelineTask):string|null {
  if(task.bindingSummary)return task.bindingSummary;
  const b=task.executionBinding;
- if(!b)return null;
- const owner=b.currentOwner?`${b.currentOwner} · `:'';
- return `${owner}${b.repositoryId} (${b.ownershipState})`;
+ if(b){
+  const owner=b.currentOwner?`${b.currentOwner} · `:'';
+  return `${owner}${b.repositoryId} (${b.ownershipState})`;
+ }
+ return task.runtimeProgress?.owner??null;
 }
 
 export interface TaskTimelineProps {
@@ -406,7 +408,8 @@ export function TaskTimelineView({
        <div className="timeline-task-list">
         {!phaseTasks.length?<p className="timeline-phase-empty muted">No tasks declared in this phase.</p>:phaseTasks.map(task=>{
          const open=selected?.path===task.path;
-         const tone=statusTone(task.status);
+         const declaredTone=statusTone(task.status);
+         const cardTone=task.acceptanceStatus&&task.acceptanceStatus!=='pending'?acceptanceTone(task.acceptanceStatus):declaredTone;
          const ownerSummary=bindingLabel(task);
          const toggle=()=>open?close():navigate({taskId:task.id,taskPath:task.path,taskKey:'',planPath:plan.path,phasePath:phase.path,category:'',itemRef:''});
          const clickSummary=(event:MouseEvent<HTMLDivElement>)=>{
@@ -415,8 +418,8 @@ export function TaskTimelineView({
           if(target.ownerDocument.getSelection()?.toString())return;
           toggle();
          };
-         return <div key={task.path} className={'timeline-task-row tone-'+tone+(open?' timeline-selected-row':'')}>
-          <div className={'task-card tone-'+tone+(open?' selected':'')} onClick={clickSummary}>
+         return <div key={task.path} className={'timeline-task-row tone-'+cardTone+(open?' timeline-selected-row':'')}>
+          <div className={'task-card tone-'+cardTone+(open?' selected':'')} onClick={clickSummary}>
            <div className="task-card-header">
             <button
              type="button"
@@ -437,10 +440,11 @@ export function TaskTimelineView({
            <div className="task-card-meta">
             <span className="record-id"><Copyable value={task.id}/> · <Copyable value={task.path}/></span>
             <div className="task-card-badges">
-             <Badge tone={tone} dot>Declared status: {task.status??'not declared'}</Badge>
-             {task.acceptanceStatus&&task.acceptanceStatus!=='pending'&&<Badge tone={acceptanceTone(task.acceptanceStatus)}>{task.acceptanceStatus}</Badge>}
+             <Badge tone={declaredTone} dot>Declared status: {task.status??'not declared'}</Badge>
+             {task.acceptanceStatus&&task.acceptanceStatus!=='pending'&&<Badge tone={acceptanceTone(task.acceptanceStatus)} dot>{task.acceptanceStatus}</Badge>}
              {task.reviewStatus&&<Chip>Review: {task.reviewStatus}</Chip>}
              {ownerSummary&&<Chip mono>{ownerSummary}</Chip>}
+             {task.runtimeProgress?.note&&<Chip>{task.runtimeProgress.note}</Chip>}
             </div>
             {task.repositoryIds!==undefined&&<ArtifactRepositories ids={task.repositoryIds} members={repositoryMembers}/>}
            </div>
