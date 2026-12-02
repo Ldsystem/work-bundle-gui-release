@@ -15,11 +15,12 @@ import {
   BookOpen,
   ChevronRight,
   Focus,
+  Globe,
   RotateCcw,
   Search,
   Tag,
 } from 'lucide-react';
-import type {Diagnostic, Note} from '../../shared/contracts.ts';
+import type {Diagnostic, KnowledgeLanguagePolicy, Note} from '../../shared/contracts.ts';
 import {buildKnowledgeLayout, type KnowledgeMode, type Point3, type Selection} from '../state.ts';
 import {useColorScheme} from '../theme.ts';
 import ReadOnlyViewer from './ReadOnlyViewer.tsx';
@@ -209,8 +210,31 @@ function isPlainCssColor(value: string): boolean {
   return /^(#[0-9a-f]{3}|#[0-9a-f]{6}|rgb\([\d.,\s%]+\))$/i.test(value.trim());
 }
 
+const DEFAULT_KNOWLEDGE_LANGUAGE: KnowledgeLanguagePolicy = {
+  language: 'en',
+  source: 'default',
+  valid: true,
+  indexCompatibility: 'compatible',
+  diagnostics: [],
+};
+
+export function formatKnowledgeLanguage(tag: string): {label: string; code: string} {
+  const code = tag.trim() || 'en';
+  try {
+    const names = new Intl.DisplayNames(['en'], {type: 'language'});
+    const label = names.of(code);
+    if (label && label.toLowerCase() !== code.toLowerCase()) {
+      return {label, code};
+    }
+  } catch {
+    // Fall back to canonical tag when Intl.DisplayNames cannot resolve it.
+  }
+  return {label: code, code};
+}
+
 export default function KnowledgeScene({
   notes,
+  knowledgeLanguage,
   noteId,
   mode,
   focusedTag,
@@ -218,6 +242,7 @@ export default function KnowledgeScene({
   navigate,
 }: {
   notes: Note[];
+  knowledgeLanguage?: KnowledgeLanguagePolicy;
   noteId: string;
   mode: KnowledgeMode;
   focusedTag: string;
@@ -257,6 +282,43 @@ export default function KnowledgeScene({
   anchoredRef.current = anchored;
   const referenceDiagnostics = diagnostics.filter(
     d => d.code === 'NOTE_REFERENCE_UNAVAILABLE' || d.code === 'NOTE_REFERENCE_DIAGNOSTICS_LIMIT',
+  );
+  const effectiveLanguage = knowledgeLanguage ?? DEFAULT_KNOWLEDGE_LANGUAGE;
+  const langDisplay = formatKnowledgeLanguage(effectiveLanguage.language);
+  const languageIssues: Diagnostic[] = [
+    ...effectiveLanguage.diagnostics,
+    ...(effectiveLanguage.indexCompatibility === 'degraded' && effectiveLanguage.warning
+      ? [{code: 'KNOWLEDGE_LANGUAGE_INDEX_DEGRADED', message: effectiveLanguage.warning}]
+      : []),
+  ];
+  const hasLanguageAlert = !effectiveLanguage.valid || effectiveLanguage.indexCompatibility === 'degraded';
+  const languageAriaLabel = `Knowledge language: ${langDisplay.label} (${langDisplay.code}), source: ${effectiveLanguage.source}${
+    !effectiveLanguage.valid
+      ? ', invalid language settings'
+      : effectiveLanguage.indexCompatibility === 'degraded'
+        ? ', non-English index compatibility warning'
+        : ''
+  }`;
+  const languageIndicator = (
+    <div
+      className={'knowledge-hud-pill knowledge-language-pill' + (hasLanguageAlert ? ' is-warning' : '')}
+      role="group"
+      data-testid="knowledge-language-indicator"
+      data-language={effectiveLanguage.language}
+      data-source={effectiveLanguage.source}
+      data-valid={effectiveLanguage.valid ? 'true' : 'false'}
+      data-compatibility={effectiveLanguage.indexCompatibility}
+      aria-label={languageAriaLabel}
+    >
+      <Globe size={13} aria-hidden="true" />
+      <span>{langDisplay.label}</span>
+      {langDisplay.label !== langDisplay.code && <span className="mono muted">{langDisplay.code}</span>}
+      {effectiveLanguage.source === 'workspace' && <Badge tone="blue">workspace</Badge>}
+      {!effectiveLanguage.valid && <Badge tone="amber">invalid</Badge>}
+      {effectiveLanguage.valid && effectiveLanguage.indexCompatibility === 'degraded' && (
+        <Badge tone="amber">non-EN index</Badge>
+      )}
+    </div>
   );
 
   const noteById = useMemo(() => new Map(notes.map(n => [n.id, n])), [notes]);
@@ -913,7 +975,18 @@ export default function KnowledgeScene({
       <section className="workspace-view knowledge-view is-empty" aria-labelledby="knowledge-title">
         <div className="knowledge-empty-card hud-panel">
           <h1 id="knowledge-title">Knowledge base</h1>
+          <div className="knowledge-empty-language">{languageIndicator}</div>
           <p>No curated notes are available in this workspace.</p>
+          {languageIssues.length > 0 && (
+            <div className="knowledge-language-alert" role="status" data-testid="knowledge-language-warning">
+              <AlertTriangle size={14} aria-hidden="true" />
+              <div>
+                {languageIssues.map((d, i) => (
+                  <p key={i}>{d.message}</p>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </section>
     );
@@ -989,6 +1062,8 @@ export default function KnowledgeScene({
             <span className="mono muted">{notes.length}</span>
           </div>
 
+          {languageIndicator}
+
           <div className="segmented knowledge-view-controls" role="group" aria-label="Knowledge scene views">
             <button type="button" aria-pressed={mode === 'notes'} onClick={() => changeMode('notes')}>
               Notes
@@ -1047,27 +1122,43 @@ export default function KnowledgeScene({
             <RotateCcw size={14} aria-hidden="true" /> Reset
           </button>
 
-          {mode === 'notes' && (referenceDiagnostics.length > 0 || layout.unresolved.length > 0) && (
+          {((mode === 'notes' && (referenceDiagnostics.length > 0 || layout.unresolved.length > 0)) ||
+            languageIssues.length > 0) && (() => {
+            const totalWarnings =
+              languageIssues.length +
+              (mode === 'notes' ? referenceDiagnostics.length + layout.unresolved.length : 0);
+            return (
             <details className="knowledge-diagnostics-popover">
-              <summary className="knowledge-hud-pill is-warning">
+              <summary
+                className="knowledge-hud-pill is-warning"
+                aria-label={`${totalWarnings} knowledge ${totalWarnings === 1 ? 'warning' : 'warnings'}`}
+              >
                 <AlertTriangle size={14} aria-hidden="true" />
-                <span>{referenceDiagnostics.length + layout.unresolved.length}</span>
+                <span>{totalWarnings}</span>
               </summary>
               <div className="knowledge-diagnostics-card hud-panel bounded-list">
-                {referenceDiagnostics.map((d, i) => (
-                  <p key={i}>
+                {languageIssues.map((d, i) => (
+                  <p key={'lang-' + i} data-testid="knowledge-language-warning">
                     {d.message}
-                    {d.source && <small className="mono"> · {d.source}</small>}
                   </p>
                 ))}
-                {layout.unresolved.map((r, i) => (
-                  <p key={'layout' + i}>
-                    <span className="mono">{r.source}</span>: declared Related Notes target unavailable.
-                  </p>
-                ))}
+                {mode === 'notes' &&
+                  referenceDiagnostics.map((d, i) => (
+                    <p key={i}>
+                      {d.message}
+                      {d.source && <small className="mono"> · {d.source}</small>}
+                    </p>
+                  ))}
+                {mode === 'notes' &&
+                  layout.unresolved.map((r, i) => (
+                    <p key={'layout' + i}>
+                      <span className="mono">{r.source}</span>: declared Related Notes target unavailable.
+                    </p>
+                  ))}
               </div>
             </details>
-          )}
+            );
+          })()}
         </div>
       </header>
 

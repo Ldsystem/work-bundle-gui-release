@@ -154,4 +154,68 @@ test('KnowledgeScene renders full-bleed 3D backdrop, auto-collapsible left catal
     }),
   );
   assert.match(emptyHtml, /No curated notes are available/);
+  assert.match(emptyHtml, /data-testid="knowledge-language-indicator"/);
+  assert.match(emptyHtml, /data-language="en"/);
+});
+
+test('KnowledgeScene renders knowledge language indicator and non-hover warnings across notes, tags, and empty states', () => {
+  const workspaceOverride = {
+    language: 'zh-CN',
+    source: 'workspace' as const,
+    valid: true,
+    indexCompatibility: 'degraded' as const,
+    warning:
+      "Configured knowledge language 'zh-CN' is non-English while the active FTS5 (unicode61) and vector (BAAI/bge-small-en-v1.5) backend is English-optimized; lexical and semantic recall may degrade.",
+    diagnostics: [],
+  };
+
+  for (const mode of ['notes', 'tags'] as const) {
+    const html = renderToStaticMarkup(
+      createElement(KnowledgeScene, {
+        notes: SAMPLE_NOTES,
+        knowledgeLanguage: workspaceOverride,
+        noteId: '',
+        mode,
+        focusedTag: '',
+        diagnostics: [],
+        navigate: () => {},
+      }),
+    );
+    assert.match(html, /data-testid="knowledge-language-indicator"/);
+    assert.match(html, /data-language="zh-CN"/);
+    assert.match(html, /data-source="workspace"/);
+    assert.match(html, /data-compatibility="degraded"/);
+    assert.match(html, /workspace/);
+    assert.match(html, /non-EN index/);
+    assert.match(html, /data-testid="knowledge-language-warning"/);
+    assert.match(html, /BAAI\/bge-small-en-v1\.5/);
+  }
+
+  const invalidEmptyHtml = renderToStaticMarkup(
+    createElement(KnowledgeScene, {
+      notes: [],
+      knowledgeLanguage: {
+        language: 'en',
+        source: 'default',
+        valid: false,
+        indexCompatibility: 'compatible',
+        diagnostics: [
+          {
+            code: 'WB_INFRASTRUCTURE_SCHEMA_INVALID',
+            message: 'Workspace knowledge language settings failed validation',
+          },
+        ],
+      },
+      noteId: '',
+      mode: 'notes',
+      focusedTag: '',
+      diagnostics: [],
+      navigate: () => {},
+    }),
+  );
+  assert.match(invalidEmptyHtml, /data-testid="knowledge-language-indicator"/);
+  assert.match(invalidEmptyHtml, /data-valid="false"/);
+  assert.match(invalidEmptyHtml, /invalid/);
+  assert.match(invalidEmptyHtml, /data-testid="knowledge-language-warning"/);
+  assert.match(invalidEmptyHtml, /Workspace knowledge language settings failed validation/);
 });

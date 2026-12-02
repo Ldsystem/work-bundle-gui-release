@@ -12,7 +12,7 @@ import { readCredentials } from './credentials.ts';
 import { emptyInvocations, readInvocations } from './invocations.ts';
 import { remoteAuthorityHost, runRepositoryGit } from './repository-git.ts';
 import type { RepositoryContext, RepositoryMember, RepositoryServiceOptions } from './repository.ts';
-import type { Snapshot, Workspace, Repository, Diagnostic, Rule } from '../shared/contracts.ts';
+import type { Snapshot, Workspace, Repository, Diagnostic, Rule, KnowledgeLanguagePolicy } from '../shared/contracts.ts';
 import type {FlowCoreRead} from './semantic-flows.ts';
 export const unloadedInvocations=()=>emptyInvocations('Invocation observations are not loaded for this view','Retained observations only');
 export interface ReaderOptions {
@@ -29,6 +29,32 @@ function screenedMetadata(value:unknown,remote=false):unknown {
  if(Array.isArray(value))return value.map(item=>screenedMetadata(item,remote)).filter(item=>item!==undefined);
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).flatMap(([key,item])=>{const screened=screenedMetadata(item,remote||/remote|origin|url|locator/i.test(key));return screened===undefined?[]:[[key,screened]]}));
  return value;
+}
+const KNOWLEDGE_LANGUAGE_TAG_RE=/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$/;
+function parseKnowledgeLanguageScope(container:unknown,scopeLabel:'Global'|'Workspace'):{present:boolean;valid:boolean;language?:string;diagnostics:Diagnostic[]}{
+ if(!container||typeof container!=='object'||Array.isArray(container)||!('knowledge' in container))return {present:false,valid:true,diagnostics:[]};
+ const block=(container as Record<string,unknown>).knowledge;
+ if(!block||typeof block!=='object'||Array.isArray(block))return {present:true,valid:false,diagnostics:[{code:'WB_INFRASTRUCTURE_SCHEMA_INVALID',message:scopeLabel+' knowledge language settings failed validation'}]};
+ const keys=Object.keys(block);
+ const validKeys=keys.length===2&&keys.every(k=>k==='schema_version'||k==='language');
+ const schemaVersion=(block as Record<string,unknown>).schema_version;
+ const language=(block as Record<string,unknown>).language;
+ if(!validKeys||schemaVersion!==1||typeof language!=='string'||!KNOWLEDGE_LANGUAGE_TAG_RE.test(language)){
+  return {present:true,valid:false,diagnostics:[{code:'WB_INFRASTRUCTURE_SCHEMA_INVALID',message:scopeLabel+' knowledge language settings failed validation'}]};
+ }
+ return {present:true,valid:true,language,diagnostics:[]};
+}
+export function resolveKnowledgeLanguage(bootstrap:unknown,workspaceMetadata:unknown):KnowledgeLanguagePolicy {
+ const globalScope=parseKnowledgeLanguageScope(bootstrap,'Global');
+ const workspaceScope=parseKnowledgeLanguageScope(workspaceMetadata,'Workspace');
+ let language='en';
+ let source:KnowledgeLanguagePolicy['source']='default';
+ if(workspaceScope.present&&workspaceScope.valid&&workspaceScope.language){language=workspaceScope.language;source='workspace';}
+ else if(globalScope.present&&globalScope.valid&&globalScope.language){language=globalScope.language;source='global';}
+ const primary=language.split('-',1)[0]?.toLowerCase()??'en';
+ const indexCompatibility:KnowledgeLanguagePolicy['indexCompatibility']=primary==='en'?'compatible':'degraded';
+ const warning=indexCompatibility==='degraded'?`Configured knowledge language '${language}' is non-English while the active FTS5 (unicode61) and vector (BAAI/bge-small-en-v1.5) backend is English-optimized; lexical and semantic recall may degrade.`:undefined;
+ return {language,source,valid:globalScope.valid&&workspaceScope.valid,indexCompatibility,...(warning?{warning}:{}),diagnostics:[...globalScope.diagnostics,...workspaceScope.diagnostics]};
 }
 function metadataProjection(raw:Record<string,any>):Record<string,unknown>{const result:Record<string,unknown>={};for(const key of ['metadata_version','authority','workspace','industry','prefer_subagent','control_plane','source_repositories','orchestration_control'])if(raw[key]!==undefined)result[key]=screenedMetadata(raw[key]);if(raw.workspace_resources){result.workspace_resources=Object.fromEntries(Object.entries(raw.workspace_resources).map(([key,v])=>[key,key==='credential_store'?{status:(v as any).status??null}:screenedMetadata(v)]))}if(raw.status!==undefined)result.status=raw.status;return result}
 function directMemberPath(repo:any):string|undefined {
@@ -191,7 +217,8 @@ export class SnapshotReader {
     const localRoot=(repo:any):string|undefined=>{const local=binding?.repositories?.[repo.id]?.project_root;if(typeof local!=='string'||!isAbsolute(local))return undefined;const rel=relative(c.root as string,local);if(rel.startsWith('..')||isAbsolute(rel))return undefined;try{safeDirectory(c.root as string,rel);return local}catch{return undefined}};
     const summary=kind==='summary'||kind==='overview',catalogOnly=summary||kind==='specifications';
     const repositoryMembers=raw.source_repositories.map((repo:any)=>repositoryMember(repo,binding,c.root as string,raw.source_repositories));
-    if(kind==='registry'){return {kind:'workspace',id,root:c.root,members:repositoryMembers,workspace:{...unavailable(id,String(raw.workspace.slug??c.slug),''),available:true,reason:undefined,projection:kind,metadata:metadataProjection(raw)},diagnostics:[]};}
+    const knowledgeLanguage=resolveKnowledgeLanguage(bootstrap,raw);
+    if(kind==='registry'){return {kind:'workspace',id,root:c.root,members:repositoryMembers,workspace:{...unavailable(id,String(raw.workspace.slug??c.slug),''),available:true,reason:undefined,projection:kind,metadata:metadataProjection(raw),knowledgeLanguage},diagnostics:[]};}
     const members:SourceMember[]=raw.source_repositories.flatMap((repo:any)=>{const local=localRoot(repo);return typeof local==='string'?[{id:String(repo.id),root:local,prefix:repo.workspace_binding?.type==='member'?String(repo.workspace_binding.name):''}]:[]});
     const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=kind==='detail'||kind==='overview'||kind==='credentials';
     const selectedWorkspace=request!==undefined&&request!=='registry'&&request.view==='workspace'&&request.workspaceId===id;
@@ -214,7 +241,7 @@ export class SnapshotReader {
     const recentOutcomes=kind==='detail'?extractRecentOutcomesFromArtifacts(graph.artifacts):planIndex.recentOutcomes;
     const attention=graphLoaded&&specLifecycles?buildWorkspaceAttention({lifecycles:specLifecycles,taskPlans:graph.artifacts.filter(a=>a.family==='task-plan'),recentOutcomes,basis:attentionBasis}):undefined;
     const specCount={active:specifications.filter(a=>a.lifecycle==='active'&&a.status!=='superseded').length,archived:specifications.filter(a=>a.lifecycle==='archived').length,superseded:specifications.filter(a=>a.lifecycle!=='archived'&&a.status==='superseded').length,total:specifications.length};const dated=specifications.filter(a=>typeof a.data.last_updated==='string').sort((a,b)=>String(b.data.last_updated).localeCompare(String(a.data.last_updated))||a.id.localeCompare(b.id));const commits=repositories.flatMap(r=>r.latestCommit?[r.latestCommit]:[]).filter(r=>Number.isFinite(Date.parse(r.date))).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const activity=new Map<string,number>();for(const s of specifications)if(typeof s.data.date_created==='string')activity.set(s.data.date_created,(activity.get(s.data.date_created)??0)+1);
-    return {kind:'workspace',id,root:c.root,members:repositoryMembers,diagnostics:localRules.diagnostics,workspace:{id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,...(activityRoots?{activityRoots}:{}),...(specLifecycles?{specLifecycles}:{}),...(attention?{attention}:{}),...(executionStatus?{executionStatus}:{}),artifacts:kind==='summary'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships,executionStatus):[],notes:summary?[]:notes.notes,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]}};
+    return {kind:'workspace',id,root:c.root,members:repositoryMembers,diagnostics:localRules.diagnostics,workspace:{id,slug:String(raw.workspace.slug??c.slug),available:true,...(request!==undefined?{projection:kind}:{}),...(indexedActivityAt?{indexedActivityAt}:{}),metadata:metadataProjection(raw),repositories,specifications,...(activityRoots?{activityRoots}:{}),...(specLifecycles?{specLifecycles}:{}),...(attention?{attention}:{}),...(executionStatus?{executionStatus}:{}),artifacts:kind==='summary'?[]:graph.artifacts,relationships:graph.relationships,unresolved:graph.unresolved,timelines:kind==='detail'?buildTimelines(graph.artifacts,graph.relationships,executionStatus):[],notes:summary?[]:notes.notes,knowledgeLanguage,rules:visible,counts:{specifications:graphLoaded?specCount.total:null,notes:notes.available?notes.notes.length:null,rules:rulesLoaded&&toolkitRules.available&&globalRules.available&&localRules.available?visible.length:null,credentials:credentials.state==='available'?credentials.entries.length:null},specificationCounts:graphLoaded?specCount:null,latestSpec:dated[0]??null,latestCommit:commits[0]??null,activity:[...activity].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count})),credentials,diagnostics:[...graph.diagnostics,...notes.diagnostics,...(ordering.incomplete?[{code:'ACTIVITY_INDEX_INCOMPLETE',message:'Activity ordering uses available derived index metadata; some indexes are unavailable.'}]:[]),...(rulesLoaded&&!localRules.available?[{code:'RULE_INDEX_UNAVAILABLE',message:'Workspace rule index unavailable'}]:[])]}};
    }catch{
     return {kind:'unavailable',workspace:unavailable(c.id,c.slug,'Workspace metadata unavailable, unsupported, or inconsistent with device binding')};
    }

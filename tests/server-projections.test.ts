@@ -64,7 +64,7 @@ test('repository-relative declarations resolve only one safe bound file and pres
  }finally{await rm(root,{recursive:true,force:true});}
 });
 import { aggregateTaskTiming,recordedTimestamp,buildTimelines } from '../server/orchestration.ts';
-import { SnapshotReader } from '../server/registry.ts';
+import { SnapshotReader, resolveKnowledgeLanguage } from '../server/registry.ts';
 test('catalog resolution stays bound to each internal snapshot and bootstrap failure has no catalog fallback',async()=>{
  const root=await mkdtemp(join(tmpdir(),'wb-catalog-context-')),config=join(root,'config');
  const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
@@ -277,4 +277,33 @@ test('task-plan keys cannot follow a rebound workspace root or inconsistent work
   await f.yaml(join(f.config,'registry/projects.yaml'),{projects:[],device_bindings:{}});
   await assert.rejects(()=>f.facade.getRecord('wb-task-plan',rebound.recordKey),/WORKSPACE_UNAVAILABLE/);
  }finally{await rm(f.root,{recursive:true,force:true})}
+});
+
+test('SnapshotReader resolves knowledgeLanguage with workspace > global > default en precedence and local non-leaking diagnostics',async()=>{
+ assert.deepEqual(resolveKnowledgeLanguage({},{}),{language:'en',source:'default',valid:true,indexCompatibility:'compatible',diagnostics:[]});
+ assert.deepEqual(resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en-US'}},{}),{language:'en-US',source:'global',valid:true,indexCompatibility:'compatible',diagnostics:[]});
+ const wsDegraded=resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en'}},{knowledge:{schema_version:1,language:'zh-CN'}});
+ assert.equal(wsDegraded.language,'zh-CN');assert.equal(wsDegraded.source,'workspace');assert.equal(wsDegraded.valid,true);assert.equal(wsDegraded.indexCompatibility,'degraded');assert.match(wsDegraded.warning!,/BAAI\/bge-small-en-v1\.5/);
+ const mixedInvalid=resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'fr'}},{knowledge:{schema_version:1,language:'en-us'}});
+ assert.equal(mixedInvalid.language,'fr');assert.equal(mixedInvalid.source,'global');assert.equal(mixedInvalid.valid,false);assert.equal(mixedInvalid.diagnostics.length,1);assert.doesNotMatch(mixedInvalid.diagnostics[0].message,/en-us|\/|\\/);
+ const newlineInvalid=resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en\n'}},{});
+ assert.equal(newlineInvalid.valid,false);assert.equal(newlineInvalid.source,'default');assert.equal(newlineInvalid.language,'en');
+
+ const root=await mkdtemp(join(tmpdir(),'wb-lang-gui-')),config=join(root,'config');
+ const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
+ try{
+  const toolkit=(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'));
+  await write(join(root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-lang',slug:'Lang',mode:'multi-repository'},source_repositories:[],knowledge:{schema_version:99,language:'SECRET_CANARY_VALUE'}});
+  await write(join(config,'bootstrap.yaml'),{work_bundle_root:toolkit,project_registry:'$work_bundle_config_root/registry/projects.yaml',knowledge:{schema_version:1,language:'en'}});
+  await write(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-lang':{workspace_root:root}}});
+  const reader=new SnapshotReader({configRoot:config,ttlMs:0});
+  const snap=await reader.snapshot('wb-lang');
+  const ws=snap.workspaces.find(w=>w.id==='wb-lang')!;
+  assert.equal(ws.available,true,'invalid optional knowledge block must not mark workspace unavailable');
+  assert.equal(ws.knowledgeLanguage?.language,'en');
+  assert.equal(ws.knowledgeLanguage?.source,'global');
+  assert.equal(ws.knowledgeLanguage?.valid,false);
+  assert.equal(ws.knowledgeLanguage?.diagnostics.length,1);
+  assert.doesNotMatch(JSON.stringify(ws.knowledgeLanguage),/SECRET_CANARY_VALUE|bootstrap\.yaml|project\.yaml/);
+ }finally{await rm(root,{recursive:true,force:true})}
 });
