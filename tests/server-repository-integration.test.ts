@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { stringify } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { loadCatalog } from '../server/orchestration.ts';
+import { contractValidator, loadCatalog } from '../server/orchestration.ts';
 import { ObservationFacade } from '../server/facade.ts';
 import { readExecutionInventory, validateExecutionInventory, type ExecutionInventoryContext } from '../server/execution-inventory.ts';
 import { boundedCommand, repositoryEnvironment } from '../server/repository-git.ts';
@@ -55,25 +55,24 @@ async function fixture() {
   await yaml(join(config, 'registry/projects.yaml'), { registry_schema_version: 1, projects: [], device_bindings: { [workspaceId]: { slug: 'test', workspace_root: workspace, repositories: { [repositoryId]: { project_root: source, checkout_kind: 'managed-worktree', git_common_dir: common, observed_at: '2026-10-26T00:00:00Z', observed_branch: 'main', observed_head: head } } } } });
 
   const loaded = await loadCatalog(toolkit);
-  const schemaCache = new Map<string, any>();
-  const validator=ajv(),registered=new Set<string>();
-  const register=async(name:string):Promise<void>=>{
-   if(registered.has(name))return;
-   assert.match(name,/^[a-z0-9-]+\.schema\.json$/);assert.ok(registered.size<50);registered.add(name);
-   const schema=JSON.parse(await readFile(join(toolkit,dirname(loaded.path),name),'utf8'));
-   const dependencies=new Set<string>();
-   const visit=(value:unknown):void=>{if(value&&typeof value==='object')for(const [key,child] of Object.entries(value)){if(key==='$ref'&&typeof child==='string'&&!child.startsWith('#'))dependencies.add(child.split('#')[0]);else visit(child)}};
-   visit(schema);for(const dependency of dependencies)await register(dependency);validator.addSchema(schema,name);
-  };
+  const schemaCache = new Map<string, (value: unknown) => boolean>();
   const artifact = async (familyName: string, data: Record<string, unknown>, body = '') => {
    const family = loaded.catalog.families.find(family => family.name === familyName)!;
    assert.ok(family, 'actual maintained catalog declares ' + familyName);
-   let validate = schemaCache.get(familyName);
-   if (!validate) { await register(family.schema.path);validate=validator.getSchema(family.schema.path);schemaCache.set(familyName,validate); }
-   assert.ok(validate(data), 'synthetic ' + familyName + ' satisfies the maintained artifact schema: ' + JSON.stringify(validate.errors));
+   const variant =
+    familyName === 'specification' && data.schema_version === 1
+     ? family.read_variants?.find(v => v.schema.id === 'specification-v2')
+     : familyName === 'outline-specification' && (data.schema_version === 1 || data.schema_version === 2)
+      ? family.read_variants?.find(v => v.schema.id === 'outline-specification-v2')
+      : family;
+   assert.ok(variant, 'actual maintained catalog declares representation for ' + familyName);
+   const schemaRelPath = dirname(loaded.path) + '/' + variant.schema.path;
+   let validate = schemaCache.get(schemaRelPath);
+   if (!validate) { validate = await contractValidator(toolkit, schemaRelPath); schemaCache.set(schemaRelPath, validate); }
+   assert.ok(validate(data), 'synthetic ' + familyName + ' satisfies the maintained artifact schema');
    const bindings: Record<string, string> = { id: String(data.id), state: 'active', plan: planId, phase: phaseId, task: taskId };
-   const path = family.locator.template.replace(/\{([a-z_]+)\}/g, (_, key: string) => bindings[key]);
-   const bytes = family.representation === 'markdown-front-matter' ? '---\n' + yamlText(data) + '---\n' + body : yamlText(data);
+   const path = variant.locator.template.replace(/\{([a-z_]+)\}/g, (_, key: string) => bindings[key]);
+   const bytes = variant.representation === 'markdown-front-matter' ? '---\n' + yamlText(data) + '---\n' + body : yamlText(data);
    await write(join(workspace, path), bytes);
    return { path: join(workspace, path), digest: digest(bytes), data };
   };
@@ -164,6 +163,8 @@ test('actual public producer converges with the production adapter on native ide
   assert.ok(owners, 'valid executor phase parent metadata must survive production adapter admission');
   const chain = ownerChain(owners);
   assert.equal(chain.task.state, 'known'); assert.equal(chain.ownership.state, 'known');
+  assert.equal(chain.specification.state, 'known');
+  if (chain.specification.state === 'known') assert.ok(chain.specification.value.path.endsWith('.spec.md'), 'legacy .spec.md read_variants owner reference must survive adapter admission');
   if (chain.task.state === 'known') assert.equal(chain.task.value.id, taskId);
   const acceptedCommit = chain.accepted_results.items.find(result => result.reference.id === 'accepted-commit')!;
   const acceptedWorktree = chain.accepted_results.items.find(result => result.reference.id === 'accepted-worktree')!;
@@ -193,6 +194,22 @@ test('actual public producer converges with the production adapter on native ide
   }
   const unknownField = structuredClone(actual) as unknown as Record<string, unknown>; unknownField.unrecognized = 'SYNTHETIC_RAW_READER_CANARY';
   await assert.rejects(() => validateExecutionInventory(unknownField, f.context, 'owners'), /ATTRIBUTION_UNAVAILABLE/);
+
+  for (const [outlineId, outlineExt] of [['outline-v3', '.outline.yaml'], ['outline-legacy', '.outline.md']] as const) {
+   const withOutline = structuredClone(actual);
+   ownerChain(withOutline).outline = {
+    state: 'known',
+    value: { type: 'outline-specification', id: outlineId, state: 'active', path: `.work-bundle/orchestration/outline/active/${outlineId}${outlineExt}`, plan_id: null, phase_id: null },
+   };
+   const validated = await validateExecutionInventory(withOutline, f.context, 'owners');
+   assert.equal(ownerChain(validated).outline.state, 'known');
+  }
+  const badOutline = structuredClone(actual);
+  ownerChain(badOutline).outline = {
+   state: 'known',
+   value: { type: 'outline-specification', id: 'outline-bad', state: 'active', path: '.work-bundle/orchestration/outline/active/outline-bad.outline.txt', plan_id: null, phase_id: null },
+  };
+  await assert.rejects(() => validateExecutionInventory(badOutline, f.context, 'owners'), /ATTRIBUTION_UNAVAILABLE/);
 
   // Damage only this synthetic selected record. The actual public reader must
   // retain the exact binding/canonical facts and honestly reduce native coverage.

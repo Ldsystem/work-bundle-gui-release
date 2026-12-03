@@ -20,13 +20,18 @@ function reference(ref: OwnerReference, catalog: Catalog, parents: ChainParents)
  const family = catalog.families.find(family => family.name === ref.type && family.anchor === 'workspace_root');
  if (!family || !family.lifecycle.states.includes(ref.state)) throw new Error('ATTRIBUTION_UNAVAILABLE');
  const bindings: Record<string, string | null | undefined> = { id: ref.id, state: ref.state, plan: ref.plan_id, phase: ref.phase_id, task: parents.taskId };
- const expected = family.locator.template.replace(/\{([a-z_]+)\}/g, (_, name: string) => {
-  if (!bindings[name]) throw new Error('ATTRIBUTION_UNAVAILABLE');
-  return bindings[name]!;
+ const locators = [family.locator, ...(family.read_variants ?? []).map(variant => variant.locator)];
+ const matched = locators.find(locator => {
+  let complete = true;
+  const expected = locator.template.replace(/\{([a-z_]+)\}/g, (_, name: string) => {
+   if (!bindings[name]) { complete = false; return ''; }
+   return bindings[name]!;
+  });
+  return complete && expected === ref.path;
  });
- if (expected !== ref.path) throw new Error('ATTRIBUTION_UNAVAILABLE');
- if (family.locator.variables.includes('plan') !== (ref.plan_id !== null)) throw new Error('ATTRIBUTION_UNAVAILABLE');
- const phaseInLocator = family.locator.variables.includes('phase');
+ if (!matched) throw new Error('ATTRIBUTION_UNAVAILABLE');
+ if (matched.variables.includes('plan') !== (ref.plan_id !== null)) throw new Error('ATTRIBUTION_UNAVAILABLE');
+ const phaseInLocator = matched.variables.includes('phase');
  // Executor results carry their native phase parent independently of their
  // plan/task locator. Admit that family-specific metadata only against the
  // exact resolved chain phase; other extra qualifiers remain invalid.

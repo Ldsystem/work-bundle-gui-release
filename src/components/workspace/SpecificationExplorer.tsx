@@ -978,6 +978,12 @@ export function SpecificationExplorerView({
                   {stages.map((stage, i) => {
                     const id = String(stage.id ?? stage.stage_id ?? i);
                     const active = selection.stageId === id;
+                    const producesContracts = Array.isArray(stage.produces_contract_ids)
+                      ? stage.produces_contract_ids.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+                      : [];
+                    const consumesContracts = Array.isArray(stage.consumes_contract_ids)
+                      ? stage.consumes_contract_ids.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+                      : [];
                     return (
                       <li className={'stage' + (active ? ' is-active' : '')} key={id}>
                         <span className="stage-marker mono" aria-hidden="true">
@@ -1000,6 +1006,20 @@ export function SpecificationExplorerView({
                           </div>
                           {stage.intended_outcome !== undefined && (
                             <p className="stage-outcome">{formatFactSummary(stage.intended_outcome)}</p>
+                          )}
+                          {(producesContracts.length > 0 || consumesContracts.length > 0) && (
+                            <div className="stage-badges">
+                              {producesContracts.map(cid => (
+                                <Chip key={`prod-${cid}`} mono>
+                                  produces {cid}
+                                </Chip>
+                              ))}
+                              {consumesContracts.map(cid => (
+                                <Chip key={`cons-${cid}`} mono>
+                                  consumes {cid}
+                                </Chip>
+                              ))}
+                            </div>
                           )}
                           <div className="stage-actions">
                             <button

@@ -15,6 +15,9 @@ import {
   parseStructuredYaml,
   type KnownOrchestrationFamily,
 } from '../src/components/StructuredYamlView.tsx';
+import {SpecificationExplorerView} from '../src/components/workspace/SpecificationExplorer.tsx';
+import {initialSelection} from '../src/state.ts';
+import type {Artifact, Workspace} from '../shared/contracts.ts';
 import {TruthBasisVisual} from '../src/components/TruthBasisVisual.tsx';
 import {
   SpecLifecycleBanner,
@@ -93,31 +96,99 @@ const ARTIFACT_FIXTURES: Record<KnownOrchestrationFamily, {data: Record<string, 
       'Updates GUI architecture notes.',
     ],
   },
-  'outline-specification-v2': {
+  'outline-specification-v3': {
     data: {
       artifact_type: 'outline-specification',
-      schema_version: 2,
-      id: 'outline-20261121-001',
+      schema_version: 3,
+      id: 'outline-20261203-001',
       project: 'work-bundle-workspace',
-      title: 'Multi-Stage GUI Evolution',
-      purpose: 'Coordinate staged GUI improvements.',
+      title: 'Flow-First Architecture Roadmap',
+      purpose: 'Coordinate staged flow-first outline upgrades across toolkit and GUI.',
       status: 'verified',
-      date_created: '2026-11-21',
-      last_updated: '2026-11-21',
-      outcomes: ['Focused layout', 'Proactive presentation'],
-      boundaries: {included: ['work-bundle-gui'], excluded: ['ACP routing']},
-      stages: [
+      date_created: '2026-12-03',
+      last_updated: '2026-12-03',
+      repository_ids: ['work-bundle-main', 'work-bundle-gui'],
+      source_knowledge: [
+        {path: '.work-bundle/knowledge/notes/arch/outlines.md', constraint: 'Keep legacy .outline.md readable.'},
+      ],
+      outcomes: [{id: 'OUT-gui-v3', statement: 'Render outline-specification-v3 sections cleanly.'}],
+      boundaries: [{id: 'CON-no-dag', statement: 'Outlines remain coarse stage records, not task DAGs.'}],
+      business_flow_outline: [
         {
-          id: 'stage-1',
-          title: 'Core UI Refactor',
-          status: 'active',
-          specification_id: 'spec-20261121-002',
-          closure: {plan_id: 'plan-20261121-001', status: 'in-progress'},
+          id: 'FLOW-outline-admission',
+          title: 'Admit and display v3 outlines',
+          kind: 'primary',
+          summary: 'Load catalog-v16 and render typed outline sections.',
+          steps: ['Load catalog-v16 primary schema', 'Render typed outline sections in GUI'],
+          stage_ids: ['stage-core-contract', 'stage-gui-view'],
         },
       ],
-      completion: {criteria: ['All stages accepted']},
+      modules: [
+        {
+          id: 'MOD-gui-reader',
+          title: 'GUI Structured Reader',
+          responsibility: 'Present v3 YAML outlines and legacy v1/v2 outlines.',
+          owns: ['StructuredYamlView outline blueprints', 'Stage contract ref badges'],
+          excludes: ['Toolkit schema mutation'],
+          repository_id: 'work-bundle-gui',
+        },
+      ],
+      contracts: [
+        {
+          id: 'CTR-outline-v3-schema',
+          kind: 'schema',
+          owner_stage_id: 'stage-core-contract',
+          consumer_stage_ids: ['stage-gui-view'],
+          producer_module_id: 'MOD-core-store',
+          consumer_module_ids: ['MOD-gui-reader'],
+          statement: 'Pure-YAML .outline.yaml uses schema_version 3 and typed FLOW/MOD/CTR arrays.',
+          source_ids: ['OUT-gui-v3'],
+        },
+      ],
+      allocated_rules: ['wb-truth-basis-evidence', 'verification-evidence-before-claim'],
+      allocated_skills: ['dev-test-driven-development'],
+      stages: [
+        {
+          id: 'stage-core-contract',
+          title: 'Core Contract & Store',
+          intended_outcome: 'Freeze outline-specification-v3 schema and catalog-v16.',
+          source_ids: ['OUT-gui-v3'],
+          disposition: 'accepted',
+          specification_id: 'spec-20261203-core',
+          execution_path: 'full',
+          produces_contract_ids: ['CTR-outline-v3-schema'],
+          allocated_rules: ['wb-truth-basis-evidence'],
+          closure: {plan_id: 'plan-20261203-core', final_review: {id: 'final-core', sha256: 'a'.repeat(64)}},
+          reason: null,
+        },
+        {
+          id: 'stage-gui-view',
+          title: 'GUI Outline V3 Presentation',
+          intended_outcome: 'Render v3 sections while keeping v1/v2 outlines readable.',
+          source_ids: ['OUT-gui-v3'],
+          disposition: 'selected',
+          specification_id: 'spec-20261203-gui',
+          execution_path: 'full',
+          consumes_contract_ids: ['CTR-outline-v3-schema'],
+          allocated_skills: ['dev-test-driven-development'],
+          closure: null,
+          reason: null,
+        },
+      ],
+      completion: {state: 'open', summary: null},
+      notes: 'Keep outline views expressive without inventing cross-stage task DAGs.',
     },
-    expectedText: ['Multi-Stage GUI Evolution', 'Core UI Refactor', 'spec-20261121-002', 'All stages accepted'],
+    expectedText: [
+      'Flow-First Architecture Roadmap',
+      'FLOW-outline-admission',
+      'MOD-gui-reader',
+      'CTR-outline-v3-schema',
+      'GUI Outline V3 Presentation',
+      'spec-20261203-gui',
+      'wb-truth-basis-evidence',
+      'dev-test-driven-development',
+      'Keep outline views expressive without inventing cross-stage task DAGs.',
+    ],
   },
   'task-plan-v3': {
     data: {
@@ -1043,4 +1114,130 @@ test('StructuredYamlView renders graphic pipelines, dataflows, scorecards, gauge
   assert.match(modelRevsHtml, /Repository revisions/);
   assert.match(modelRevsHtml, /work-bundle-main: abcdef123456/);
   assertNoJsonLeak(modelRevsHtml, 'StructuredYamlView semantic-model basis.repository_revisions');
+});
+
+test('outline-specification-v3 preserves v1/v2/v3 aliases, custom visuals, typed v3 sections, legacy v2 coexistence, and stage contract refs', () => {
+  // All outline aliases resolve to canonical outline-specification-v3
+  for (const hint of [
+    'outline-specification',
+    'outline-specification-v1',
+    'outline-specification-v2',
+    'outline-specification-v3',
+  ]) {
+    assert.equal(detectOrchestrationFamily({id: 'outline-alias'}, hint), 'outline-specification-v3');
+    assert.equal(detectOrchestrationFamily({artifact_type: hint, id: 'outline-alias'}), 'outline-specification-v3');
+  }
+  assert.equal(
+    detectOrchestrationFamily({stages: [], outcomes: []}),
+    'outline-specification-v3',
+    'Structural heuristic resolves outline snippets to outline-specification-v3',
+  );
+
+  // Pure-YAML v3 outline renders dedicated blueprints + custom purpose-outcomes & stages visuals with zero fallback section
+  const v3Data = ARTIFACT_FIXTURES['outline-specification-v3'].data;
+  const v3Sections = buildStructuredSections(v3Data, 'outline-specification-v3');
+  assert.deepEqual(
+    v3Sections.map(s => s.id),
+    ['purpose-outcomes', 'business-flow-outline', 'modules', 'contracts', 'stages', 'allocations', 'completion', 'notes'],
+  );
+  const v3Html = renderToStaticMarkup(createElement(StructuredYamlView, {data: v3Data}));
+  assert.match(v3Html, /data-artifact-family="outline-specification-v3"/);
+  assert.match(v3Html, /data-component="purpose-visual"/);
+  assert.match(v3Html, /data-graphic="pipeline"[^>]*data-pipeline-kind="stage"/);
+  for (const sectionId of ['business-flow-outline', 'modules', 'contracts', 'stages', 'allocations', 'completion', 'notes']) {
+    assert.match(v3Html, new RegExp(`data-section-id="${sectionId}"`));
+  }
+  assert.doesNotMatch(v3Html, /data-section-id="additional-fields"/);
+  assert.match(v3Html, /FLOW-outline-admission/);
+  assert.match(v3Html, /MOD-gui-reader/);
+  assert.match(v3Html, /CTR-outline-v3-schema/);
+  assert.match(v3Html, /wb-truth-basis-evidence/);
+  assert.match(v3Html, /dev-test-driven-development/);
+  assert.match(v3Html, /Keep outline views expressive without inventing cross-stage task DAGs\./);
+  assertNoJsonLeak(v3Html, 'outline-specification-v3');
+
+  // Legacy v1/v2 .outline.md front-matter data stays clean, keeps custom visuals, and omits absent v3 sections
+  const legacyV2Data: Record<string, unknown> = {
+    artifact_type: 'outline-specification',
+    schema_version: 2,
+    id: 'outline-legacy-v2',
+    project: 'work-bundle-workspace',
+    title: 'Legacy V2 Outline',
+    purpose: 'Coordinate legacy stages cleanly.',
+    status: 'verified',
+    date_created: '2026-11-01',
+    last_updated: '2026-11-02',
+    source_knowledge: [],
+    outcomes: [{id: 'OUT-legacy', statement: 'Preserve legacy presentation.'}],
+    boundaries: [],
+    stages: [
+      {
+        id: 'stage-legacy',
+        title: 'Legacy Stage',
+        intended_outcome: 'Keep v2 stage readable.',
+        source_ids: ['OUT-legacy'],
+        disposition: 'selected',
+        specification_id: 'spec-legacy',
+        execution_path: 'lightweight',
+        closure: null,
+        reason: null,
+      },
+    ],
+    completion: {state: 'open', summary: null},
+  };
+  const legacySections = buildStructuredSections(legacyV2Data, 'outline-specification-v3');
+  assert.deepEqual(legacySections.map(s => s.id), ['purpose-outcomes', 'stages', 'completion']);
+  const legacyHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: legacyV2Data}));
+  assert.match(legacyHtml, /data-artifact-family="outline-specification-v3"/);
+  assert.match(legacyHtml, /data-component="purpose-visual"/);
+  assert.match(legacyHtml, /data-graphic="pipeline"[^>]*data-pipeline-kind="stage"/);
+  assert.match(legacyHtml, /Legacy V2 Outline/);
+  assert.doesNotMatch(legacyHtml, /data-section-id="business-flow-outline"/);
+  assert.doesNotMatch(legacyHtml, /data-section-id="modules"/);
+  assert.doesNotMatch(legacyHtml, /data-section-id="contracts"/);
+  assert.doesNotMatch(legacyHtml, /data-section-id="allocations"/);
+  assert.doesNotMatch(legacyHtml, /data-section-id="notes"/);
+  assertNoJsonLeak(legacyHtml, 'legacy outline-specification-v2');
+
+  // SpecificationExplorerView renders v3 stage contract refs cleanly alongside legacy stages
+  const v3Artifact: Artifact = {
+    id: 'outline-20261203-001',
+    family: 'outline-specification',
+    artifactType: 'outline-specification',
+    title: 'Flow-First Architecture Roadmap',
+    path: '.work-bundle/orchestration/outline/active/outline-20261203-001.outline.yaml',
+    schemaVersion: 3,
+    status: 'verified',
+    lifecycle: 'active',
+    data: v3Data,
+    references: [],
+  };
+  const explorerWorkspace = {
+    id: 'wb-outline-test',
+    specifications: [v3Artifact],
+    artifacts: [v3Artifact],
+    relationships: [],
+    unresolved: [],
+    timelines: [],
+    diagnostics: [],
+  } as unknown as Workspace;
+  const explorerHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorerView, {
+      workspace: explorerWorkspace,
+      selection: {
+        ...initialSelection,
+        workspaceId: 'wb-outline-test',
+        specificationId: v3Artifact.id,
+        specificationPath: v3Artifact.path,
+        specificationFamily: v3Artifact.family,
+        breadcrumbs: [v3Artifact.path],
+      },
+      navigate: () => {},
+      onRead: () => {},
+    }),
+  );
+  assert.match(explorerHtml, /produces CTR-outline-v3-schema/);
+  assert.match(explorerHtml, /consumes CTR-outline-v3-schema/);
+  assert.match(explorerHtml, /data-section-id="business-flow-outline"/);
+  assertNoJsonLeak(explorerHtml, 'SpecificationExplorerView outline-specification-v3');
 });

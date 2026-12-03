@@ -43,7 +43,7 @@ import {TruthBasisVisual} from './TruthBasisVisual.tsx';
 
 export const ORCHESTRATION_ARTIFACT_FAMILIES = [
   'specification-v3',
-  'outline-specification-v2',
+  'outline-specification-v3',
   'task-plan-v3',
   'plan-v2',
   'phase-v3',
@@ -109,7 +109,7 @@ export interface StructuredYamlViewProps {
 
 const FAMILY_LABELS: Record<OrchestrationArtifactFamily, string> = {
   'specification-v3': 'Specification',
-  'outline-specification-v2': 'Outline Specification',
+  'outline-specification-v3': 'Outline Specification',
   'task-plan-v3': 'Task Plan',
   'plan-v2': 'Root Plan',
   'phase-v3': 'Phase',
@@ -148,9 +148,10 @@ const FAMILY_ALIASES: Record<string, KnownOrchestrationFamily> = {
   'specification-v1': 'specification-v3',
   'specification-v2': 'specification-v3',
   'specification-v3': 'specification-v3',
-  'outline-specification': 'outline-specification-v2',
-  'outline-specification-v1': 'outline-specification-v2',
-  'outline-specification-v2': 'outline-specification-v2',
+  'outline-specification': 'outline-specification-v3',
+  'outline-specification-v1': 'outline-specification-v3',
+  'outline-specification-v2': 'outline-specification-v3',
+  'outline-specification-v3': 'outline-specification-v3',
   'task-plan': 'task-plan-v3',
   'task-plan-v1': 'task-plan-v3',
   'task-plan-v2': 'task-plan-v3',
@@ -228,7 +229,7 @@ const ACRONYMS: Record<string, string> = {
   cot: 'CoT',
 };
 
-const COPYABLE_FIELD_RE = /^(?:id|path|plan_id|phase_id|task_id|specification_id|source_spec_id|outline_id|target_sha256|product_sha256|lightweight_plan_sha256|sha256|commit|commit_id|head|reviewed_head|implementor_agent_id|[a-z_]+_path)$/;
+const COPYABLE_FIELD_RE = /^(?:id|path|plan_id|phase_id|task_id|specification_id|source_spec_id|outline_id|owner_stage_id|producer_module_id|repository_id|target_sha256|product_sha256|lightweight_plan_sha256|sha256|commit|commit_id|head|reviewed_head|implementor_agent_id|[a-z_]+_path)$/;
 const ISO_STAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -314,8 +315,8 @@ export function detectOrchestrationFamily(
   if ('business_flow' in data || 'implementation_flow' in data || 'initial_user_purpose' in data) {
     return 'specification-v3';
   }
-  if ('stages' in data && ('outcomes' in data || 'boundaries' in data)) {
-    return 'outline-specification-v2';
+  if ('stages' in data && ('outcomes' in data || 'boundaries' in data || 'business_flow_outline' in data)) {
+    return 'outline-specification-v3';
   }
   if ('essential_checks' in data || 'stopping_conditions' in data || 'optional_diagnostics' in data) {
     return 'task-plan-v3';
@@ -444,10 +445,15 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'context', title: 'Decisions, Questions & Context', keys: ['context']},
     {id: 'flows', title: 'Business & Implementation Flows', keys: ['business_flow', 'implementation_flow']},
   ],
-  'outline-specification-v2': [
+  'outline-specification-v3': [
     {id: 'purpose-outcomes', title: 'Purpose, Outcomes & Boundaries', keys: ['purpose', 'project', 'outcomes', 'boundaries']},
+    {id: 'business-flow-outline', title: 'Business Flow Outline', keys: ['business_flow_outline']},
+    {id: 'modules', title: 'Modules', keys: ['modules']},
+    {id: 'contracts', title: 'Contracts', keys: ['contracts']},
     {id: 'stages', title: 'Stages', keys: ['stages']},
+    {id: 'allocations', title: 'Allocated Rules & Skills', keys: ['allocated_rules', 'allocated_skills']},
     {id: 'completion', title: 'Completion & References', keys: ['completion', 'source_knowledge']},
+    {id: 'notes', title: 'Notes', keys: ['notes']},
   ],
   'task-plan-v3': [
     {id: 'goal-scope', title: 'Goal, Scope & Methodology', keys: ['goal', 'source_spec_id', 'project', 'scope', 'methodology', 'truth_basis', 'products']},
@@ -605,6 +611,7 @@ const PROSE_SPOTLIGHT_KEYS = new Set([
   'rationale',
   'description',
   'objective',
+  'notes',
 ]);
 const SINGLE_FIELD_GRAPHIC_KEYS = new Set([
   'truth_basis',
@@ -621,7 +628,7 @@ const SINGLE_FIELD_GRAPHIC_KEYS = new Set([
 function isTagListKey(key: string | undefined): boolean {
   return (
     key !== undefined &&
-    /(?:^tags$|^repository_ids$|^depends_on$|_ids$|^target_symbols$|^proves$)/.test(key)
+    /(?:^tags$|^repository_ids$|^depends_on$|_ids$|^target_symbols$|^proves$|^allocated_rules$|^allocated_skills$)/.test(key)
   );
 }
 
@@ -855,9 +862,7 @@ export function StructuredValue({
       item => item === null || item === undefined || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean',
     );
     if (allScalars) {
-      const isTagList =
-        fieldKey !== undefined &&
-        /(?:^tags$|^repository_ids$|^depends_on$|_ids$|^target_symbols$|^proves$)/.test(fieldKey);
+      const isTagList = isTagListKey(fieldKey);
       if (isTagList) {
         return (
           <div className="structured-chip-list">
@@ -883,6 +888,9 @@ export function StructuredValue({
     if (
       fieldKey !== 'steps' &&
       fieldKey !== 'stages' &&
+      fieldKey !== 'business_flow_outline' &&
+      fieldKey !== 'modules' &&
+      fieldKey !== 'contracts' &&
       fieldKey !== 'phase_index' &&
       fieldKey !== 'task_index' &&
       fieldKey !== 'findings' &&
@@ -970,11 +978,11 @@ export function StructuredValue({
 function sectionIconFor(sectionId: string) {
   if (/purpose|goal/.test(sectionId)) return Compass;
   if (/scope/.test(sectionId)) return ShieldAlert;
-  if (/obligations|checks|validation|risks/.test(sectionId)) return ListChecks;
+  if (/obligations|checks|validation|risks|allocations/.test(sectionId)) return ListChecks;
   if (/truth/.test(sectionId)) return GitCompareArrows;
-  if (/context|decision|verdict|authority|findings|review/.test(sectionId)) return Scale;
+  if (/context|decision|verdict|authority|findings|review|contract/.test(sectionId)) return Scale;
   if (/flow|phase|stage|task|step|interface/.test(sectionId)) return Network;
-  if (/knowledge/.test(sectionId)) return BookOpen;
+  if (/knowledge|notes/.test(sectionId)) return BookOpen;
   if (/execution|profile|outcome|evidence|change/.test(sectionId)) return Cpu;
   return Layers;
 }
@@ -995,7 +1003,7 @@ function renderGraphicSection(
 ): ReactNode | null {
   if (
     section.id === 'purpose-overview' ||
-    (family === 'outline-specification-v2' && section.id === 'purpose-outcomes')
+    (family === 'outline-specification-v3' && section.id === 'purpose-outcomes')
   ) {
     const handled = new Set([
       'purpose',
@@ -1036,7 +1044,7 @@ function renderGraphicSection(
       />
     );
   }
-  if (section.id === 'stages' && family === 'outline-specification-v2') {
+  if (section.id === 'stages' && family === 'outline-specification-v3') {
     const stagesVal = section.fields.find(f => f.key === 'stages')?.value;
     if (Array.isArray(stagesVal)) {
       return (
