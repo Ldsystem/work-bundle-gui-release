@@ -1,5 +1,5 @@
 import {privateFixtureDirectory} from './windows-private-fixtures.ts';
-import { test } from 'node:test';import assert from 'node:assert/strict';import {rmSync,readFileSync} from 'node:fs';import {join} from 'node:path';import { Auth } from '../server/auth.ts';
+import { test } from 'node:test';import assert from 'node:assert/strict';import {chmodSync,linkSync,lstatSync,mkdirSync,rmSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';import {join} from 'node:path';import { Auth } from '../server/auth.ts';
 test('account hashes, session expiry, wrong password and per-account preferences',()=>{const root=privateFixtureDirectory('wb-auth-');let now=100;const auth=new Auth(join(root,'gui.sqlite'),()=>now);try{auth.create('alice','synthetic-long-password');assert.equal(auth.login('alice','wrong'),null);const token=auth.login('alice','synthetic-long-password')!;assert.equal(auth.username(token),'alice');assert.ok(!readFileSync(join(root,'gui.sqlite')).includes('synthetic-long-password'));assert.ok(!readFileSync(join(root,'gui.sqlite')).includes(token));auth.savePreferences('alice',{operation:'rules'});assert.deepEqual(auth.preferences('alice'),{operation:'rules'});now+=8*60*60*1000;assert.equal(auth.username(token),null)}finally{auth.close();rmSync(root,{recursive:true,force:true})}});
 
 import { createApp } from '../server/index.ts';
@@ -92,4 +92,44 @@ test('repository HTTP shares closed bounds, origin and cancellation with the fac
   for (let i = 0; i < 100 && !signal?.aborted; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(signal?.aborted, true);
  } finally { await app.close(); rmSync(root, {recursive: true, force: true}); }
+});
+
+test('POSIX Auth enforces owner-only 0700/0600 permissions and rejects symlink or hardlinked state files', { skip: process.platform === 'win32' }, () => {
+ const root = privateFixtureDirectory('wb-auth-perms-');
+ try {
+  const stateDir = join(root, 'nested', 'state');
+  const dbPath = join(stateDir, 'gui.sqlite3');
+  const auth = new Auth(dbPath);
+  try {
+   auth.create('alice', 'synthetic-long-password');
+   assert.equal(lstatSync(stateDir).mode & 0o777, 0o700, 'state directory must be owner-only 0700');
+   assert.equal(lstatSync(dbPath).mode & 0o777, 0o600, 'account SQLite database must be owner-only 0600');
+  } finally {
+   auth.close();
+  }
+
+  // Symlinked state directory is rejected
+  const realDir = join(root, 'real-dir');
+  mkdirSync(realDir, { mode: 0o700 });
+  const linkDir = join(root, 'link-dir');
+  symlinkSync(realDir, linkDir);
+  assert.throws(() => new Auth(join(linkDir, 'gui.sqlite3')), /UNSAFE_ACCOUNT_STATE/);
+
+  // Symlinked SQLite file (including dangling symlink) is rejected
+  const symDir = join(root, 'sym-file-dir');
+  mkdirSync(symDir, { mode: 0o700 });
+  symlinkSync(join(root, 'does-not-exist.sqlite3'), join(symDir, 'gui.sqlite3'));
+  assert.throws(() => new Auth(join(symDir, 'gui.sqlite3')), /UNSAFE_ACCOUNT_STATE/);
+
+  // Hardlinked SQLite file is rejected
+  const hardDir = join(root, 'hard-file-dir');
+  mkdirSync(hardDir, { mode: 0o700 });
+  const outside = join(root, 'outside.sqlite3');
+  writeFileSync(outside, '');
+  chmodSync(outside, 0o600);
+  linkSync(outside, join(hardDir, 'gui.sqlite3'));
+  assert.throws(() => new Auth(join(hardDir, 'gui.sqlite3')), /UNSAFE_ACCOUNT_STATE/);
+ } finally {
+  rmSync(root, { recursive: true, force: true });
+ }
 });

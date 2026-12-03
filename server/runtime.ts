@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { installationFromModule,installationStateRoot,stateRootFromModule,windowsDataRoot } from './state-paths.ts';
+import { installationFromModule,installationStateRoot,stateRootFromModule,userDataRoot } from './state-paths.ts';
 import { windowsPrivateState,WindowsPrivateStateError } from './windows-private-state.ts';
 import { runtimeHandleSchema, runtimeIdentitySchema, RUNTIME_IDENTITY_PATH, type RuntimeHandle, type RuntimeResult, type EnsureResult } from '../shared/runtime.ts';
 export { RUNTIME_IDENTITY_PATH } from '../shared/runtime.ts';
@@ -25,7 +25,7 @@ const failure=(reason:string)=>({ok:false as const,reason});
 const code=(error:unknown)=>(error as NodeJS.ErrnoException)?.code;
 function supported(){if(!['darwin','linux','win32'].includes(process.platform))throw new RuntimeFailure('PLATFORM_UNSUPPORTED')}
 function canonical(path:string):string {let cursor=resolve(path);const parts:string[]=[];while(!existsSync(cursor)){parts.unshift(basename(cursor));const parent=dirname(cursor);if(parent===cursor)throw new RuntimeFailure('RUNTIME_UNAVAILABLE');cursor=parent}return resolve(realpathSync(cursor),...parts)}
-export function defaultRuntimeRoot():string {return process.platform==='win32'?join(windowsDataRoot(),'runtime'):process.platform==='darwin'?join(homedir(),'Library/Application Support/work-bundle-gui/runtime'):join(homedir(),'.local/state/work-bundle-gui/runtime')}
+export function defaultRuntimeRoot():string {return join(userDataRoot(),'runtime')}
 export function runtimeContextFromLaunch(moduleUrl:string):RuntimeContext {
  const moduleDir=dirname(fileURLToPath(moduleUrl));const {installationRoot}=installationFromModule(moduleUrl);
  const isolated=process.env.WB_GUI_ISOLATED_TEST==='1';

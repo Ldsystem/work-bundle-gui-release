@@ -11,9 +11,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { windowsDataRoot } from './state-paths.ts';
+import { userDataRoot } from './state-paths.ts';
 
 export interface McpSessionGrants {
   read: boolean;
@@ -44,13 +43,7 @@ export function defaultMcpSessionsRoot(): string {
   if (process.env.WB_GUI_ISOLATED_TEST === '1' && process.env.WB_GUI_TEST_RUNTIME_ROOT) {
     return join(process.env.WB_GUI_TEST_RUNTIME_ROOT, 'mcp-sessions');
   }
-  if (process.platform === 'win32') {
-    return join(windowsDataRoot(), 'mcp-sessions');
-  }
-  if (process.platform === 'darwin') {
-    return join(homedir(), 'Library/Application Support/work-bundle-gui/mcp-sessions');
-  }
-  return join(homedir(), '.local/state/work-bundle-gui/mcp-sessions');
+  return join(userDataRoot(), 'mcp-sessions');
 }
 
 function isPidAlive(pid: number): boolean {

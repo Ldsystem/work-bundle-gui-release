@@ -12,7 +12,7 @@ import { createRuntimeClient, runtimeContextFromLaunch, RUNTIME_HANDLE_FILENAME,
 import { windowsPrivateState } from '../server/windows-private-state.ts';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { stateRootFromModule,windowsDataRoot } from '../server/state-paths.ts';
+import { installationStateRoot,stateRootFromModule,userDataRoot,windowsDataRoot } from '../server/state-paths.ts';
 import { runtimeHandleSchema, runtimeIdentitySchema } from '../shared/runtime.ts';
 import { runRuntimeCli } from '../server/runtime-cli.ts';
 
@@ -90,7 +90,7 @@ test('killed startup holding inherited fd 3 recovers without age or PID heuristi
  try{pending=createRuntimeClient({...context,entryPath:holder}).ensure({deadline:Date.now()+3000});await until(()=>existsSync(pidPath));const ownedPid=Number(readFileSync(pidPath,'utf8'));assert.ok(ownedPid>0);assert.equal(existsSync(join(context.runtimeRoot!,RUNTIME_HANDLE_FILENAME)),false);process.kill(ownedPid,'SIGKILL');assert.deepEqual(await pending,{ok:false,reason:'STARTUP_FAILED'});const started=await createRuntimeClient(context).ensure();assert.ok(started.ok,JSON.stringify(started));recovered=started.handle;}finally{if(prior===undefined)delete process.env.FIXTURE_PID_FILE;else process.env.FIXTURE_PID_FILE=prior;if(recovered)await stopOwned(context,recovered);rmSync(root,{recursive:true,force:true})}
 });
 test('launch context uses fixed normal roots and explicit isolated test path',()=>{
- const previous={isolated:process.env.WB_GUI_ISOLATED_TEST,testRoot:process.env.WB_GUI_TEST_RUNTIME_ROOT,port:process.env.WB_GUI_PORT};const {root,context}=fixture();try{delete process.env.WB_GUI_ISOLATED_TEST;process.env.WB_GUI_TEST_RUNTIME_ROOT=context.runtimeRoot;delete process.env.WB_GUI_PORT;const normal=runtimeContextFromLaunch(new URL('../server/runtime-cli.ts',import.meta.url).href);assert.notEqual(normal.runtimeRoot,context.runtimeRoot);assert.equal(normal.port,0);if(process.platform!=='win32')assert.equal(normal.presentationStateRoot,join(source,'.local'));process.env.WB_GUI_ISOLATED_TEST='1';const isolated=runtimeContextFromLaunch(pathToFileURL(cli).href);assert.equal(isolated.runtimeRoot,context.runtimeRoot);assert.equal(isolated.installationRoot,compiled);assert.equal(isolated.presentationStateRoot,join(context.runtimeRoot!,'private'))}finally{for(const [key,value] of Object.entries({WB_GUI_ISOLATED_TEST:previous.isolated,WB_GUI_TEST_RUNTIME_ROOT:previous.testRoot,WB_GUI_PORT:previous.port})){if(value===undefined)delete process.env[key];else process.env[key]=value}rmSync(root,{recursive:true,force:true})}
+ const previous={isolated:process.env.WB_GUI_ISOLATED_TEST,testRoot:process.env.WB_GUI_TEST_RUNTIME_ROOT,port:process.env.WB_GUI_PORT};const {root,context}=fixture();try{delete process.env.WB_GUI_ISOLATED_TEST;process.env.WB_GUI_TEST_RUNTIME_ROOT=context.runtimeRoot;delete process.env.WB_GUI_PORT;const normal=runtimeContextFromLaunch(new URL('../server/runtime-cli.ts',import.meta.url).href);assert.notEqual(normal.runtimeRoot,context.runtimeRoot);assert.equal(normal.port,0);assert.equal(normal.presentationStateRoot,installationStateRoot(source));assert.ok(!normal.presentationStateRoot!.startsWith(source),'private account/presentation state must live outside the installation directory');process.env.WB_GUI_ISOLATED_TEST='1';const isolated=runtimeContextFromLaunch(pathToFileURL(cli).href);assert.equal(isolated.runtimeRoot,context.runtimeRoot);assert.equal(isolated.installationRoot,compiled);assert.equal(isolated.presentationStateRoot,join(context.runtimeRoot!,'private'))}finally{for(const [key,value] of Object.entries({WB_GUI_ISOLATED_TEST:previous.isolated,WB_GUI_TEST_RUNTIME_ROOT:previous.testRoot,WB_GUI_PORT:previous.port})){if(value===undefined)delete process.env[key];else process.env[key]=value}rmSync(root,{recursive:true,force:true})}
 });
 test('unsupported platform refuses before runtime filesystem effects',async()=>{
  const descriptor=Object.getOwnPropertyDescriptor(process,'platform')!;const {root,context}=fixture();try{Object.defineProperty(process,'platform',{value:'aix'});assert.deepEqual(await createRuntimeClient(context).ensure(),{ok:false,reason:'PLATFORM_UNSUPPORTED'});assert.equal(existsSync(context.runtimeRoot!),false)}finally{Object.defineProperty(process,'platform',descriptor);rmSync(root,{recursive:true,force:true})}
@@ -119,15 +119,26 @@ for(const behavior of ['timeout','reset'] as const)test('free native lock plus i
  try{const result=await createRuntimeClient(selected).ensure({deadline:Date.now()+3000});if(result.ok)owned=result.handle;assert.deepEqual(result,{ok:false,reason:'LIVE_OWNER_AMBIGUOUS'});assert.ok(requests>0,'actual listener received the probe');assert.equal(connections,1,'one fresh bounded probe without replay');assert.equal(readFileSync(join(context.runtimeRoot!,RUNTIME_HANDLE_FILENAME),'utf8'),saved);assert.equal(lstatSync(join(context.runtimeRoot!,RUNTIME_LOCK_FILENAME)).ino,inode);assert.equal(existsSync(startedPath),false);assert.equal(existsSync(context.presentationStateRoot!),false)}finally{if(owned)await stopOwned(selected,owned);server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));rmSync(root,{recursive:true,force:true})}
 });
 
-test('Windows ordinary entries share a user-profile state namespace without redirecting standard app data',()=>{
+test('macOS, Linux, and Windows ordinary entries store private state outside the installation directory under OS-user data roots',()=>{
  const descriptor=Object.getOwnPropertyDescriptor(process,'platform')!,previous=process.env.LOCALAPPDATA;
  try{
-  Object.defineProperty(process,'platform',{value:'win32'});process.env.LOCALAPPDATA=join(source,'synthetic-shared-appdata');
-  assert.equal(windowsDataRoot(),join(homedir(),'.work-bundle-gui'));
-  const roots=['account.ts','runtime-cli.ts','mcp.ts','index.ts'].map(name=>stateRootFromModule(pathToFileURL(join(source,'server',name)).href));
-  assert.equal(new Set(roots).size,1);assert.ok(roots[0].startsWith(join(homedir(),'.work-bundle-gui','installations')));
-  assert.equal(runtimeContextFromLaunch(pathToFileURL(join(source,'server/runtime-cli.ts')).href).presentationStateRoot,roots[0]);
-  assert.equal(process.env.LOCALAPPDATA,join(source,'synthetic-shared-appdata'),'GUI path resolution does not change helper cache roots');
+  for(const [platform,expectedBase] of [
+   ['darwin',join(homedir(),'Library','Application Support','work-bundle-gui')],
+   ['linux',join(homedir(),'.local','state','work-bundle-gui')],
+   ['win32',join(homedir(),'.work-bundle-gui')],
+  ] as const){
+   Object.defineProperty(process,'platform',{value:platform});
+   if(platform==='win32')process.env.LOCALAPPDATA=join(source,'synthetic-shared-appdata');
+   assert.equal(userDataRoot(),expectedBase,platform);
+   if(platform==='win32')assert.equal(windowsDataRoot(),expectedBase);
+   const sourceRoots=['account.ts','runtime-cli.ts','mcp.ts','index.ts'].map(name=>stateRootFromModule(pathToFileURL(join(source,'server',name)).href));
+   const libRoots=['account.js','runtime-cli.js','mcp.js','index.js'].map(name=>stateRootFromModule(pathToFileURL(join(source,'lib/server',name)).href));
+   assert.equal(new Set([...sourceRoots,...libRoots]).size,1,platform+' source and compiled entries share one realm');
+   assert.ok(sourceRoots[0].startsWith(join(expectedBase,'installations')),platform+' lives under OS-user installations root');
+   assert.ok(!sourceRoots[0].startsWith(source),platform+' never lives inside installation directory');
+   assert.equal(runtimeContextFromLaunch(pathToFileURL(join(source,'server/runtime-cli.ts')).href).presentationStateRoot,sourceRoots[0],platform);
+   if(platform==='win32')assert.equal(process.env.LOCALAPPDATA,join(source,'synthetic-shared-appdata'),'GUI path resolution does not change helper cache roots');
+  }
  }finally{Object.defineProperty(process,'platform',descriptor);if(previous===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=previous}
 });
 

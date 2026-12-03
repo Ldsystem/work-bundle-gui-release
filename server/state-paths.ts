@@ -9,16 +9,22 @@ export function installationFromModule(moduleUrl:string):{sourceRoot:string;inst
  return {sourceRoot,installationRoot:basename(sourceRoot)==='lib'?dirname(sourceRoot):sourceRoot};
 }
 export function windowsDataRoot():string {return join(homedir(),'.work-bundle-gui');}
-/** Existing POSIX state stays package-local. Windows private state lives in a
- * stable user namespace instead of inheriting a developer workspace's ACLs. */
+export function userDataRoot():string {
+ if(process.platform==='win32')return windowsDataRoot();
+ if(process.platform==='darwin')return join(homedir(),'Library','Application Support','work-bundle-gui');
+ return join(homedir(),'.local','state','work-bundle-gui');
+}
+/** Private account, session, and presentation state lives outside the replaceable
+ * installation directory under the OS user's private application data root,
+ * keyed by the canonical installation root across macOS, Linux, and Windows. */
 export function stateRootFromModule(moduleUrl:string):string {
- const {sourceRoot,installationRoot}=installationFromModule(moduleUrl);
- if(process.platform!=='win32')return join(sourceRoot,'.local');
+ const {installationRoot}=installationFromModule(moduleUrl);
  return installationStateRoot(installationRoot);
 }
 export function installationStateRoot(installationRoot:string):string {
- if(process.platform!=='win32')return join(installationRoot,'lib/.local');
- const canonical=existsSync(installationRoot)?realpathSync(installationRoot):installationRoot;
- const key=createHash('sha256').update(canonical.toLowerCase()).digest('hex').slice(0,32);
- return join(windowsDataRoot(),'installations',key);
+ const resolved=resolve(installationRoot);
+ const canonical=existsSync(resolved)?realpathSync(resolved):resolved;
+ const basis=process.platform==='win32'?canonical.toLowerCase():canonical;
+ const key=createHash('sha256').update(basis).digest('hex').slice(0,32);
+ return join(userDataRoot(),'installations',key);
 }

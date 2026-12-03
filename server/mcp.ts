@@ -4,9 +4,9 @@ import { ObservationFacade } from './facade.ts';
 import { parseLaunchGrant,validateLaunchGrant,hasPresentationGrant,hasAutoPresentGrant,hasStartupGrant } from './mcp-grant.ts';
 import { registerMcpTools,type PresentationToolOptions } from './mcp-tools.ts';
 import { createInteractionClient } from './presentation.ts';
-import { join } from 'node:path';
 import { registerMcpSession } from './mcp-session.ts';
 import { createRuntimeClient,runtimeContextFromLaunch } from './runtime.ts';
+import { installationStateRoot } from './state-paths.ts';
 
 async function main(){
  parseLaunchGrant(process.argv.slice(2));
@@ -18,7 +18,7 @@ async function main(){
  let releaseSession:(()=>void)|undefined;
  try{releaseSession=registerMcpSession({grants:{read:true,start:startup.granted,present:granted,autoPresent:autoPresentGranted}})}catch{}
  let current:{instanceId:string;client:ReturnType<typeof createInteractionClient>}|undefined;
- const client=(handle:{origin:string;instance_id:string})=>{if(current?.instanceId!==handle.instance_id){if(current)void current.client.close();current={instanceId:handle.instance_id,client:createInteractionClient(context.presentationStateRoot??join(context.installationRoot,'.local'),handle.origin,handle.instance_id)};}return current.client;};
+ const client=(handle:{origin:string;instance_id:string})=>{if(current?.instanceId!==handle.instance_id){if(current)void current.client.close();current={instanceId:handle.instance_id,client:createInteractionClient(context.presentationStateRoot??installationStateRoot(context.installationRoot),handle.origin,handle.instance_id)};}return current.client;};
  const publish:PresentationToolOptions['publish']=granted?((input,destination,deadline,signal,handle)=>client(handle).publish(input,destination,deadline,signal)):undefined;
  const interact:PresentationToolOptions['interact']=granted?((input,signal,handle)=>client(handle).call(input,signal)):undefined;
  const handle=serveStdio(()=>{const server=new McpServer({name:'work-bundle-gui',version:'0.1.0'});registerMcpTools(server,facade,runtime,{granted,autoPresentGranted,publish,interact},startup);return server},{onerror:()=>{console.error('MCP_TRANSPORT_ERROR')}});
