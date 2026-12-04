@@ -30,6 +30,8 @@ interface Props {
   onView: (view: FlowView, nodeId: string) => void;
   onEntity: (modelId: string, nodeId: string) => void;
   onOpenSpecNode?: (nodeId: string) => void;
+  onOpenSpecification?: (specId: string) => void;
+  onOpenOutlineStage?: (stageId: string) => void;
   onClose?: () => void;
 }
 
@@ -91,6 +93,8 @@ export function SemanticFlowDetail({
   onView,
   onEntity,
   onOpenSpecNode,
+  onOpenSpecification,
+  onOpenOutlineStage,
   onClose,
 }: Props) {
   const node = p.selected_detail;
@@ -98,6 +102,7 @@ export function SemanticFlowDetail({
 
   const attrs = attributes ?? resolveProjectionNodeAttributes(p);
   const planMeta = attrs?.planMeta;
+  const outlineMeta = attrs?.outlineMeta;
   const label =
     planMeta?.kind === 'goal'
       ? 'Lightweight plan · Goal'
@@ -105,11 +110,19 @@ export function SemanticFlowDetail({
         ? `Lightweight plan · Step ${planMeta.stepOrder}`
         : planMeta?.kind === 'outcome'
           ? 'Lightweight plan · Verification'
-          : p.scope.view === 'model'
-            ? 'Authored responsibility'
-            : p.scope.view === 'business'
-              ? 'Expected behavior'
-              : 'Proposed approach';
+          : outlineMeta?.kind === 'stage'
+            ? `Outline stage · ${outlineMeta.disposition}`
+            : outlineMeta?.kind === 'module'
+              ? 'Outline module'
+              : outlineMeta?.kind === 'flow'
+                ? `Business flow · ${outlineMeta.flowKind}`
+                : outlineMeta?.kind === 'flow-step'
+                  ? `${outlineMeta.flowId} · Step ${outlineMeta.stepOrder}`
+                  : p.scope.view === 'model'
+                    ? 'Authored responsibility'
+                    : p.scope.view === 'business'
+                      ? 'Expected behavior'
+                      : 'Proposed approach';
 
   const parentTitle = node.parent_id ? (p.nodes.find(n => n.id === node.parent_id)?.title ?? node.parent_id) : '';
   const follow = (reference: unknown) => {
@@ -134,6 +147,7 @@ export function SemanticFlowDetail({
   const unresolvedIds = attrs?.unresolvedIds ?? [];
   const specNodeLinks = attrs?.specNodeLinks ?? [];
   const isTaskPlan = p.generation === 'task-plan' || Boolean(planMeta);
+  const isOutline = p.generation.startsWith('outline:') || Boolean(outlineMeta);
   const showFallbackGlobal = obligations.length === 0 && authority.length === 0 && (p.global_authority?.length ?? 0) > 0;
 
   return (
@@ -145,7 +159,7 @@ export function SemanticFlowDetail({
           <Copyable value={planMeta?.kind === 'step' ? planMeta.stepId : node.id} className="record-id" label="Copy node ID" />
         </div>
         <div className="flow-detail-actions">
-          {canBrowseChildren && !isTaskPlan && (
+          {canBrowseChildren && !isTaskPlan && !isOutline && (
             <button type="button" onClick={() => onBrowse(node.id)}>
               Browse children
             </button>
@@ -331,7 +345,7 @@ export function SemanticFlowDetail({
                                 </span>
                                 <div className="oq-option-body">
                                   <div className="oq-option-head">
-                                    {o.id && <Chip mono>{o.id}</Chip>}
+                                    {o.id && o.id.trim().toUpperCase() !== letter && <Chip mono>{o.id}</Chip>}
                                     <strong className="oq-option-label">{o.label}</strong>
                                     <Badge tone={tendencyMeta.tone} dot>
                                       {tendencyMeta.label}
@@ -462,7 +476,7 @@ export function SemanticFlowDetail({
             ))}
           </section>
         )}
-        {!isTaskPlan && p.coverage.observations !== 'complete' && (
+        {!isTaskPlan && !isOutline && p.coverage.observations !== 'complete' && (
           <p className="flow-coverage muted">Observations: {p.coverage.observations}</p>
         )}
 
@@ -675,7 +689,176 @@ export function SemanticFlowDetail({
           </section>
         )}
 
-        {p.scope.source_kind === 'specification' && !isTaskPlan && (
+        {outlineMeta?.kind === 'stage' && (
+          <section className="flow-attr-section" aria-label="Outline stage details">
+            <h3>Stage Governance</h3>
+            <dl className="structured-kv is-nested">
+              <div className="structured-kv-row">
+                <dt>Disposition</dt>
+                <dd>
+                  <Badge
+                    tone={
+                      outlineMeta.disposition === 'accepted'
+                        ? 'green'
+                        : outlineMeta.disposition === 'selected'
+                          ? 'blue'
+                          : outlineMeta.disposition === 'omitted'
+                            ? 'muted'
+                            : 'amber'
+                    }
+                    dot
+                  >
+                    {outlineMeta.disposition}
+                  </Badge>
+                </dd>
+              </div>
+              {outlineMeta.executionPath && (
+                <div className="structured-kv-row">
+                  <dt>Execution path</dt>
+                  <dd>
+                    <Chip mono>{outlineMeta.executionPath}</Chip>
+                  </dd>
+                </div>
+              )}
+              {outlineMeta.specificationId && (
+                <div className="structured-kv-row">
+                  <dt>Linked specification</dt>
+                  <dd>
+                    {onOpenSpecification ? (
+                      <button
+                        type="button"
+                        className="link-button mono"
+                        onClick={() => onOpenSpecification(outlineMeta.specificationId!)}
+                      >
+                        {outlineMeta.specificationId}
+                      </button>
+                    ) : (
+                      <Copyable value={outlineMeta.specificationId} className="mono" />
+                    )}
+                  </dd>
+                </div>
+              )}
+              {outlineMeta.reason && (
+                <div className="structured-kv-row">
+                  <dt>Reason</dt>
+                  <dd>{outlineMeta.reason}</dd>
+                </div>
+              )}
+              {outlineMeta.allocatedRules.length > 0 && (
+                <div className="structured-kv-row">
+                  <dt>Allocated rules</dt>
+                  <dd>
+                    <div className="flow-repositories">
+                      {outlineMeta.allocatedRules.map(rule => (
+                        <Chip key={rule} mono>
+                          {rule}
+                        </Chip>
+                      ))}
+                    </div>
+                  </dd>
+                </div>
+              )}
+              {outlineMeta.allocatedSkills.length > 0 && (
+                <div className="structured-kv-row">
+                  <dt>Allocated skills</dt>
+                  <dd>
+                    <div className="flow-repositories">
+                      {outlineMeta.allocatedSkills.map(skill => (
+                        <Chip key={skill} mono>
+                          {skill}
+                        </Chip>
+                      ))}
+                    </div>
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        )}
+
+        {outlineMeta?.kind === 'module' && (
+          <section className="flow-attr-section" aria-label="Module boundary">
+            <h3>Module Boundary</h3>
+            <dl className="structured-kv is-nested">
+              {outlineMeta.owns.length > 0 && (
+                <div className="structured-kv-row">
+                  <dt>Owns</dt>
+                  <dd>
+                    <StructuredValue value={outlineMeta.owns} fieldKey="owns" />
+                  </dd>
+                </div>
+              )}
+              {outlineMeta.excludes.length > 0 && (
+                <div className="structured-kv-row">
+                  <dt>Excludes</dt>
+                  <dd>
+                    <StructuredValue value={outlineMeta.excludes} fieldKey="excludes" />
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        )}
+
+        {(outlineMeta?.kind === 'flow' || outlineMeta?.kind === 'flow-step') && (
+          <section className="flow-attr-section" aria-label="Outline business flow details">
+            <h3>Business Flow Context</h3>
+            <dl className="structured-kv is-nested">
+              <div className="structured-kv-row">
+                <dt>Flow kind</dt>
+                <dd>
+                  <Badge
+                    tone={
+                      outlineMeta.flowKind === 'failure'
+                        ? 'red'
+                        : outlineMeta.flowKind === 'concurrency'
+                          ? 'purple'
+                          : outlineMeta.flowKind === 'alternative'
+                            ? 'cyan'
+                            : 'blue'
+                    }
+                    dot
+                  >
+                    {outlineMeta.flowKind}
+                  </Badge>
+                </dd>
+              </div>
+              {outlineMeta.kind === 'flow' && outlineMeta.steps.length > 0 && (
+                <div className="structured-kv-row">
+                  <dt>Steps</dt>
+                  <dd>
+                    <ol>
+                      {outlineMeta.steps.map((stepText, idx) => (
+                        <li key={idx}>{stepText}</li>
+                      ))}
+                    </ol>
+                  </dd>
+                </div>
+              )}
+              {outlineMeta.stageIds.length > 0 && (
+                <div className="structured-kv-row">
+                  <dt>Stages traversed</dt>
+                  <dd>
+                    <div className="flow-cross-links">
+                      {outlineMeta.stageIds.map(stageId => (
+                        <button
+                          key={stageId}
+                          type="button"
+                          onClick={() => (onOpenOutlineStage ? onOpenOutlineStage(stageId) : onSelect(stageId))}
+                        >
+                          <span className="mono">{stageId}</span>
+                          <small>Open in Stages &amp; Contracts</small>
+                        </button>
+                      ))}
+                    </div>
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        )}
+
+        {p.scope.source_kind === 'specification' && !isTaskPlan && !isOutline && (
           <section className="flow-related-work" aria-busy={taskBusy}>
             <h3>Related work</h3>
             <div className="segmented" aria-label="Task link scope">

@@ -143,6 +143,65 @@ export interface FlowBranchItem {
   summary: string;
 }
 
+export type OutlineFlowViewKind = 'stages' | 'modules' | 'flows';
+
+export type OutlineFlowPathKind = 'primary' | 'alternative' | 'failure' | 'concurrency';
+
+export type OutlineNodeMeta =
+  | {
+      kind: 'stage';
+      disposition: string;
+      executionPath: string | null;
+      specificationId: string | null;
+      allocatedRules: string[];
+      allocatedSkills: string[];
+      reason: string | null;
+    }
+  | {
+      kind: 'module';
+      owns: string[];
+      excludes: string[];
+    }
+  | {
+      kind: 'flow';
+      flowKind: OutlineFlowPathKind;
+      steps: string[];
+      stageIds: string[];
+    }
+  | {
+      kind: 'flow-step';
+      flowId: string;
+      flowKind: OutlineFlowPathKind;
+      stepOrder: number;
+      stageIds: string[];
+    };
+
+export interface OutlineFlowChart {
+  projection: FlowProjection;
+  detailProjections: ReadonlyMap<string, FlowProjection>;
+  attributesByNodeId: ReadonlyMap<string, ResolvedNodeAttributes>;
+}
+
+export interface OutlineFlowsViewChart extends OutlineFlowChart {
+  flows: Array<{
+    id: string;
+    title: string;
+    kind: OutlineFlowPathKind;
+    stepCount: number;
+    stageIds: string[];
+    chart: OutlineFlowChart;
+  }>;
+}
+
+export interface OutlineFlowModel {
+  availableViews: Array<{id: OutlineFlowViewKind; label: string; count: number}>;
+  views: {
+    stages?: OutlineFlowChart;
+    modules?: OutlineFlowChart;
+    flows?: OutlineFlowsViewChart;
+  };
+}
+
 export interface ResolvedNodeAttributes {
   obligations: ResolvedObligation[];
   authority: ResolvedAuthority[];
@@ -159,6 +218,7 @@ export interface ResolvedNodeAttributes {
   unresolvedIds: string[];
   specNodeLinks?: string[];
   planMeta?: PlanNodeMeta;
+  outlineMeta?: OutlineNodeMeta;
   badges: NodeAttributeBadge[];
 }
 
@@ -1781,4 +1841,643 @@ export function buildTaskPlanFlowModel(
     attributesByNodeId,
     stepCount: stepEntries.length,
   };
+}
+
+function normalizeOutlineFlowKind(raw: unknown): OutlineFlowPathKind {
+  const value = asString(raw)?.toLowerCase();
+  if (value === 'alternative' || value === 'failure' || value === 'concurrency') return value;
+  return 'primary';
+}
+
+function outlineFlowKindTone(kind: OutlineFlowPathKind): BadgeTone {
+  switch (kind) {
+    case 'failure':
+      return 'red';
+    case 'concurrency':
+      return 'purple';
+    case 'alternative':
+      return 'cyan';
+    default:
+      return 'blue';
+  }
+}
+
+function outlineDispositionTone(disposition: string): BadgeTone {
+  switch (disposition) {
+    case 'accepted':
+      return 'green';
+    case 'selected':
+      return 'blue';
+    case 'omitted':
+      return 'muted';
+    default:
+      return 'amber';
+  }
+}
+
+/** Counts top-level flowable outline elements (stages, modules, business flows) for tab count badges. */
+export function outlineFlowNodeCount(outline: Artifact | undefined): number {
+  if (!outline || outline.family !== 'outline-specification') return 0;
+  const stages = Array.isArray(outline.data.stages) ? outline.data.stages.length : 0;
+  const modules = Array.isArray(outline.data.modules) ? outline.data.modules.length : 0;
+  const flows = Array.isArray(outline.data.business_flow_outline) ? outline.data.business_flow_outline.length : 0;
+  return stages + modules + flows;
+}
+
+function makeOutlineProjection(
+  workspaceId: string,
+  outline: Artifact,
+  generationSuffix: string,
+  view: 'business' | 'implementation',
+  summary: string,
+  repos: string[],
+  nodes: FlowNode[],
+  relations: FlowRelation[],
+  attributesByNodeId: Map<string, ResolvedNodeAttributes>,
+): OutlineFlowChart {
+  const projection: FlowProjection = {
+    artifact_type: 'semantic-projection',
+    schema_version: 2,
+    generation: `outline:${outline.id}:${generationSuffix}:${outline.data.__digest ?? outline.lifecycle}`,
+    limits: {
+      max_nodes: FLOW_DEFAULTS.maxNodes,
+      max_relations: FLOW_DEFAULTS.maxRelations,
+      max_bytes: FLOW_DEFAULTS.maxBytes,
+    },
+    scope: {
+      workspace_id: workspaceId,
+      source_kind: 'specification',
+      source_id: outline.id,
+      view,
+      operation: 'roots',
+    },
+    basis: {
+      kind: 'authored',
+      availability: 'available',
+      summary,
+      repository_ids: repos,
+    },
+    nodes,
+    relations,
+    coverage: {
+      observations: 'complete',
+      children: 'complete',
+      relations: 'complete',
+      tasks: 'complete',
+    },
+    global_authority: [],
+  };
+  const detailProjections = new Map<string, FlowProjection>();
+  for (const node of nodes) {
+    detailProjections.set(node.id, {
+      ...projection,
+      scope: {
+        ...projection.scope,
+        operation: 'detail',
+        node_id: node.id,
+      },
+      selected_detail: node,
+    });
+  }
+  return {projection, detailProjections, attributesByNodeId};
+}
+
+/** Projects outline-specification stages, modules, contracts, and business flows into interactive chart views. */
+export function buildOutlineFlowModel(workspaceId: string, outline: Artifact): OutlineFlowModel {
+  const data = outline.data;
+  const rootRepos = asStringList(data.repository_ids);
+  const purposeSummary = asString(data.purpose) ?? outline.title;
+
+  const obligationsById = new Map<string, ResolvedObligation>();
+  if (Array.isArray(data.outcomes)) {
+    for (const raw of data.outcomes) {
+      if (!isRecord(raw)) continue;
+      const id = asString(raw.id);
+      const text = asString(raw.statement);
+      if (id && text) obligationsById.set(id, {id, kind: 'requirement', text, source: 'root'});
+    }
+  }
+  if (Array.isArray(data.boundaries)) {
+    for (const raw of data.boundaries) {
+      if (!isRecord(raw)) continue;
+      const id = asString(raw.id);
+      const text = asString(raw.statement);
+      if (id && text) obligationsById.set(id, {id, kind: 'constraint', text, source: 'root'});
+    }
+  }
+
+  const rootAuthority: ResolvedAuthority[] = [];
+  if (Array.isArray(data.source_knowledge)) {
+    data.source_knowledge.forEach((raw, index) => {
+      if (!isRecord(raw)) return;
+      const constraint = asString(raw.constraint);
+      if (!constraint) return;
+      rootAuthority.push({
+        id: asString(raw.id) ?? `AUTH-${String(index + 1).padStart(3, '0')}`,
+        ...(asString(raw.path) ? {path: asString(raw.path)} : {}),
+        constraint,
+        source: 'source_knowledge',
+      });
+    });
+  }
+
+  const allQuestions: ResolvedQuestion[] = [];
+  if (Array.isArray(data.open_questions)) {
+    for (const raw of data.open_questions) {
+      if (!isRecord(raw)) continue;
+      const q = normalizeQuestion(raw);
+      if (q) allQuestions.push(q);
+    }
+  }
+
+  const matchScopedQuestions = (tokens: readonly string[]): ResolvedQuestion[] => {
+    const matched: ResolvedQuestion[] = [];
+    for (const q of allQuestions) {
+      const hay = [q.scope, q.uncertainty, q.required_resolution].filter(Boolean).join(' ');
+      if (tokens.some(token => mentionsToken(hay, token))) {
+        matched.push(q);
+      }
+    }
+    return matched;
+  };
+
+  interface ParsedContract {
+    id: string;
+    kind: string;
+    ownerStageId: string;
+    consumerStageIds: string[];
+    producerModuleId?: string;
+    consumerModuleIds: string[];
+    statement: string;
+    sourceIds: string[];
+  }
+  const contractsById = new Map<string, ParsedContract>();
+  const parsedContracts: ParsedContract[] = [];
+  if (Array.isArray(data.contracts)) {
+    for (const raw of data.contracts) {
+      if (!isRecord(raw)) continue;
+      const id = asString(raw.id);
+      const ownerStageId = asString(raw.owner_stage_id);
+      const statement = asString(raw.statement);
+      if (!id || !ownerStageId || !statement) continue;
+      const item: ParsedContract = {
+        id,
+        kind: asString(raw.kind) ?? 'contract',
+        ownerStageId,
+        consumerStageIds: asStringList(raw.consumer_stage_ids),
+        ...(asString(raw.producer_module_id) ? {producerModuleId: asString(raw.producer_module_id)} : {}),
+        consumerModuleIds: asStringList(raw.consumer_module_ids),
+        statement,
+        sourceIds: asStringList(raw.source_ids),
+      };
+      contractsById.set(id, item);
+      parsedContracts.push(item);
+    }
+  }
+
+  const rawStages = Array.isArray(data.stages) ? data.stages.filter(isRecord) : [];
+  const rawModules = Array.isArray(data.modules) ? data.modules.filter(isRecord) : [];
+  const rawFlows = Array.isArray(data.business_flow_outline) ? data.business_flow_outline.filter(isRecord) : [];
+
+  const availableViews: OutlineFlowModel['availableViews'] = [];
+  const views: OutlineFlowModel['views'] = {};
+
+  // 1. Stages & Contracts chart
+  if (rawStages.length > 0) {
+    const stageNodes: FlowNode[] = [];
+    const stageIds = new Set<string>();
+    const stageAttrs = new Map<string, ResolvedNodeAttributes>();
+
+    for (const raw of rawStages) {
+      const id = asString(raw.id);
+      if (!id) continue;
+      stageIds.add(id);
+      const title = asString(raw.title) ?? id;
+      const summary = asString(raw.intended_outcome) ?? title;
+      const disposition = asString(raw.disposition) ?? 'proposed';
+      const executionPath = asString(raw.execution_path) ?? null;
+      const specificationId = asString(raw.specification_id) ?? null;
+      const reason = asString(raw.reason) ?? null;
+      const sourceIds = asStringList(raw.source_ids);
+      const allocatedRules = asStringList(raw.allocated_rules);
+      const allocatedSkills = asStringList(raw.allocated_skills);
+
+      const producedIds = new Set<string>(asStringList(raw.produces_contract_ids));
+      const consumedIds = new Set<string>(asStringList(raw.consumes_contract_ids));
+      for (const c of parsedContracts) {
+        if (c.ownerStageId === id) producedIds.add(c.id);
+        if (c.consumerStageIds.includes(id)) consumedIds.add(c.id);
+      }
+
+      const outputs = [...producedIds]
+        .map(cid => contractsById.get(cid))
+        .filter((c): c is ParsedContract => Boolean(c))
+        .map(c => ({
+          id: c.id,
+          description: `${c.kind}: ${c.statement}`,
+          ...(c.sourceIds.length ? {obligation_ids: c.sourceIds} : {}),
+        }));
+      const inputs = [...consumedIds]
+        .map(cid => contractsById.get(cid))
+        .filter((c): c is ParsedContract => Boolean(c))
+        .map(c => ({
+          description: `${c.id} (${c.kind}): ${c.statement}`,
+          from: {node_id: c.ownerStageId, output_id: c.id},
+          ...(c.sourceIds.length ? {obligation_ids: c.sourceIds} : {}),
+        }));
+
+      const obligations: ResolvedObligation[] = [];
+      const unresolvedIds: string[] = [];
+      for (const sid of sourceIds) {
+        const obl = obligationsById.get(sid);
+        if (obl) obligations.push(obl);
+        else unresolvedIds.push(sid);
+      }
+
+      const questions = matchScopedQuestions([id, ...producedIds, ...consumedIds]);
+      const ioItems = collectIoItems(inputs, outputs);
+      const badges: NodeAttributeBadge[] = [
+        {key: 'disposition', label: disposition, tone: outlineDispositionTone(disposition)},
+        ...buildNodeBadges({
+          obligations,
+          decisions: [],
+          authority: [],
+          gaps: [],
+          questions,
+          ioCount: ioItems.length,
+        }),
+      ].slice(0, 4);
+
+      stageNodes.push({
+        id,
+        kind: 'capability',
+        title,
+        summary,
+        repository_ids: rootRepos,
+        ...(disposition === 'proposed' ? {semantic_state: 'proposed'} : {}),
+        ...(sourceIds.length ? {obligation_ids: sourceIds} : {}),
+        ...(inputs.length ? {inputs} : {}),
+        ...(outputs.length ? {outputs} : {}),
+      });
+      stageAttrs.set(id, {
+        obligations,
+        authority: rootAuthority,
+        decisions: [],
+        knowledge: [],
+        evidence: [],
+        questions,
+        observations: [],
+        gaps: [],
+        references: [],
+        ioItems,
+        unresolvedIds,
+        outlineMeta: {
+          kind: 'stage',
+          disposition,
+          executionPath,
+          specificationId,
+          allocatedRules,
+          allocatedSkills,
+          reason,
+        },
+        badges,
+      });
+    }
+
+    const stageEdgeMap = new Map<string, {source: string; target: string; contractIds: string[]}>();
+    for (const c of parsedContracts) {
+      if (!stageIds.has(c.ownerStageId)) continue;
+      for (const consumerId of c.consumerStageIds) {
+        if (!stageIds.has(consumerId) || consumerId === c.ownerStageId) continue;
+        const pairKey = `${c.ownerStageId}->${consumerId}`;
+        const existing = stageEdgeMap.get(pairKey);
+        if (existing) {
+          if (!existing.contractIds.includes(c.id)) existing.contractIds.push(c.id);
+        } else {
+          stageEdgeMap.set(pairKey, {source: c.ownerStageId, target: consumerId, contractIds: [c.id]});
+        }
+      }
+    }
+
+    const stageRelations: FlowRelation[] = [];
+    if (stageEdgeMap.size > 0) {
+      let idx = 0;
+      for (const edge of stageEdgeMap.values()) {
+        idx += 1;
+        stageRelations.push({
+          id: `rel-stage-ctr-${idx}`,
+          source_id: edge.source,
+          target_id: edge.target,
+          kind: 'contract',
+          label: edge.contractIds.join(', '),
+        });
+      }
+    } else if (stageNodes.length > 1) {
+      for (let i = 0; i < stageNodes.length - 1; i++) {
+        stageRelations.push({
+          id: `rel-stage-seq-${i + 1}`,
+          source_id: stageNodes[i]!.id,
+          target_id: stageNodes[i + 1]!.id,
+          kind: 'sequence',
+          label: 'next stage',
+        });
+      }
+    }
+
+    views.stages = makeOutlineProjection(
+      workspaceId,
+      outline,
+      'stages',
+      'business',
+      purposeSummary,
+      rootRepos,
+      stageNodes,
+      stageRelations,
+      stageAttrs,
+    );
+    availableViews.push({id: 'stages', label: 'Stages & Contracts', count: stageNodes.length});
+  }
+
+  // 2. Modules & Contracts chart
+  if (rawModules.length > 0) {
+    const modNodes: FlowNode[] = [];
+    const modIds = new Set<string>();
+    const modAttrs = new Map<string, ResolvedNodeAttributes>();
+
+    for (const raw of rawModules) {
+      const id = asString(raw.id);
+      if (!id) continue;
+      modIds.add(id);
+      const title = asString(raw.title) ?? id;
+      const summary = asString(raw.responsibility) ?? title;
+      const owns = asStringList(raw.owns);
+      const excludes = asStringList(raw.excludes);
+      const repoId = asString(raw.repository_id);
+      const repos = repoId ? [repoId] : rootRepos;
+
+      const produced = parsedContracts.filter(c => c.producerModuleId === id);
+      const consumed = parsedContracts.filter(c => c.consumerModuleIds.includes(id));
+
+      const outputs = produced.map(c => ({
+        id: c.id,
+        description: `${c.kind}: ${c.statement}`,
+        ...(c.sourceIds.length ? {obligation_ids: c.sourceIds} : {}),
+      }));
+      const inputs = consumed.map(c => ({
+        description: `${c.id} (${c.kind}): ${c.statement}`,
+        ...(c.producerModuleId ? {from: {node_id: c.producerModuleId, output_id: c.id}} : {}),
+        ...(c.sourceIds.length ? {obligation_ids: c.sourceIds} : {}),
+      }));
+
+      const obligations: ResolvedObligation[] = [];
+      const seenOblIds = new Set<string>();
+      for (const c of [...produced, ...consumed]) {
+        for (const sid of c.sourceIds) {
+          if (seenOblIds.has(sid)) continue;
+          const obl = obligationsById.get(sid);
+          if (obl) {
+            seenOblIds.add(sid);
+            obligations.push(obl);
+          }
+        }
+      }
+
+      const questions = matchScopedQuestions([id, ...produced.map(c => c.id), ...consumed.map(c => c.id)]);
+      const ioItems = collectIoItems(inputs, outputs);
+      const badges: NodeAttributeBadge[] = [
+        ...(owns.length ? [{key: 'owns', label: plural(owns.length, 'owned area'), tone: 'cyan' as BadgeTone}] : []),
+        ...buildNodeBadges({
+          obligations,
+          decisions: [],
+          authority: [],
+          gaps: [],
+          questions,
+          ioCount: ioItems.length,
+        }),
+      ].slice(0, 4);
+
+      modNodes.push({
+        id,
+        kind: 'component',
+        title,
+        summary,
+        repository_ids: repos,
+        ...(inputs.length ? {inputs} : {}),
+        ...(outputs.length ? {outputs} : {}),
+      });
+      modAttrs.set(id, {
+        obligations,
+        authority: rootAuthority,
+        decisions: [],
+        knowledge: [],
+        evidence: [],
+        questions,
+        observations: [],
+        gaps: [],
+        references: [],
+        ioItems,
+        unresolvedIds: [],
+        outlineMeta: {
+          kind: 'module',
+          owns,
+          excludes,
+        },
+        badges,
+      });
+    }
+
+    const modEdgeMap = new Map<string, {source: string; target: string; contractIds: string[]}>();
+    for (const c of parsedContracts) {
+      if (!c.producerModuleId || !modIds.has(c.producerModuleId)) continue;
+      for (const consumerId of c.consumerModuleIds) {
+        if (!modIds.has(consumerId) || consumerId === c.producerModuleId) continue;
+        const pairKey = `${c.producerModuleId}->${consumerId}`;
+        const existing = modEdgeMap.get(pairKey);
+        if (existing) {
+          if (!existing.contractIds.includes(c.id)) existing.contractIds.push(c.id);
+        } else {
+          modEdgeMap.set(pairKey, {source: c.producerModuleId, target: consumerId, contractIds: [c.id]});
+        }
+      }
+    }
+
+    const modRelations: FlowRelation[] = [];
+    let idx = 0;
+    for (const edge of modEdgeMap.values()) {
+      idx += 1;
+      modRelations.push({
+        id: `rel-mod-ctr-${idx}`,
+        source_id: edge.source,
+        target_id: edge.target,
+        kind: 'contract',
+        label: edge.contractIds.join(', '),
+      });
+    }
+
+    views.modules = makeOutlineProjection(
+      workspaceId,
+      outline,
+      'modules',
+      'implementation',
+      purposeSummary,
+      rootRepos,
+      modNodes,
+      modRelations,
+      modAttrs,
+    );
+    availableViews.push({id: 'modules', label: 'Modules & Contracts', count: modNodes.length});
+  }
+
+  // 3. Business Flows chart (all flows + individual focused flow charts)
+  if (rawFlows.length > 0) {
+    const allFlowNodes: FlowNode[] = [];
+    const allFlowRelations: FlowRelation[] = [];
+    const allFlowAttrs = new Map<string, ResolvedNodeAttributes>();
+    const flowEntries: OutlineFlowsViewChart['flows'] = [];
+
+    for (const raw of rawFlows) {
+      const id = asString(raw.id);
+      if (!id) continue;
+      const title = asString(raw.title) ?? id;
+      const flowKind = normalizeOutlineFlowKind(raw.kind);
+      const summary = asString(raw.summary) ?? title;
+      const steps = asStringList(raw.steps);
+      const stageIds = asStringList(raw.stage_ids);
+
+      const singleNodes: FlowNode[] = [];
+      const singleRelations: FlowRelation[] = [];
+      const singleAttrs = new Map<string, ResolvedNodeAttributes>();
+
+      const flowQuestions = matchScopedQuestions([id, ...stageIds]);
+      const headerBadges: NodeAttributeBadge[] = [
+        {key: 'flow-kind', label: flowKind, tone: outlineFlowKindTone(flowKind)},
+        ...(stageIds.length ? [{key: 'stages', label: plural(stageIds.length, 'stage'), tone: 'muted' as BadgeTone}] : []),
+        ...buildNodeBadges({
+          obligations: [],
+          decisions: [],
+          authority: [],
+          gaps: [],
+          questions: flowQuestions,
+          ioCount: 0,
+        }),
+      ].slice(0, 4);
+
+      const headerNode: FlowNode = {
+        id,
+        kind: 'behavior',
+        title,
+        summary,
+        repository_ids: rootRepos,
+      };
+      const headerAttr: ResolvedNodeAttributes = {
+        obligations: [],
+        authority: rootAuthority,
+        decisions: [],
+        knowledge: [],
+        evidence: [],
+        questions: flowQuestions,
+        observations: [],
+        gaps: [],
+        references: [],
+        unresolvedIds: [],
+        outlineMeta: {
+          kind: 'flow',
+          flowKind,
+          steps,
+          stageIds,
+        },
+        badges: headerBadges,
+      };
+      singleNodes.push(headerNode);
+      singleAttrs.set(id, headerAttr);
+      allFlowNodes.push(headerNode);
+      allFlowAttrs.set(id, headerAttr);
+
+      let prevId = id;
+      steps.forEach((stepText, stepIdx) => {
+        const stepNodeId = `${id}::step-${stepIdx + 1}`;
+        const stepNode: FlowNode = {
+          id: stepNodeId,
+          kind: 'action',
+          title: summarizeStepTitle(`step-${stepIdx + 1}`, stepText, stepIdx),
+          summary: stepText,
+          repository_ids: rootRepos,
+        };
+        const stepAttr: ResolvedNodeAttributes = {
+          obligations: [],
+          authority: [],
+          decisions: [],
+          knowledge: [],
+          evidence: [],
+          questions: [],
+          observations: [],
+          gaps: [],
+          references: [],
+          unresolvedIds: [],
+          outlineMeta: {
+            kind: 'flow-step',
+            flowId: id,
+            flowKind,
+            stepOrder: stepIdx + 1,
+            stageIds,
+          },
+          badges: [{key: 'step', label: `Step ${stepIdx + 1}`, tone: outlineFlowKindTone(flowKind)}],
+        };
+        singleNodes.push(stepNode);
+        singleAttrs.set(stepNodeId, stepAttr);
+        allFlowNodes.push(stepNode);
+        allFlowAttrs.set(stepNodeId, stepAttr);
+
+        const rel: FlowRelation = {
+          id: `rel-${id}-${stepIdx + 1}`,
+          source_id: prevId,
+          target_id: stepNodeId,
+          kind: stepIdx === 0 ? 'starts' : 'sequence',
+          label: stepIdx === 0 ? flowKind : 'next',
+        };
+        singleRelations.push(rel);
+        allFlowRelations.push(rel);
+        prevId = stepNodeId;
+      });
+
+      const singleChart = makeOutlineProjection(
+        workspaceId,
+        outline,
+        `flow-${id}`,
+        'business',
+        summary,
+        rootRepos,
+        singleNodes,
+        singleRelations,
+        singleAttrs,
+      );
+      flowEntries.push({
+        id,
+        title,
+        kind: flowKind,
+        stepCount: steps.length,
+        stageIds,
+        chart: singleChart,
+      });
+    }
+
+    const combinedChart = makeOutlineProjection(
+      workspaceId,
+      outline,
+      'flows-all',
+      'business',
+      purposeSummary,
+      rootRepos,
+      allFlowNodes,
+      allFlowRelations,
+      allFlowAttrs,
+    );
+    views.flows = {
+      ...combinedChart,
+      flows: flowEntries,
+    };
+    availableViews.push({id: 'flows', label: 'Business Flows', count: flowEntries.length});
+  }
+
+  return {availableViews, views};
 }

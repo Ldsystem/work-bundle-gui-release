@@ -451,6 +451,7 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'modules', title: 'Modules', keys: ['modules']},
     {id: 'contracts', title: 'Contracts', keys: ['contracts']},
     {id: 'stages', title: 'Stages', keys: ['stages']},
+    {id: 'open-questions', title: 'Open Questions', keys: ['open_questions']},
     {id: 'allocations', title: 'Allocated Rules & Skills', keys: ['allocated_rules', 'allocated_skills']},
     {id: 'completion', title: 'Completion & References', keys: ['completion', 'source_knowledge']},
     {id: 'notes', title: 'Notes', keys: ['notes']},

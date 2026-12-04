@@ -110,6 +110,29 @@ const kindTone = (n: FlowNode, attrs?: ResolvedNodeAttributes) => {
   if (attrs?.planMeta?.kind === 'goal') return 'cyan';
   if (attrs?.planMeta?.kind === 'outcome') return 'green';
   if (attrs?.planMeta?.kind === 'step') return 'purple';
+  if (attrs?.outlineMeta) {
+    switch (attrs.outlineMeta.kind) {
+      case 'stage':
+        return attrs.outlineMeta.disposition === 'accepted'
+          ? 'green'
+          : attrs.outlineMeta.disposition === 'selected'
+            ? 'blue'
+            : attrs.outlineMeta.disposition === 'omitted'
+              ? 'muted'
+              : 'amber';
+      case 'module':
+        return 'cyan';
+      case 'flow':
+      case 'flow-step':
+        return attrs.outlineMeta.flowKind === 'failure'
+          ? 'red'
+          : attrs.outlineMeta.flowKind === 'concurrency'
+            ? 'purple'
+            : attrs.outlineMeta.flowKind === 'alternative'
+              ? 'cyan'
+              : 'blue';
+    }
+  }
   if (n.semantic_state === 'proposed') return 'amber';
   if (n.boundary) return 'muted';
   switch (n.kind) {

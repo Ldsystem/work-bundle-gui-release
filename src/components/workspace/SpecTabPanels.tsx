@@ -835,7 +835,7 @@ export function OpenQuestionsTabView({
                                               </span>
                                               <div className="oq-option-body">
                                                 <div className="oq-option-head">
-                                                  {opt.id && <Chip mono>{opt.id}</Chip>}
+                                                  {opt.id && opt.id.trim().toUpperCase() !== letter && <Chip mono>{opt.id}</Chip>}
                                                   <strong className="oq-option-label">{opt.label}</strong>
                                                   <Badge tone={tendencyMeta.tone} dot>
                                                     {tendencyMeta.label}

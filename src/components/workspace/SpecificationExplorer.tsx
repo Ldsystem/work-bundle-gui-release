@@ -22,10 +22,12 @@ import {
   buildSpecAttributeIndex,
   buildSpecFlowProjection,
   isQuestionResolved,
+  outlineFlowNodeCount,
   type SpecAttributeIndex,
 } from '../../specFlowModel.ts';
 import {api} from '../../api.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
+import {OutlineFlow} from '../flows/OutlineFlow.tsx';
 import SemanticFlowController from '../flows/SemanticFlowController.tsx';
 import {TaskPlanFlow} from '../flows/TaskPlanFlow.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
@@ -158,7 +160,7 @@ function collectFlowNodeQuestions(flow: unknown): Record<string, unknown>[] {
   return rows;
 }
 
-const DECISION_OQ_PATTERN = /\b(OQ-\d+)(?:\s*:\s*([A-Za-z0-9_-]+))?/gi;
+const DECISION_OQ_PATTERN = /\b((?:OUT-)?OQ-\d+)(?:\s*:\s*([A-Za-z0-9_-]+))?/gi;
 
 export function extractQuestions(artifact: Artifact): Record<string, unknown>[] {
   const context = isRecord(artifact.data.context) ? artifact.data.context : null;
@@ -208,7 +210,7 @@ export function extractQuestions(artifact: Artifact): Record<string, unknown>[] 
     };
 
     for (const field of [decision.question_id, decision.resolves_question_id]) {
-      if (typeof field === 'string' && /^OQ-\d+$/i.test(field.trim())) {
+      if (typeof field === 'string' && /^(?:OUT-)?OQ-\d+$/i.test(field.trim())) {
         addMatch(field);
       }
     }
@@ -224,7 +226,7 @@ export function extractQuestions(artifact: Artifact): Record<string, unknown>[] 
 
     if (matches.length === 0) continue;
 
-    const cleanedTitle = rawTitle.replace(/\s*\([^)]*\bOQ-\d+[^)]*\)\s*$/i, '').trim() || rawTitle;
+    const cleanedTitle = rawTitle.replace(/\s*\([^)]*\b(?:OUT-)?OQ-\d+[^)]*\)\s*$/i, '').trim() || rawTitle;
 
     for (const {oqId, option} of matches) {
       const existing = byId.get(oqId);
@@ -778,6 +780,8 @@ export function SpecificationExplorerView({
     selected.family === 'task-plan' && selected.schemaVersion >= 2 && Array.isArray(selected.data.steps)
       ? selected.data.steps.length
       : 0;
+  const outlineFlowCount =
+    selected.family === 'outline-specification' ? outlineFlowNodeCount(selected) : 0;
 
   const handleOpenPlan = (summary: SpecLifecycleSummary) => {
     setActiveTab('timeline');
@@ -805,7 +809,9 @@ export function SpecificationExplorerView({
     flows:
       selected.family === 'task-plan' && selected.schemaVersion >= 2
         ? stepNodeCount
-        : businessNodeCount + implementationNodeCount,
+        : selected.family === 'outline-specification'
+          ? outlineFlowCount
+          : businessNodeCount + implementationNodeCount,
     requirements: obligations.length,
     questions: questions.length,
     timeline: filteredPlans.reduce((sum, p) => sum + p.phases.reduce((ps, ph) => ps + ph.tasks.length, 0), 0),
@@ -1476,6 +1482,17 @@ export function SpecificationExplorerView({
               navigate={navigate}
               onRead={onRead}
               refresh={refresh}
+            />
+          ) : selected.family === 'outline-specification' && outlineFlowCount > 0 ? (
+            <OutlineFlow
+              workspaceId={w.id}
+              outline={selected}
+              selection={selection}
+              navigate={navigate}
+              onOpenSpecification={specId => {
+                const target = w.specifications.find(a => a.family === 'specification' && a.id === specId);
+                if (target) openRoot(target);
+              }}
             />
           ) : flowSource ? (
             <>
