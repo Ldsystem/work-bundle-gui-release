@@ -60,7 +60,6 @@ export class SocketMcpTransport implements Transport {
     if (this.closed) return;
     this.closed = true;
     this.removeListeners();
-    this.socket.disconnect();
     this.onclose?.();
   }
 }

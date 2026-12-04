@@ -14,7 +14,13 @@ import {
   ShieldAlert,
   Target,
 } from 'lucide-react';
-import {isQuestionResolved, type NodeLinkSummary, type SpecAttributeIndex} from '../../specFlowModel.ts';
+import {isFlowAdvisedOptionObject} from '../../../shared/semantic-flows.ts';
+import {
+  OPTION_TENDENCY_META,
+  isQuestionResolved,
+  type NodeLinkSummary,
+  type SpecAttributeIndex,
+} from '../../specFlowModel.ts';
 import {StructuredValue, formatFieldLabel} from '../StructuredYamlView.tsx';
 import {statusTone} from '../dashboard/display.ts';
 import {Badge, Chip, type Tone} from '../viz/Badge.tsx';
@@ -771,6 +777,7 @@ export function OpenQuestionsTabView({
                           const displayedResolution = resolutionText ?? resolvedFallback;
                           const options = Array.isArray(row.advised_options) ? row.advised_options : [];
                           const hasLongOption = options.some(o => {
+                            if (isFlowAdvisedOptionObject(o)) return true;
                             const txt = asText(o);
                             return txt !== null && txt.length > 75;
                           });
@@ -814,6 +821,40 @@ export function OpenQuestionsTabView({
                                     <div className={hasLongOption ? 'oq-options-list' : 'oq-options-grid'}>
                                       {options.map((opt, optIdx) => {
                                         const letter = String.fromCharCode(65 + (optIdx % 26));
+                                        if (isFlowAdvisedOptionObject(opt)) {
+                                          const tendencyMeta = OPTION_TENDENCY_META[opt.tendency];
+                                          return (
+                                            <div
+                                              key={opt.id ?? optIdx}
+                                              className={`oq-option-card is-typed${opt.recommended ? ' is-recommended' : ''}`}
+                                              data-option-tendency={opt.tendency}
+                                              data-option-recommended={opt.recommended ? 'true' : undefined}
+                                            >
+                                              <span className="oq-option-letter mono" aria-hidden="true">
+                                                {letter}
+                                              </span>
+                                              <div className="oq-option-body">
+                                                <div className="oq-option-head">
+                                                  {opt.id && <Chip mono>{opt.id}</Chip>}
+                                                  <strong className="oq-option-label">{opt.label}</strong>
+                                                  <Badge tone={tendencyMeta.tone} dot>
+                                                    {tendencyMeta.label}
+                                                  </Badge>
+                                                  {opt.recommended && <Badge tone="cyan">Recommended</Badge>}
+                                                </div>
+                                                <p className="oq-option-summary">{opt.summary}</p>
+                                                {opt.tradeoffs && (
+                                                  <div className="oq-option-tradeoffs">
+                                                    <span className="oq-option-tradeoffs-label">
+                                                      Tradeoffs / remaining debt
+                                                    </span>
+                                                    <p className="oq-option-tradeoffs-body">{opt.tradeoffs}</p>
+                                                  </div>
+                                                )}
+                                              </div>
+                                            </div>
+                                          );
+                                        }
                                         const text = asText(opt);
                                         return (
                                           <div key={optIdx} className="oq-option-card">

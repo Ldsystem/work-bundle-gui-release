@@ -13,7 +13,8 @@ import { readCredentials } from '../server/credentials.ts';
 import { taskElapsedEstimate,buildRelationships } from '../server/orchestration.ts';
 import { readRules } from '../server/indexes.ts';
 import { artifact,familyCatalog,specification,task } from './fixtures.ts';
-import { encodeSelection,decodeSelection } from '../shared/navigation.ts';
+import { encodeSelection, decodeSelection, encodeSelectionQuery, decodeSelectionQuery, decodeSelectionFromLocation, PRESENTATION_SECTIONS } from '../shared/navigation.ts';
+import { isFlowAdvisedOptionObject, FLOW_OPTION_TENDENCIES, type FlowAdvisedOption } from '../shared/semantic-flows.ts';
 import { contentLinks } from '../server/references.ts';
 import { presentationInputSchema,presentationDataSchema } from '../shared/presentation.ts';
 import type { Snapshot,Workspace } from '../shared/contracts.ts';
@@ -125,7 +126,7 @@ test('workspace-only presentation selects each exact view without record or stat
  const {facade,workspace}=presentationFixture();workspace.artifacts=[];workspace.specifications=[];workspace.notes=[];workspace.rules=[];workspace.credentials={state:'unavailable',reason:'No public projection',entries:[]};workspace.counts={specifications:null,notes:null,rules:null,credentials:null};
  for(const method of ['listWorkspaces','listRecords','getRecord','getInvocations','getContent'] as const)(facade as any)[method]=()=>{throw new Error('UNEXPECTED_LOOKUP')};
  Object.defineProperty(workspace,'artifacts',{get(){throw new Error('UNEXPECTED_RECORD_SCAN')}});
- for(const view of ['overview','specifications','knowledge','rules','credentials','remote'] as const){const result=await facade.presentDestination('wb-a',view,{},'http://127.0.0.1:4312');assert.equal(result.state,'available');assert.deepEqual(result.data.selection,{workspaceId:'wb-a',workspaceView:view});assert.deepEqual(decodeSelection(new URL(result.data.url).hash),result.data.selection);assert.equal(result.provenance.workspaceId,'wb-a')}
+ for(const view of ['overview','specifications','knowledge','rules','credentials','remote'] as const){const result=await facade.presentDestination('wb-a',view,{},'http://127.0.0.1:4312');assert.equal(result.state,'available');assert.deepEqual(result.data.selection,{workspaceId:'wb-a',workspaceView:view});assert.deepEqual(decodeSelectionQuery(new URL(result.data.url).search),result.data.selection);assert.equal(new URL(result.data.url).hash,'');assert.equal(result.provenance.workspaceId,'wb-a')}
  for(const forbidden of [{recordKey:'a'.repeat(64)},{contentRef:'2'.repeat(32)},{repositoryId:'member'},{modelId:'model-core'}]){await assert.rejects(()=>facade.presentDestination('wb-a','remote',forbidden as any),/TARGET_UNAVAILABLE/)}
  await assert.rejects(()=>facade.presentDestination('wb-b','overview'),/WORKSPACE_UNAVAILABLE/);
 });
@@ -163,4 +164,58 @@ test('closed shared presentation schema and additive opaque selection preserve o
  const input={workspaceId:'wb-a',view:'overview'};assert.deepEqual(presentationInputSchema.parse(input),input);
  for(const value of [{...input,extra:true},{...input,recordKey:old.recordKey,contentRef:old.contentRef},{...input,recordKey:'A'.repeat(64)},{...input,contentRef:'a'.repeat(31)},{...input,view:'dashboard'},{...input,clientId:'../../page'},{...input,workspaceId:'../a'}])assert.equal(presentationInputSchema.safeParse(value).success,false);
  for(const value of [{...old,workspaceView:'dashboard'},{...old,workspaceView:'overview',extra:true},{...old,taskKey:'malformed'}]){assert.equal(decodeSelection('#wb='+encodeURIComponent(JSON.stringify(value))),null);assert.throws(()=>encodeSelection(value as any),/SELECTION_UNAVAILABLE/)}
+ // Canonical query-string carrier (DEC-2) + closed allowlist + legacy #wb= read fallback + retired 'raw' section removal
+ assert.equal((PRESENTATION_SECTIONS as readonly string[]).includes('raw'),false);
+ const qsSelection={workspaceId:'wb-a',workspaceView:'specifications' as const,recordKey:'a'.repeat(64),section:'questions' as const};
+ const qs=encodeSelectionQuery(qsSelection);
+ assert.match(qs,/^\?workspaceId=wb-a&view=specifications&recordKey=a{64}&section=questions$/);
+ assert.deepEqual(decodeSelectionQuery(qs),qsSelection);
+ assert.equal(decodeSelectionQuery(qs+'&ticket=abc'),null,'unknown query keys must be rejected by strict allowlist');
+ assert.equal(decodeSelectionQuery('?workspaceId=wb-a&workspaceId=wb-b&view=overview'),null,'duplicate query keys rejected');
+ assert.equal(decodeSelectionQuery('?workspaceId=wb-a&view=specifications&section=raw'),null,'retired raw section rejected');
+ assert.deepEqual(decodeSelectionFromLocation(qs,''),qsSelection);
+ assert.deepEqual(decodeSelectionFromLocation('',encodeSelection(old)),old);
+ // DEC-7 FlowAdvisedOption runtime guard & tendency union (tradeoffs is string per semantic-flow-v1.schema.json)
+ assert.equal(FLOW_OPTION_TENDENCIES.length,5);
+ const typedOpt:FlowAdvisedOption={id:'opt-1',label:'Fix root cause',tendency:'fundamental',summary:'Eliminate race cleanly',tradeoffs:'More tests',recommended:true};
+ assert.equal(isFlowAdvisedOptionObject(typedOpt),true);
+ assert.equal(isFlowAdvisedOptionObject('Legacy string option'),false);
+ assert.equal(isFlowAdvisedOptionObject({label:'Bad',tendency:'unknown',summary:'No'}),false);
+ assert.equal(isFlowAdvisedOptionObject({label:'Bad tradeoffs',tendency:'fundamental',summary:'Ok',tradeoffs:['array-not-allowed']}),false);
+ assert.equal(isFlowAdvisedOptionObject({label:'Bad recommended',tendency:'fundamental',summary:'Ok',recommended:'yes'}),false);
+ assert.equal(isFlowAdvisedOptionObject({id:'   ',label:'Bad id',tendency:'fundamental',summary:'Ok'}),false);
+});
+
+test('SnapshotReader caches single-workspace snapshots when ttlMs > 0 and observe scopedPresentation strips foreign workspaces and sensitive fields', async () => {
+ const f=await fixture();
+ try{
+  await f.yaml(join(f.a,'.work-bundle/credential-index.yaml'),{schema_version:1,workspace_id:'wb-a',generated_at:'2026-10-11T00:00:00Z',entries:[{id:'cred-1',severity:'low',operation:'read-only',credential_kind:'password_file'}]});
+  const facade=new ObservationFacade({configRoot:f.config,ttlMs:3000});
+  let diskReads=0;
+  const origRead=(facade.reader as any).read.bind(facade.reader);
+  (facade.reader as any).read=(...args:any[])=>{diskReads++;return origRead(...args);};
+  // Warm browser detail observation is reused by browser /api/record & /api/content calls (eliminating quadruple uncached scans)
+  await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'specifications',detail:true});
+  assert.equal(diskReads,1);
+  const [r1,r2]=await Promise.all([facade.snapshot('wb-a',{useScopedCache:true}),facade.snapshot('wb-a',{useScopedCache:true})]);
+  const r3=await facade.snapshot('wb-a',{useScopedCache:true});
+  assert.equal(diskReads,1,'browser record/content lookups must reuse warm detail observation without redundant disk scans');
+  assert.equal(r1.revision,r2.revision);
+  assert.equal(r2.revision,r3.revision);
+  facade.reader.invalidate('wb-a');
+  await Promise.all([facade.snapshot('wb-a',{useScopedCache:true}),facade.snapshot('wb-a',{useScopedCache:true})]);
+  assert.equal(diskReads,2,'invalidation clears cache and parallel browser reads coalesce into one scan');
+
+  // Scoped presentation observation returns ONLY [wb-a], strips credentials/defects/repositories/invocations
+  const scoped=await facade.observe({view:'workspace',workspaceId:'wb-a',operation:'overview'},{scopedWorkspaceId:'wb-a'});
+  assert.deepEqual(scoped.workspaces.map(w=>w.id),['wb-a']);
+  assert.deepEqual(scoped.defects,[]);
+  assert.equal(scoped.remoteStatus,undefined);
+  assert.deepEqual(scoped.workspaces[0].repositories,[]);
+  assert.equal(scoped.workspaces[0].latestCommit,null);
+  assert.deepEqual(scoped.workspaces[0].credentials.entries,[]);
+  assert.equal(scoped.workspaces[0].counts.credentials,null);
+  await assert.rejects(()=>facade.observe({view:'workspace',workspaceId:'wb-b',operation:'overview'},{scopedWorkspaceId:'wb-a'}),/AUTH_REQUIRED/);
+  await assert.rejects(()=>facade.observe({view:'workspace',workspaceId:'wb-a',operation:'credentials'},{scopedWorkspaceId:'wb-a'}),/AUTH_REQUIRED/);
+ }finally{await rm(f.root,{recursive:true,force:true});}
 });

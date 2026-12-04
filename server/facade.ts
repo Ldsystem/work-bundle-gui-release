@@ -11,7 +11,7 @@ import { contentLinks, evidenceLinks, type AdmittedReference } from './reference
 import { buildPlanning,planningLink } from './planning.ts';
 import { readSprintCore } from './sprint-history.ts';
 import { frontmatter } from './safe-read.ts';
-import { encodeSelection, workspaceIdSchema, workspaceViewSchema, type Selection, type WorkspaceView } from '../shared/navigation.ts';
+import { encodeSelection, encodeSelectionQuery, isNonSensitiveView, workspaceIdSchema, workspaceViewSchema, type Selection, type WorkspaceView } from '../shared/navigation.ts';
 import { presentationTargetSchema, type PresentationTarget, type PresentationSelection, type PresentDestination } from '../shared/presentation.ts';
 import {flowQuerySchema,type FlowData,type FlowQuery} from '../shared/semantic-flows.ts';
 import {SemanticFlowReader,computeFlowFreshness,parseBasisRevisions} from './semantic-flows.ts';
@@ -112,9 +112,39 @@ export class ObservationFacade {
    }
   }
  }
- async snapshot(workspaceId?:string):Promise<Snapshot>{const snapshot=await this.reader.snapshot(workspaceId);for(const w of snapshot.workspaces){const admitted=this.admitted(w,snapshot),keys=new Map(admitted.map(a=>[a.path,a.recordKey]));for(const artifact of w.artifacts)artifact.recordKey=keys.get(artifact.path);this.bindLifecycleRecordKeys(w,keys);w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved)}return snapshot}
- async observe(input:BrowserObservation):Promise<Snapshot>{
+ async snapshot(workspaceId?:string,options:{useScopedCache?:boolean}={}):Promise<Snapshot>{const snapshot=await this.reader.snapshot(workspaceId,undefined,options);for(const w of snapshot.workspaces){const admitted=this.admitted(w,snapshot),keys=new Map(admitted.map(a=>[a.path,a.recordKey]));for(const artifact of w.artifacts)artifact.recordKey=keys.get(artifact.path);this.bindLifecycleRecordKeys(w,keys);w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved)}return snapshot}
+ async observe(input:BrowserObservation,options:{scopedWorkspaceId?:string}={}):Promise<Snapshot>{
   const query=browserObservationSchema.parse(input);if(query.view==='workspace')this.grant(query.workspaceId);
+  const scoped=options.scopedWorkspaceId;
+  if(scoped!==undefined){
+   if(query.view!=='workspace'||query.workspaceId!==scoped||!isNonSensitiveView(query.operation))throw new Error('AUTH_REQUIRED');
+   const snapshot=await this.reader.snapshot(scoped,query,{scopedPresentation:true});
+   const scopedWorkspaces=snapshot.workspaces.filter(w=>w.id===scoped).map(w=>{
+    if(w.projection==='detail'||w.projection==='agenda'){
+     const admitted=this.admitted(w,snapshot,true),keys=new Map(admitted.map(a=>[a.path,a.recordKey]));
+     for(const a of w.artifacts)a.recordKey=keys.get(a.path);
+     this.bindLifecycleRecordKeys(w,keys);
+     w.planning=buildPlanning(w.id,this.reader.catalogFor(snapshot),w.artifacts,w.notes,w.relationships,admitted,w.unresolved);
+    }
+    const sanitized:Workspace={
+     ...w,
+     repositories:[],
+     latestCommit:null,
+     remoteStatus:undefined,
+     credentials:{state:'unavailable',reason:'Full console sign-in required',entries:[]},
+     counts:{...w.counts,credentials:null},
+    };
+    return sanitized;
+   });
+   return {
+    ...snapshot,
+    request:query,
+    workspaces:scopedWorkspaces,
+    defects:[],
+    invocations:unloadedInvocations(),
+    remoteStatus:undefined,
+   };
+  }
   const snapshot=await this.reader.snapshot(undefined,query);
   for(const w of snapshot.workspaces)if(w.projection==='detail'||w.projection==='agenda'){
    const admitted=this.admitted(w,snapshot),keys=new Map(admitted.map(a=>[a.path,a.recordKey]));for(const a of w.artifacts)a.recordKey=keys.get(a.path);
@@ -124,7 +154,7 @@ export class ObservationFacade {
   snapshot.request=query;return snapshot;
  }
  private grant(id:string){if(!workspaceIdSchema.safeParse(id).success||this.allowed&&!this.allowed.has(id))throw new Error('WORKSPACE_UNAVAILABLE')}
- private async workspace(id:string,metadataOnly=false){this.grant(id);const snapshot=metadataOnly?await this.reader.snapshot(id,'registry'):await this.snapshot(id);const workspace=snapshot.workspaces.find(w=>w.id===id);if(!workspace?.available)throw new Error('WORKSPACE_UNAVAILABLE');return {snapshot,workspace}}
+ private async workspace(id:string,metadataOnly=false,useScopedCache=false){this.grant(id);const snapshot=metadataOnly?await this.reader.snapshot(id,'registry'):await this.snapshot(id,useScopedCache?{useScopedCache:true}:{});const workspace=snapshot.workspaces.find(w=>w.id===id);if(!workspace?.available)throw new Error('WORKSPACE_UNAVAILABLE');return {snapshot,workspace}}
  private envelope<T>(data:T,provenance:Record<string,unknown>,state:Observation<T>['state']='available',reason?:string):Observation<T>{return {state,provenance,...(reason?{reason}:{}),data}}
  private paginate<T>(items:T[],scope:string,page:BoundedPage={},max=100,defaultLimit=25):Page<T>{const limit=integer(page.limit,defaultLimit,1,max);let offset=0;if(page.cursor!==undefined){if(typeof page.cursor!=='string'||page.cursor.length>512)throw new Error('CURSOR_UNAVAILABLE');const bound=this.cursors.get(page.cursor);if(!bound||bound.scope!==scope)throw new Error('CURSOR_UNAVAILABLE');offset=bound.offset}let nextCursor:string|null=null;if(offset+limit<items.length){nextCursor=randomBytes(24).toString('hex');if(this.cursors.size>=1000)this.cursors.delete(this.cursors.keys().next().value!);this.cursors.set(nextCursor,{scope,offset:offset+limit})}return {items:items.slice(offset,offset+limit),nextCursor}}
  private rows(workspace:Workspace,snapshot:Snapshot):Row[]{
@@ -151,10 +181,10 @@ export class ObservationFacade {
   for(const c of workspace.credentials.entries)add('credentials',String(c.id),String(c.id),String(c.id),'workspace',c);
   return rows.sort((a,b)=>a.summary.recordKey.localeCompare(b.summary.recordKey));
  }
- private admitted(workspace:Workspace,snapshot:Snapshot):AdmittedReference[]{const paths=new Map<string,AdmittedReference>();for(const row of this.rows(workspace,snapshot)){if(row.summary.path&&row.summary.contentRef){const previous=paths.get(row.summary.path);if(!previous||row.summary.collection!=='specifications')paths.set(row.summary.path,{path:row.summary.path,contentRef:row.summary.contentRef,recordKey:row.summary.recordKey})}}for(const a of workspace.artifacts)for(const ref of a.references)if(ref.contentRef&&!paths.has(ref.label))paths.set(ref.label,{path:ref.label,contentRef:ref.contentRef});return [...paths.values()]}
- private links(content:Content,ref:string,workspace:Workspace,snapshot:Snapshot){
+ private admitted(workspace:Workspace,snapshot:Snapshot,excludeSensitive=false):AdmittedReference[]{const paths=new Map<string,AdmittedReference>();for(const row of this.rows(workspace,snapshot)){if(excludeSensitive&&(row.summary.collection==='defects'||row.summary.collection==='credentials'))continue;if(row.summary.path&&row.summary.contentRef){const previous=paths.get(row.summary.path);if(!previous||row.summary.collection!=='specifications')paths.set(row.summary.path,{path:row.summary.path,contentRef:row.summary.contentRef,recordKey:row.summary.recordKey})}}for(const a of workspace.artifacts)for(const ref of a.references)if(ref.contentRef&&!paths.has(ref.label))paths.set(ref.label,{path:ref.label,contentRef:ref.contentRef});return [...paths.values()]}
+ private links(content:Content,ref:string,workspace:Workspace,snapshot:Snapshot,excludeSensitive=false){
   const store=this.reader.storeFor(snapshot),source=store.location(ref);if(!source)return [];
-  const admitted=this.admitted(workspace,snapshot);
+  const admitted=this.admitted(workspace,snapshot,excludeSensitive);
   const targets=admitted.flatMap(a=>{const location=a.contentRef?store.location(a.contentRef):undefined;return location?.root===source.root?[{...a,path:location.path}]:[]});
   const links=contentLinks(content.text,source.path,workspace.id,targets);if(content.kind!=='note'){const a=workspace.artifacts.find(a=>a.contentRef===ref);if(a&&['agenda','sprint'].includes(a.family)){const p=workspace.planning;const record=[...(p?.agendas??[]),...(p?.sprints??[])].find(r=>r.artifact.path===a.path);return [...links,...[...(record?.links??[]),...(record?.members??[])].map(l=>({label:l.reference.type+':'+l.reference.id,workspaceId:workspace.id,contentRef:l.contentRef,recordKey:l.recordKey,reason:l.reason}))]}return links;}
   let metadata:Record<string,unknown>;try{metadata=frontmatter(content.text).data}catch{return [...links,{label:'Evidence',workspaceId:workspace.id,reason:'Invalid note metadata'}]}
@@ -165,7 +195,7 @@ export class ObservationFacade {
   return [...links,...evidenceLinks(metadata,workspace.id,this.reader.catalogFor(snapshot),workspace.artifacts,workspace.notes,admitted,[...files.values()])];
  }
  private planningContent(ref:string,workspace:Workspace){const a=workspace.artifacts.find(a=>a.contentRef===ref&&['agenda','sprint'].includes(a.family));return a?{description:String(a.data.description??a.data.goal??''),metadata:a.data}: {}}
- private ensureContent(workspace:Workspace,snapshot:Snapshot,ref:string){if(!/^[a-f0-9]{32}$/.test(ref)||!this.admitted(workspace,snapshot).some(a=>a.contentRef===ref))throw new Error('CONTENT_UNAVAILABLE')}
+ private ensureContent(workspace:Workspace,snapshot:Snapshot,ref:string,excludeSensitive=false){if(!/^[a-f0-9]{32}$/.test(ref)||!this.admitted(workspace,snapshot,excludeSensitive).some(a=>a.contentRef===ref))throw new Error('CONTENT_UNAVAILABLE')}
  async listWorkspaces(page:BoundedPage={}){const snapshot=await this.snapshot();const items=snapshot.workspaces.map(w=>({workspaceId:w.id,slug:w.slug,state:w.available?'available':'unavailable',reason:w.reason,counts:w.counts}));return this.envelope(this.paginate(items,'workspaces:'+snapshot.revision,page),{source:'registered-device-bindings',capturedAt:snapshot.capturedAt},items.length?'available':'empty')}
  async getSprintPolicy(workspaceId:string,signal?:AbortSignal):Promise<Observation<SprintPolicy>> {
   const {snapshot}=await this.workspace(workspaceId,true),root=this.reader.workspaceRoot(workspaceId,snapshot),toolkit=this.reader.toolkitFor(snapshot);if(!root||!toolkit)throw new Error('SPRINT_READ_UNAVAILABLE');
@@ -205,11 +235,11 @@ export class ObservationFacade {
   return this.envelope(data,{workspaceId,source:'core-sprint-history',ordering:'recorded-sequence-ascending'},data.entries.length?'available':'empty');
  }
  async listRecords(workspaceId:string,collection:RecordCollection,page:BoundedPage&{family?:string}={}){const {snapshot,workspace}=await this.workspace(workspaceId);if(!['specifications','artifacts','notes','rules','defects','credentials'].includes(collection))throw new Error('COLLECTION_UNAVAILABLE');if(page.family!==undefined&&(collection!=='artifacts'||!snapshot.contracts.families.some(f=>f.family===page.family)))throw new Error('FAMILY_UNAVAILABLE');const items=this.rows(workspace,snapshot).filter(r=>r.summary.collection===collection&&(page.family===undefined||r.summary.family===page.family)).map(r=>r.summary);const unavailable=collection==='credentials'&&workspace.credentials.state==='unavailable'||collection==='rules'&&workspace.counts.rules===null||collection==='notes'&&workspace.counts.notes===null||collection==='defects'&&snapshot.diagnostics.some(d=>d.code==='DEFECT_INDEX_UNAVAILABLE');return this.envelope(this.paginate(items,JSON.stringify([workspaceId,collection,page.family,snapshot.revision]),page),{workspaceId,collection,source:collection==='defects'?'global':'canonical-derived-observation',generatedAt:collection==='credentials'?workspace.credentials.generatedAt:undefined},unavailable?'unavailable':items.length?'available':'empty',unavailable?'Projection unavailable':undefined)}
- async getRecord(workspaceId:string,recordKey:string){const {snapshot,workspace}=await this.workspace(workspaceId);if(!/^[a-f0-9]{64}$/.test(recordKey))throw new Error('RECORD_UNAVAILABLE');const rows=this.rows(workspace,snapshot),row=rows.find(r=>r.summary.recordKey===recordKey);if(!row)throw new Error('RECORD_UNAVAILABLE');const keys=new Map(rows.filter(r=>r.summary.collection==='artifacts').map(r=>[r.summary.path,r.summary.recordKey]));const path=row.summary.path;const relationships=workspace.relationships.filter(r=>r.source===path||r.target===path).map(r=>({...r,sourceKey:keys.get(r.source),targetKey:keys.get(r.target)}));const unresolved=workspace.unresolved.filter(r=>r.source===path);const task=workspace.timelines.flatMap(p=>p.phases.flatMap(ph=>ph.tasks)).find(t=>t.path===path);return this.envelope({record:row.summary,detail:row.detail,...(['agenda','sprint'].includes(row.summary.family??'')?{planning:[...(workspace.planning?.agendas??[]),...(workspace.planning?.sprints??[])].find(r=>r.artifact.path===path)}:{}),relationships:this.paginate(relationships,recordKey+':relations:'+snapshot.revision),unresolved:this.paginate(unresolved,recordKey+':unresolved:'+snapshot.revision),...(task?{categories:task.categories.map(category=>({kind:category.kind,items:this.paginate(category.items,recordKey+':category:'+category.kind+':'+snapshot.revision)})),elapsedEstimate:task.elapsedEstimate,timing:task.timing}:{})},{workspaceId,sourceScope:row.summary.sourceScope,collection:row.summary.collection,...(row.summary.collection==='credentials'?{generatedAt:workspace.credentials.generatedAt,source:'explicit-public-credential-index',schemaVersion:1,countMeaning:'exported-entries'}:{})})}
+ async getRecord(workspaceId:string,recordKey:string,options:{useScopedCache?:boolean}={}){const {snapshot,workspace}=await this.workspace(workspaceId,false,options.useScopedCache===true);if(!/^[a-f0-9]{64}$/.test(recordKey))throw new Error('RECORD_UNAVAILABLE');const rows=this.rows(workspace,snapshot),row=rows.find(r=>r.summary.recordKey===recordKey);if(!row)throw new Error('RECORD_UNAVAILABLE');const keys=new Map(rows.filter(r=>r.summary.collection==='artifacts').map(r=>[r.summary.path,r.summary.recordKey]));const path=row.summary.path;const relationships=workspace.relationships.filter(r=>r.source===path||r.target===path).map(r=>({...r,sourceKey:keys.get(r.source),targetKey:keys.get(r.target)}));const unresolved=workspace.unresolved.filter(r=>r.source===path);const task=workspace.timelines.flatMap(p=>p.phases.flatMap(ph=>ph.tasks)).find(t=>t.path===path);return this.envelope({record:row.summary,detail:row.detail,...(['agenda','sprint'].includes(row.summary.family??'')?{planning:[...(workspace.planning?.agendas??[]),...(workspace.planning?.sprints??[])].find(r=>r.artifact.path===path)}:{}),relationships:this.paginate(relationships,recordKey+':relations:'+snapshot.revision),unresolved:this.paginate(unresolved,recordKey+':unresolved:'+snapshot.revision),...(task?{categories:task.categories.map(category=>({kind:category.kind,items:this.paginate(category.items,recordKey+':category:'+category.kind+':'+snapshot.revision)})),elapsedEstimate:task.elapsedEstimate,timing:task.timing}:{})},{workspaceId,sourceScope:row.summary.sourceScope,collection:row.summary.collection,...(row.summary.collection==='credentials'?{generatedAt:workspace.credentials.generatedAt,source:'explicit-public-credential-index',schemaVersion:1,countMeaning:'exported-entries'}:{})})}
  async getInvocations(workspaceId:string,section:'frequency'|'latency'|'failures',page:BoundedPage={},range?:InvocationRange){const applied=range===undefined?null:invocationRange(range.from,range.to);const {snapshot,workspace}=await this.workspace(workspaceId,true);if(!['frequency','latency','failures'].includes(section))throw new Error('SECTION_UNAVAILABLE');const root=this.reader.workspaceRoot(workspaceId,snapshot);const data=root?await readInvocations(this.reader.configRoot,root,applied??undefined):{...emptyInvocations('Device binding unavailable','Selected-workspace retained rows only'),range:applied};const items=data[section];return this.envelope(this.paginate(items as unknown[],JSON.stringify([workspace.id,'invocations',section,applied,snapshot.revision,data]),page),{workspaceId,scope:'selected-workspace-retained-rows',retainedCount:data.frequency.reduce((sum,row)=>sum+row.count,0),window:data.window,range:applied,overall:data.overall,aggregation:data.aggregation},data.state==='unavailable'?'unavailable':items.length?'available':'empty',data.reason)}
  /** Global rows for the browser dashboard's range-scoped latency; restricted readers get the same unloaded value as the snapshot. */
  async browserInvocations(range:InvocationRange,signal?:AbortSignal):Promise<Invocations>{const applied=invocationRange(range.from,range.to);return this.reader.globalInvocations?readInvocations(this.reader.configRoot,undefined,applied,signal):{...unloadedInvocations(),range:applied}}
- async browserContent(contentRef:string,workspaceId?:string):Promise<Content>{let snapshot:Snapshot,workspace:Workspace|undefined;if(workspaceId!==undefined){const selected=await this.workspace(workspaceId);snapshot=selected.snapshot;workspace=selected.workspace}else{snapshot=await this.snapshot();workspace=snapshot.workspaces.find(w=>this.admitted(w,snapshot).some(a=>a.contentRef===contentRef))}if(!workspace)throw new Error('CONTENT_UNAVAILABLE');this.grant(workspace.id);this.ensureContent(workspace,snapshot,contentRef);const content=await this.reader.storeFor(snapshot).get(contentRef);return {...content,...this.planningContent(contentRef,workspace),links:this.links(content,contentRef,workspace,snapshot)}}
+ async browserContent(contentRef:string,workspaceId?:string,options:{excludeSensitive?:boolean;useScopedCache?:boolean}={}):Promise<Content>{const excludeSensitive=options.excludeSensitive===true;let snapshot:Snapshot,workspace:Workspace|undefined;if(workspaceId!==undefined){const selected=await this.workspace(workspaceId,false,options.useScopedCache===true);snapshot=selected.snapshot;workspace=selected.workspace}else{if(excludeSensitive)throw new Error('AUTH_REQUIRED');snapshot=await this.snapshot();workspace=snapshot.workspaces.find(w=>this.admitted(w,snapshot).some(a=>a.contentRef===contentRef))}if(!workspace)throw new Error('CONTENT_UNAVAILABLE');this.grant(workspace.id);this.ensureContent(workspace,snapshot,contentRef,excludeSensitive);const content=await this.reader.storeFor(snapshot).get(contentRef);return {...content,...this.planningContent(contentRef,workspace),links:this.links(content,contentRef,workspace,snapshot,excludeSensitive)}}
  async getContent(workspaceId:string,contentRef:string,page:TextPage={}){const {snapshot,workspace}=await this.workspace(workspaceId);this.ensureContent(workspace,snapshot,contentRef);const content=await this.reader.storeFor(snapshot).get(contentRef);const offset=integer(page.offset,0,0,Number.MAX_SAFE_INTEGER),maxChars=integer(page.maxChars,16384,1,65536);return this.envelope({...content,...this.planningContent(contentRef,workspace),text:content.text.slice(offset,offset+maxChars),totalChars:content.text.length,nextOffset:offset+maxChars<content.text.length?offset+maxChars:null,links:this.links(content,contentRef,workspace,snapshot)},{workspaceId,source:'admitted-content'})}
  async browserGit(contentRef:string,query:GitQuery,workspaceId?:string){const snapshot=workspaceId?(await this.workspace(workspaceId)).snapshot:await this.snapshot();const workspace=snapshot.workspaces.find(w=>this.admitted(w,snapshot).some(a=>a.contentRef===contentRef));if(!workspace)throw new Error('HISTORY_UNAVAILABLE');this.ensureContent(workspace,snapshot,contentRef);const file=this.reader.storeFor(snapshot).project(contentRef);return query.operation==='history'?readHistory(file):query.operation==='revision'?readRevision(file,query.commit??''):readDiff(file,query.from??'',query.to??'')}
  async getGit(workspaceId:string,contentRef:string,query:GitQuery){const {snapshot,workspace}=await this.workspace(workspaceId);this.ensureContent(workspace,snapshot,contentRef);const file=this.reader.storeFor(snapshot).project(contentRef),provenance={workspaceId,source:'exact-member-file',repositoryId:file.repositoryId};if(query.operation==='history'){if(query.commit!==undefined||query.from!==undefined||query.to!==undefined||query.offset!==undefined||query.maxChars!==undefined)throw new Error('INVALID_GIT_QUERY');const history=await readHistory(file);return this.envelope({...history,commits:this.paginate(history.commits,JSON.stringify([workspaceId,contentRef,history]),query,50,20)},provenance,history.state,history.reason)}if(!['revision','diff'].includes(query.operation)||query.cursor!==undefined||query.limit!==undefined)throw new Error('INVALID_GIT_QUERY');const sha=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);if(query.operation==='revision'?(!sha(query.commit)||query.from!==undefined||query.to!==undefined):(!sha(query.from)||!sha(query.to)||query.commit!==undefined))throw new Error('INVALID_GIT_QUERY');const offset=integer(query.offset,0,0,Number.MAX_SAFE_INTEGER),maxChars=integer(query.maxChars,16384,1,65536);if(query.operation==='revision'){const r=await readRevision(file,query.commit!);const text=r.text??'';return this.envelope({...r,text:r.text===null?null:text.slice(offset,offset+maxChars),totalChars:text.length,nextOffset:offset+maxChars<text.length?offset+maxChars:null},provenance,r.state,r.reason)}const d=await readDiff(file,query.from!,query.to!),length=Math.max(d.original?.length??0,d.modified?.length??0);return this.envelope({...d,original:d.original?.slice(offset,offset+maxChars)??null,modified:d.modified?.slice(offset,offset+maxChars)??null,totalChars:length,nextOffset:offset+maxChars<length?offset+maxChars:null},provenance,d.state,d.reason)}
@@ -238,13 +268,13 @@ export class ObservationFacade {
   if(view==='remote'){
    if(selection.recordKey||selection.contentRef||selection.repositoryId||selection.itemKey||selection.commit||selection.path||selection.modelId||selection.nodeId||selection.flowView)throw new Error('TARGET_UNAVAILABLE');
    await this.workspace(workspaceId,true);signal?.throwIfAborted();
-   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+   return this.envelope({url:localOrigin+'/'+encodeSelectionQuery(selection),selection},{workspaceId,source:'authenticated-local-gui'});
   }
   if(view==='flows'){
    if(selection.recordKey||selection.contentRef)throw Error('TARGET_UNAVAILABLE');
    if(selection.modelId){const result=await this.getFlow({workspaceId,sourceKind:'semantic-model',sourceId:selection.modelId,view:'model',operation:selection.nodeId?'detail':'roots',...(selection.nodeId?{nodeId:selection.nodeId}:{})},signal);if(result.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}
    else await this.workspace(workspaceId,true);
-   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+   return this.envelope({url:localOrigin+'/'+encodeSelectionQuery(selection),selection},{workspaceId,source:'authenticated-local-gui'});
   }
   if(view==='repository'){
    if(selection.recordKey||selection.contentRef)throw new Error('TARGET_UNAVAILABLE');
@@ -257,12 +287,12 @@ export class ObservationFacade {
      const admitted=await this.repositories.read(query,context,signal);if(admitted.state==='unavailable')throw new Error('TARGET_UNAVAILABLE');
     }
    }
-   signal?.throwIfAborted();return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+   signal?.throwIfAborted();return this.envelope({url:localOrigin+'/'+encodeSelectionQuery(selection),selection},{workspaceId,source:'authenticated-local-gui'});
   }
   if(selection.repositoryId||selection.itemKey||selection.commit||selection.path)throw new Error('TARGET_UNAVAILABLE');
   if(!selection.recordKey&&!selection.contentRef){
    await this.workspace(workspaceId,true);signal?.throwIfAborted();
-   return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+   return this.envelope({url:localOrigin+'/'+encodeSelectionQuery(selection),selection},{workspaceId,source:'authenticated-local-gui'});
   }
   const {snapshot,workspace}=await this.workspace(workspaceId);
   if(selection.recordKey){
@@ -271,6 +301,6 @@ export class ObservationFacade {
    if((['agenda','sprint'].includes(row.summary.family??'')?'agenda':views[row.summary.collection])!==view)throw new Error('VIEW_UNAVAILABLE');
    if(selection.flowView){if(row.summary.family!=='specification')throw Error('TARGET_UNAVAILABLE');const result=await this.getFlow({workspaceId,sourceKind:'specification',sourceId:row.summary.id,view:selection.flowView,operation:selection.nodeId?'detail':'roots',...(selection.nodeId?{nodeId:selection.nodeId}:{})},signal);if(result.state==='unavailable')throw Error('TARGET_UNAVAILABLE');}
   }else if(selection.contentRef)this.ensureContent(workspace,snapshot,selection.contentRef);
-  return this.envelope({url:localOrigin+'/'+encodeSelection(selection),selection},{workspaceId,source:'authenticated-local-gui'});
+  return this.envelope({url:localOrigin+'/'+encodeSelectionQuery(selection),selection},{workspaceId,source:'authenticated-local-gui'});
  }
 }

@@ -80,6 +80,8 @@ function assertContinueReminder(parsed: Record<string, unknown>): void {
   assert.match(reason, /channelMode:\s*"auto"/);
   assert.match(reason, /wb_gui_ensure_runtime/);
   assert.match(reason, /CHANNEL_NOT_OPEN/);
+  assert.match(reason, /\/p\/:channelId\?\.\.\./);
+  assert.doesNotMatch(reason, /#wb=/);
   assert.match(reason, /unavailable/i);
   assert.match(reason, /without retrying/i);
   assert.doesNotMatch(reason, /wb_gui_open_presentation_pane|channelMode:\s*"pane"|AUTO_PRESENT_GRANT_REQUIRED|PAGE_HANDLE_REQUIRED/);
@@ -261,6 +263,35 @@ test('Stop returns decision: "" on transcript turns with read-only orch.py, prio
     );
     assert.deepEqual(
       runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: presentedViaMcpTool })).parsed,
+      { decision: '' },
+    );
+
+    const presentedViaCustomAlias = join(dir, 'presented-custom-alias.jsonl');
+    await writeFile(
+      presentedViaCustomAlias,
+      jsonl([
+        { step_index: 1, type: 'USER_INPUT', content: 'Finalize spec' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify('uv run --python 3.13 --script scripts/orch.py write-spec --id spec-2') } },
+          ],
+        },
+        {
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: { ServerName: JSON.stringify('custom-work-bundle-gui'), ToolName: JSON.stringify('wb_gui_present'), Arguments: '{}' },
+            },
+          ],
+        },
+      ]),
+    );
+    assert.deepEqual(
+      runHook(JSON.stringify({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false, transcriptPath: presentedViaCustomAlias })).parsed,
       { decision: '' },
     );
 

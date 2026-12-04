@@ -5,23 +5,33 @@ import { rmSync,lstatSync,writeFileSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { io } from 'socket.io-client';
 import { createApp } from '../server/index.ts';
+import { SESSION_SLIDING_TTL_MS } from '../server/auth.ts';
+import { CHANNEL_IDLE_TTL_MS, OWNER_LEASE_MS } from '../server/interaction.ts';
 import { createPresentationPublisher,createInteractionClient,PUBLISH_PATH,CHANNEL_PATH } from '../server/presentation.ts';
 import { BrowserToolDispatcher } from '../libraries/browser-tool-dispatcher.ts';
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { presentationSelectionSchema,presentationDeliverySchema } from '../shared/presentation.ts';
-import { encodeSelection,decodeSelection,PRESENTATION_SECTIONS } from '../shared/navigation.ts';
+import { CHANNEL_BOOT_PROOF_META } from '../shared/interaction.ts';
+import { encodeSelection,decodeSelection,encodeSelectionQuery,decodeSelectionQuery,PRESENTATION_SECTIONS } from '../shared/navigation.ts';
 import { connectPresentationPage,resolvePresentation } from '../src/presentation.ts';
 import { readSelection,selectionHash,initialSelection } from '../src/state.ts';
 import { InteractionStatus } from '../src/components/InteractionStatus.tsx';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-async function fixture(){const root=privateFixtureDirectory('wb-present-');let now=100;const stateRoot=join(root,'private');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:stateRoot,clock:()=>now});await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;let resolutions=0;
- app.facade.presentDestination=async(workspaceId,view,target)=>{resolutions++;const selection={workspaceId,workspaceView:view,...(target?.section?{section:target.section}:{})};return {state:'available',provenance:{workspaceId,source:'authenticated-local-gui'},data:{url:origin+'/'+encodeSelection(selection),selection}}};
- const destination={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:origin+'/#selection',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}}};const owner=createInteractionClient(stateRoot,origin);let defaultHandle:string|undefined;const publish:ReturnType<typeof createPresentationPublisher>=(input,...rest)=>owner.publish({...input,...(!('clientId' in input)&&!input.pageHandle&&defaultHandle?{pageHandle:defaultHandle}:{})},...rest);const pages:Array<{dispatcher:BrowserToolDispatcher;socket:ReturnType<typeof io>}>=[];
+async function fixture(opts:{reloadGraceMs?:number}={}){const root=privateFixtureDirectory('wb-present-');let now=100;const stateRoot=join(root,'private');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:stateRoot,clock:()=>now,reloadGraceMs:opts.reloadGraceMs??120});await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;let resolutions=0;
+ app.facade.presentDestination=async(workspaceId,view,target)=>{resolutions++;const selection={workspaceId,workspaceView:view,...(target?.section?{section:target.section}:{})};return {state:'available',provenance:{workspaceId,source:'authenticated-local-gui'},data:{url:origin+'/'+encodeSelectionQuery(selection),selection}}};
+ const destination={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:origin+'/?workspaceId=wb-a&view=overview',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}}};let clientNowOffset=0;const owner=createInteractionClient(stateRoot,origin,'fixture-instance',{now:()=>Date.now()+clientNowOffset});let defaultHandle:string|undefined;const publish:ReturnType<typeof createPresentationPublisher>=(input,...rest)=>owner.publish({...input,...(!('clientId' in input)&&!input.pageHandle&&defaultHandle?{pageHandle:defaultHandle}:{})},...rest);const pages:Array<{dispatcher:BrowserToolDispatcher;socket:ReturnType<typeof io>}>=[];
  async function page(handler:(selection:any,context:any)=>Promise<any>|any=()=>({status:'applied'}),pair=true){const socket=io(origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:origin,Cookie:'wb_session='+token}});const dispatcher=new BrowserToolDispatcher({name:'test-page',version:'1'});dispatcher.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async (selection,context)=>{const delivery=await handler(selection,context);return {content:[{type:'text',text:delivery.status}],structuredContent:delivery}});await dispatcher.connect(new SocketMcpTransport(socket));const document=new Promise<any>(resolve=>socket.once('interaction:document',resolve));const ready=new Promise<string>((resolve,reject)=>{socket.once('presentation:ready',({clientId})=>resolve(clientId));socket.once('connect_error',reject)});socket.on('connect',()=>socket.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'overview'}));socket.connect();const clientId=await ready;pages.push({dispatcher,socket});await new Promise(r=>setTimeout(r,40));const doc=await document;let pageHandle:string|undefined;if(pair){const request=await owner.call({operation:'prepare',reference:doc.reference,workspaceId:'wb-a'});const proof=await socket.timeout(1000).emitWithAck('interaction:prepare',{context:doc.context,requestRef:request.requestRef});await socket.timeout(1000).emitWithAck('interaction:approve',{context:doc.context,requestRef:request.requestRef,challenge:proof.challenge,approved:true});const status=await owner.call({operation:'status',requestRef:request.requestRef});pageHandle=status.page.pageHandle;defaultHandle??=pageHandle;}return {clientId,socket,pageHandle,doc}}
  let appClosed=false;const closeApp=async()=>{if(!appClosed){appClosed=true;await app.close()}};
- return {app,closeApp,origin,token,stateRoot,destination,publish,page,owner,resolutions:()=>resolutions,expire:()=>{now+=8*60*60*1000},close:async()=>{await owner.close();for(const page of pages)await page.dispatcher.dispose();await closeApp();rmSync(root,{recursive:true,force:true})}};
+ return {app,closeApp,origin,token,stateRoot,destination,publish,page,owner,resolutions:()=>resolutions,advance:(ms:number)=>{now+=ms},advanceClient:(ms:number)=>{clientNowOffset+=ms},expire:()=>{now+=SESSION_SLIDING_TTL_MS},close:async()=>{await owner.close();for(const p of pages){p.socket.disconnect();await p.dispatcher.dispose();}await closeApp();rmSync(root,{recursive:true,force:true})}};
+}
+
+async function fetchChannelBootProof(origin:string,channelId:string,cookie?:string):Promise<{res:Response;html:string;bootProof:string|null}>{
+ const res=await fetch(`${origin}/p/${channelId}`,cookie?{headers:{Cookie:cookie}}:undefined);
+ const html=await res.text();
+ const match=new RegExp(`<meta\\s+name="${CHANNEL_BOOT_PROOF_META}"\\s+content="([a-f0-9]{64})"`).exec(html);
+ return {res,html,bootProof:match?match[1]:null};
 }
 
 test('native prepare reaches the real page listener and prompts without browser execution; approval remains separate',async()=>{
@@ -232,7 +242,7 @@ test('workspace:invalidated broadcasts debounced notifications ONLY to authentic
   assert.equal(eventsB.length,3,'remaining authenticated socket still receives invalidations');
 
   // 4. Session expiry blocks socket B even before sweep fires
-  now+=9*60*60*1000;
+  now+=SESSION_SLIDING_TTL_MS+1000;
   write(join(ws,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringifyYaml({...specification('spec-one'),title:'After Expiry'})+'---\n# Spec\n');
   await new Promise(r=>setTimeout(r,450));
   assert.equal(eventsB.length,3,'expired-session socket must receive zero further invalidations');
@@ -244,134 +254,337 @@ test('workspace:invalidated broadcasts debounced notifications ONLY to authentic
  }
 });
 
-test('dedicated /p/:channelId auto-connects over wb_session, protects ordinary / tabs, survives reload, and permanently revokes on Disconnect or logout',async()=>{
- const f=await fixture();
- const connections:Awaited<ReturnType<typeof connectPresentationPage>>[]=[];
+test('dedicated /p/:channelId enforces reconnect-safe route-boot custody, canonical query URLs, single-tab custody + fast-reload grace + takeover, single-round-trip CHANNEL_REVOKED replacement, and permanent revocation',async()=>{
+ const f=await fixture({reloadGraceMs:120});
  const extraSockets:Array<ReturnType<typeof io>>=[];
+ const dispatchers:BrowserToolDispatcher[]=[];
  try{
   // 1. Browser session alone cannot allocate a publisher channel (403 PUBLISHER_DENIED)
-  const unauthAlloc=await fetch(f.origin+CHANNEL_PATH,{method:'POST',headers:{'Content-Type':'application/json',Cookie:'wb_session='+f.token},body:'{}'});
+  const unauthAlloc=await fetch(f.origin+CHANNEL_PATH,{method:'POST',headers:{'Content-Type':'application/json',Cookie:'wb_session='+f.token},body:JSON.stringify({workspaceId:'wb-a'})});
   assert.equal(unauthAlloc.status,403);
 
-  // 2. First auto publish allocates opaque 32-hex channel and returns CHANNEL_NOT_OPEN with exact /p/:channelId#wb=... URL (including section anchor!)
-  const firstDest={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelection({workspaceId:'wb-a',workspaceView:'specifications',section:'requirements'}),selection:{workspaceId:'wb-a',workspaceView:'specifications' as const,section:'requirements' as const}}};
+  // 2. First auto publish allocates opaque 32-hex channel and returns CHANNEL_NOT_OPEN with canonical /p/:channelId?<allowlisted-qs>&ticket=... (non-sensitive view)
+  const firstSel={workspaceId:'wb-a',workspaceView:'specifications' as const,section:'requirements' as const};
+  const firstDest={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelectionQuery(firstSel),selection:firstSel}};
   const notOpen=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'requirements',channelMode:'auto'},firstDest);
   assert.deepEqual(notOpen.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
-  const channel=f.owner.activeChannel()!;
+  const channel=f.owner.activeChannel('wb-a')!;
   assert.ok(channel&&/^[a-f0-9]{32}$/.test(channel.channelId));
-  assert.equal(new URL(notOpen.data.url).pathname,'/p/'+channel.channelId);
-  assert.equal(decodeSelection(new URL(notOpen.data.url).hash)?.section,'requirements');
+  assert.equal(channel.workspaceId,'wb-a');
+  const firstUrl=new URL(notOpen.data.url);
+  assert.equal(firstUrl.pathname,'/p/'+channel.channelId);
+  assert.equal(firstUrl.hash,'');
+  assert.ok(firstUrl.searchParams.get('ticket'),'non-sensitive view mints ~60s single-use ticket');
+  const strippedParams=new URLSearchParams(firstUrl.searchParams);strippedParams.delete('ticket');
+  assert.deepEqual(decodeSelectionQuery(strippedParams),firstSel);
 
-  // 3. GET /p/:channelId serves SPA HTML (even before login so ordinary login preserves pathname + hash); invalid /p/* returns 404
-  const spaRes=await fetch(f.origin+'/p/'+channel.channelId);
-  assert.equal(spaRes.status,200);
-  assert.match(spaRes.headers.get('content-type')??'',/text\/html/);
-  assert.equal(spaRes.headers.get('cache-control'),'no-store');
+  // 3. GET / NEVER emits route-boot custody proof; GET /p/:channelId emits <meta name="wb-channel-proof">, Cache-Control: no-store, Referrer-Policy: no-referrer
+  const rootHtml=await (await fetch(f.origin+'/')).text();
+  assert.equal(rootHtml.includes(CHANNEL_BOOT_PROOF_META),false,'GET / must never emit route-boot custody proof');
+  const boot=await fetchChannelBootProof(f.origin,channel.channelId);
+  assert.equal(boot.res.status,200);
+  assert.match(boot.res.headers.get('content-type')??'',/text\/html/);
+  assert.equal(boot.res.headers.get('cache-control'),'no-store');
+  assert.equal(boot.res.headers.get('referrer-policy'),'no-referrer');
+  assert.ok(boot.bootProof,'GET /p/:channelId must emit route-boot custody proof');
   const badPathRes=await fetch(f.origin+'/p/not-a-valid-channel');
   assert.equal(badPathRes.status,404);
 
   // 4. Unauthenticated socket on /p/:channelId is refused
-  const unauthSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/p/'+channel.channelId}});
+  const unauthSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin}});
   extraSockets.push(unauthSock);
   const unauthErr=new Promise<Error>(resolve=>unauthSock.once('connect_error',resolve));
   unauthSock.connect();
   assert.ok(await unauthErr);
 
-  // 5. Ordinary authenticated / tab is NEVER hijacked by channelMode:'auto' and cannot spoof interaction:attach-channel
-  let ordinaryApplied=0;
-  const ordinarySocket=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/',Cookie:'wb_session='+f.token}});
+  // 5. Ordinary authenticated / tab is NEVER hijacked and cannot spoof interaction:attach-channel without bootProof
+  const ordinarySocket=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:'wb_session='+f.token}});
+  extraSockets.push(ordinarySocket);
   const ordinaryDoc=new Promise<any>(resolve=>ordinarySocket.once('interaction:document',resolve));
-  const ordinaryConn=await connectPresentationPage({summary:()=>({workspaceId:'wb-a',workspaceView:'overview'}),apply:async()=>{ordinaryApplied++;return {status:'applied'};},cancel:()=>{}},ordinarySocket);
-  connections.push(ordinaryConn);
+  ordinarySocket.connect();
   const ordDocValue=await ordinaryDoc;
-  const spoofAck=await ordinarySocket.timeout(1000).emitWithAck('interaction:attach-channel',{context:ordDocValue.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId});
-  assert.deepEqual(spoofAck,{status:'unavailable',reason:'CHANNEL_ROUTE_REQUIRED'});
-  const stillNotOpen=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'requirements',channelMode:'auto'},firstDest);
-  assert.deepEqual(stillNotOpen.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
-  assert.equal(ordinaryApplied,0);
+  const spoofMissingProof=await ordinarySocket.timeout(1000).emitWithAck('interaction:attach-channel',{context:ordDocValue.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId});
+  assert.deepEqual(spoofMissingProof,{status:'unavailable',reason:'CHANNEL_ROUTE_REQUIRED'});
+  const spoofBadProof=await ordinarySocket.timeout(1000).emitWithAck('interaction:attach-channel',{context:ordDocValue.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId,bootProof:'f'.repeat(64)});
+  assert.deepEqual(spoofBadProof,{status:'unavailable',reason:'CHANNEL_ROUTE_REQUIRED'});
 
-  // 6. Dedicated authenticated /p/:channelId tab auto-attaches with zero copy-paste and receives presentations with section anchors
+  // 6. Dedicated authenticated /p/:channelId tab attaches with bootProof (NO Referer header needed!) and receives presentations
   const receivedSelections:any[]=[];
-  const states:any[]=[];
-  const openChannelTab=async(cookieToken=f.token)=>{
-   const sock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/p/'+channel.channelId,Cookie:'wb_session='+cookieToken}});
-   const controlled=new Promise<any>(resolve=>sock.on('interaction:state',s=>{if(s.status==='controlled')resolve(s);}));
-   const conn=await connectPresentationPage({
-    summary:()=>({workspaceId:'wb-a',workspaceView:'overview'}),
-    apply:async(sel)=>{receivedSelections.push(sel);return {status:'applied'};},
-    cancel:()=>{},
-    state:s=>states.push(s),
-    channelId:channel.channelId,
-    routePath:'/p/'+channel.channelId,
-   },sock);
-   connections.push(conn);
-   const st=await controlled;
-   await new Promise(r=>setTimeout(r,40));
-   return {sock,conn,state:st};
+  const openChannelTab=async(targetChannelId:string,bootProof:string,cookieHeader='wb_session='+f.token,opts:{takeover?:boolean;delaySummaryMs?:number}={})=>{
+   const sock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:cookieHeader}});
+   extraSockets.push(sock);
+   const dispatcher=new BrowserToolDispatcher({name:'channel-page',version:'1'});
+   dispatcher.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async(sel)=>{receivedSelections.push(sel);return {content:[{type:'text',text:'applied'}],structuredContent:{status:'applied'}};});
+   await dispatcher.connect(new SocketMcpTransport(sock));
+   dispatchers.push(dispatcher);
+   const docPromise=new Promise<any>(resolve=>sock.once('interaction:document',resolve));
+   const stateEvents:any[]=[];
+   sock.on('interaction:state',s=>stateEvents.push(s));
+   sock.on('connect',()=>{
+    if(opts.delaySummaryMs){setTimeout(()=>{if(sock.connected)sock.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'overview'});},opts.delaySummaryMs);}
+    else{sock.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'overview'});}
+   });
+   sock.connect();
+   const doc=await docPromise;
+   const ack=await sock.timeout(2000).emitWithAck('interaction:attach-channel',{context:doc.context,channelId:targetChannelId,routePath:'/p/'+targetChannelId,bootProof,...(opts.takeover?{takeover:true}:{})});
+   if(ack.status!=='unavailable'&&!opts.delaySummaryMs){
+    await new Promise(r=>setTimeout(r,30));
+   }
+   return {sock,dispatcher,doc,ack,stateEvents};
   };
-  const tab1=await openChannelTab();
-  assert.equal(tab1.state.mode,'channel');
-  assert.equal(tab1.state.channelId,channel.channelId);
+
+  const tab1=await openChannelTab(channel.channelId,boot.bootProof!);
+  assert.equal(tab1.ack.mode,'channel');
+  assert.equal(tab1.ack.channelId,channel.channelId);
+  assert.equal(tab1.ack.workspaceId,'wb-a');
+  assert.deepEqual(tab1.ack.pendingSelection,firstSel,'server-stored pendingSelection returned on attach');
+
+  // Active auto-channel appears in wb_gui_list_pages with mode:'channel' & non-empty workspaceId!
+  const listed=await f.owner.call({operation:'pages'});
+  assert.equal(listed.pages.length,1);
+  assert.equal(listed.pages[0].mode,'channel');
+  assert.equal(listed.pages[0].channelId,channel.channelId);
+  assert.equal(listed.pages[0].workspaceId,'wb-a');
 
   const delivered=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'requirements',channelMode:'auto'},firstDest);
   assert.equal(delivered.data.delivery.status,'applied');
   assert.equal(new URL(delivered.data.url).pathname,'/p/'+channel.channelId);
+  assert.equal(new URL(delivered.data.url).searchParams.get('ticket'),null,'applied live presentation URL has no ticket');
   assert.equal(receivedSelections.length,1);
   assert.equal(receivedSelections[0].section,'requirements');
-  assert.equal(ordinaryApplied,0);
 
-  // 7. Second tab on same /p/:channelId is refused with CHANNEL_OCCUPIED (single-tab custody)
-  const tab2Sock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/p/'+channel.channelId,Cookie:'wb_session='+f.token}});
-  extraSockets.push(tab2Sock);
-  const tab2Doc=new Promise<any>(resolve=>tab2Sock.once('interaction:document',resolve));
-  tab2Sock.connect();
-  const t2=await tab2Doc;
-  const occupiedAck=await tab2Sock.timeout(1000).emitWithAck('interaction:attach-channel',{context:t2.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId});
-  assert.deepEqual(occupiedAck,{status:'unavailable',reason:'CHANNEL_OCCUPIED'});
-  tab2Sock.disconnect();
+  // 7. Genuine Tab 2 without takeover:true waits past grace window and receives CHANNEL_OCCUPIED (never silent auto-steal)
+  const tab2=await openChannelTab(channel.channelId,boot.bootProof!);
+  assert.deepEqual(tab2.ack,{status:'unavailable',reason:'CHANNEL_OCCUPIED'});
+  assert.equal(tab1.sock.connected,true);
 
-  // 8. Reload resilience: Tab 1 transport disconnects while wb_session remains valid -> fresh tab re-attaches seamlessly!
-  await tab1.conn.dispose();
-  await new Promise(r=>setTimeout(r,40));
-  const duringReload=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'timeline',channelMode:'auto'},firstDest);
-  assert.deepEqual(duringReload.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
-  const reloadedTab=await openChannelTab();
-  const afterReload=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'timeline',channelMode:'auto'},{...firstDest,data:{...firstDest.data,selection:{workspaceId:'wb-a',workspaceView:'specifications',section:'timeline'}}});
-  assert.equal(afterReload.data.delivery.status,'applied');
-  assert.equal(receivedSelections.at(-1).section,'timeline');
+  // Explicit user-clicked takeover:true detaches Tab 1 with "Moved to another tab" (CHANNEL_TAKEN_OVER) and hands custody to Tab 2
+  const takeoverAck=await tab2.sock.timeout(1000).emitWithAck('interaction:attach-channel',{context:tab2.doc.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId,bootProof:boot.bootProof!,takeover:true});
+  assert.equal(takeoverAck.status,'controlled');
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(tab1.stateEvents.at(-1)?.reason,'CHANNEL_TAKEN_OVER');
+  assert.equal(tab1.stateEvents.at(-1)?.movedToAnotherTab,true);
+  tab1.sock.disconnect();
 
-  // 9. 1-click Disconnect permanently revokes channel -> silent reload reconnect is blocked with CHANNEL_REVOKED
-  await reloadedTab.conn.detach();
-  const afterDisconnectSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/p/'+channel.channelId,Cookie:'wb_session='+f.token}});
+  // 8. Fast-reload grace window: Tab 2 disconnects 30ms AFTER Tab 2-reloaded sends attach-channel -> attaches cleanly without CHANNEL_OCCUPIED!
+  const reloadSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:'wb_session='+f.token}});
+  extraSockets.push(reloadSock);
+  const reloadDisp=new BrowserToolDispatcher({name:'reloaded-page',version:'1'});
+  reloadDisp.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async(sel)=>{receivedSelections.push(sel);return {content:[{type:'text',text:'applied'}],structuredContent:{status:'applied'}};});
+  await reloadDisp.connect(new SocketMcpTransport(reloadSock));
+  dispatchers.push(reloadDisp);
+  const reloadDocP=new Promise<any>(resolve=>reloadSock.once('interaction:document',resolve));
+  reloadSock.on('connect',()=>reloadSock.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'overview'}));
+  reloadSock.connect();
+  const reloadDoc=await reloadDocP;
+  setTimeout(()=>{tab2.sock.disconnect();},30);
+  const graceAck=await reloadSock.timeout(1000).emitWithAck('interaction:attach-channel',{context:reloadDoc.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId,bootProof:boot.bootProof!});
+  assert.equal(graceAck.status,'controlled','fast-reload within grace window must attach cleanly without CHANNEL_OCCUPIED');
+
+  // 9. 1-click Disconnect permanently revokes old channel -> direct re-attach returns CHANNEL_REVOKED,
+  //    AND next f.owner.publish replaces it in ONE round-trip returning CHANNEL_NOT_OPEN + previousChannelRevoked:true + fresh /p/:newChannelId?...!
+  await reloadSock.timeout(1000).emitWithAck('interaction:detach',{context:reloadDoc.context});
+  const afterDisconnectSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:'wb_session='+f.token}});
   extraSockets.push(afterDisconnectSock);
-  const afterDisconnectDoc=new Promise<any>(resolve=>afterDisconnectSock.once('interaction:document',resolve));
-  afterDisconnectSock.connect();
-  const adDoc=await afterDisconnectDoc;
-  const revokedAck=await afterDisconnectSock.timeout(1000).emitWithAck('interaction:attach-channel',{context:adDoc.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId});
+  const adDoc=await new Promise<any>(resolve=>{afterDisconnectSock.once('interaction:document',resolve);afterDisconnectSock.connect();});
+  const revokedAck=await afterDisconnectSock.timeout(1000).emitWithAck('interaction:attach-channel',{context:adDoc.context,channelId:channel.channelId,routePath:'/p/'+channel.channelId,bootProof:boot.bootProof!});
   assert.deepEqual(revokedAck,{status:'unavailable',reason:'CHANNEL_REVOKED'});
-  const revokedPublish=await f.owner.publish({workspaceId:'wb-a',view:'specifications',channelMode:'auto'},firstDest);
-  assert.deepEqual(revokedPublish.data.delivery,{status:'not_delivered',reason:'CHANNEL_REVOKED'});
+
+  const replacedPublish=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'requirements',channelMode:'auto'},firstDest);
+  assert.deepEqual(replacedPublish.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN',previousChannelRevoked:true});
+  const newChannel=f.owner.activeChannel('wb-a')!;
+  assert.notEqual(newChannel.channelId,channel.channelId,'must allocate a fresh replacement channelId');
+  assert.equal(new URL(replacedPublish.data.url).pathname,'/p/'+newChannel.channelId);
 
   // 10. Logout permanently revokes an active channel
-  const ch2=await f.owner.createChannel();
-  const tabLogoutSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/p/'+ch2.channelId,Cookie:'wb_session='+f.token}});
-  const tabLogoutControlled=new Promise<void>(resolve=>tabLogoutSock.on('interaction:state',s=>{if(s.status==='controlled')resolve();}));
-  const tabLogoutConn=await connectPresentationPage({summary:()=>({workspaceId:'wb-a',workspaceView:'overview'}),apply:async()=>({status:'applied'}),cancel:()=>{},channelId:ch2.channelId,routePath:'/p/'+ch2.channelId},tabLogoutSock);
-  connections.push(tabLogoutConn);
-  await tabLogoutControlled;
+  const ch2=await f.owner.createChannel('wb-a');
+  const boot2=await fetchChannelBootProof(f.origin,ch2.channelId);
+  await openChannelTab(ch2.channelId,boot2.bootProof!);
   const logoutRes=await fetch(f.origin+'/api/auth/logout',{method:'POST',headers:{Cookie:'wb_session='+f.token}});
   assert.equal(logoutRes.status,200);
   const freshToken=f.app.auth.login('test','synthetic-long-password')!;
-  const postLogoutSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Referer:f.origin+'/p/'+ch2.channelId,Cookie:'wb_session='+freshToken}});
+  const postLogoutSock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:'wb_session='+freshToken}});
   extraSockets.push(postLogoutSock);
-  const postLogoutDoc=new Promise<any>(resolve=>postLogoutSock.once('interaction:document',resolve));
-  postLogoutSock.connect();
-  const plDoc=await postLogoutDoc;
-  const postLogoutAck=await postLogoutSock.timeout(1000).emitWithAck('interaction:attach-channel',{context:plDoc.context,channelId:ch2.channelId,routePath:'/p/'+ch2.channelId});
+  const plDoc=await new Promise<any>(resolve=>{postLogoutSock.once('interaction:document',resolve);postLogoutSock.connect();});
+  const postLogoutAck=await postLogoutSock.timeout(1000).emitWithAck('interaction:attach-channel',{context:plDoc.context,channelId:ch2.channelId,routePath:'/p/'+ch2.channelId,bootProof:boot2.bootProof!});
   assert.deepEqual(postLogoutAck,{status:'unavailable',reason:'CHANNEL_REVOKED'});
  }finally{
   for(const s of extraSockets)s.disconnect();
-  for(const c of connections)await c.dispose().catch(()=>{});
+  for(const d of dispatchers)await d.dispose().catch(()=>{});
+  await f.close();
+ }
+});
+
+test('sleep/wake owner lease expiry recovers transparently, per-workspace channels isolate workspaces, and publish waits boundedly for attach readiness without redundant admission',async()=>{
+ const f=await fixture();
+ const sockets:Array<ReturnType<typeof io>>=[];
+ const dispatchers:BrowserToolDispatcher[]=[];
+ try{
+  // 1. Per-workspace channel map allocates distinct channels for wb-a and wb-b
+  const destA={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/?workspaceId=wb-a&view=overview',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}}};
+  const destB={state:'available' as const,provenance:{workspaceId:'wb-b'},data:{url:f.origin+'/?workspaceId=wb-b&view=specifications',selection:{workspaceId:'wb-b',workspaceView:'specifications' as const}}};
+  const resA=await f.owner.publish({workspaceId:'wb-a',view:'overview',channelMode:'auto'},destA);
+  const resB=await f.owner.publish({workspaceId:'wb-b',view:'specifications',channelMode:'auto'},destB);
+  assert.equal(resA.data.delivery.reason,'CHANNEL_NOT_OPEN');
+  assert.equal(resB.data.delivery.reason,'CHANNEL_NOT_OPEN');
+  const chA=f.owner.activeChannel('wb-a')!;
+  const chB=f.owner.activeChannel('wb-b')!;
+  assert.notEqual(chA.channelId,chB.channelId);
+
+  // 2. Zero redundant facade.presentDestination inside POST /api/presentation/publish when admittedSelection matches input!
+  const beforeCount=f.resolutions();
+  const resA2=await f.owner.publish({workspaceId:'wb-a',view:'overview',channelMode:'auto'},destA);
+  assert.equal(resA2.data.delivery.reason,'CHANNEL_NOT_OPEN');
+  assert.equal(f.resolutions(),beforeCount,'POST /api/presentation/publish must not re-run facade.presentDestination for matching admittedSelection');
+
+  // 3. Sleep/wake simulation: advance server clock past 30s owner lease expiry -> publish clears stale credential and re-registers cleanly!
+  f.advance(OWNER_LEASE_MS+5000);
+  const afterSleep=await f.owner.publish({workspaceId:'wb-a',view:'overview',channelMode:'auto'},destA);
+  assert.equal(afterSleep.data.delivery.reason,'CHANNEL_NOT_OPEN','must transparently re-register after 30s sleep instead of wedging on PUBLISHER_UNAVAILABLE');
+  const freshChA=f.owner.activeChannel('wb-a')!;
+  assert.notEqual(freshChA.channelId,chA.channelId);
+
+  // 4. Bounded post-attach readiness wait: socket attaches BEFORE presentation:state arrives 60ms later -> publish waits and succeeds!
+  const boot=await fetchChannelBootProof(f.origin,freshChA.channelId);
+  const sock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:'wb_session='+f.token}});
+  sockets.push(sock);
+  const disp=new BrowserToolDispatcher({name:'delayed-summary',version:'1'});
+  let applied=0;
+  disp.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async()=>{applied++;return {content:[{type:'text',text:'applied'}],structuredContent:{status:'applied'}};});
+  await disp.connect(new SocketMcpTransport(sock));
+  dispatchers.push(disp);
+  const doc=await new Promise<any>(resolve=>{sock.once('interaction:document',resolve);sock.connect();});
+  const attachAck=await sock.timeout(1000).emitWithAck('interaction:attach-channel',{context:doc.context,channelId:freshChA.channelId,routePath:'/p/'+freshChA.channelId,bootProof:boot.bootProof!});
+  assert.equal(attachAck.status,'available','must stay available until presentation:state summary arrives');
+  setTimeout(()=>{sock.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'overview'});},60);
+  const live=await f.owner.publish({workspaceId:'wb-a',view:'overview',channelMode:'auto'},destA);
+  assert.equal(live.data.delivery.status,'applied','publish must wait boundedly for in-flight attach readiness');
+  assert.equal(applied,1);
+
+  // 5. Sliding active TTL past initial 2h window: createInteractionClient must NOT prematurely discard live channel!
+  // Advance client clock past 2h while server channel stays alive via browser heartbeat -> delivers on exact same channelId!
+  sock.emit('interaction:heartbeat');
+  await new Promise(r=>setTimeout(r,20));
+  f.advanceClient(CHANNEL_IDLE_TTL_MS+60_000);
+  const livePast2h=await f.owner.publish({workspaceId:'wb-a',view:'overview',channelMode:'auto'},destA);
+  assert.equal(livePast2h.data.delivery.status,'applied','active channel must keep delivering on the same channelId past the initial 2h TTL window');
+  assert.equal(f.owner.activeChannel('wb-a')!.channelId,freshChA.channelId);
+  assert.equal(new URL(livePast2h.data.url).pathname,'/p/'+freshChA.channelId);
+  assert.equal(applied,2);
+ }finally{
+  for(const s of sockets)s.disconnect();
+  for(const d of dispatchers)await d.dispose().catch(()=>{});
+  await f.close();
+ }
+});
+
+test('Layer 2 ticket omits sensitive views, never downgrades full wb_session, scopes Socket.IO, rejects sensitive live presents, and revokes on wb_gui_detach_page',async()=>{
+ const f=await fixture();
+ const sockets:Array<ReturnType<typeof io>>=[];
+ const dispatchers:BrowserToolDispatcher[]=[];
+ try{
+  // 1. Sensitive views NEVER mint ?ticket=... on CHANNEL_NOT_OPEN
+  for(const sensitiveView of ['repository','credentials','remote'] as const){
+   const sel={workspaceId:'wb-a',workspaceView:sensitiveView};
+   const dest={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelectionQuery(sel),selection:sel}};
+   const out=await f.owner.publish({workspaceId:'wb-a',view:sensitiveView,channelMode:'auto'},dest);
+   assert.equal(out.data.delivery.reason,'CHANNEL_NOT_OPEN');
+   assert.equal(new URL(out.data.url).searchParams.get('ticket'),null,`sensitive view ${sensitiveView} must never mint a ticket`);
+  }
+
+  // 2. Non-sensitive view mints ?ticket=...; redeeming with existing full wb_session NEVER downgrades full wb_session
+  const nonSensSel={workspaceId:'wb-a',workspaceView:'specifications' as const,section:'questions' as const};
+  const nonSensDest={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelectionQuery(nonSensSel),selection:nonSensSel}};
+  const handoff1=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'questions',channelMode:'auto'},nonSensDest);
+  const ticketUrl1=new URL(handoff1.data.url);
+  assert.ok(ticketUrl1.searchParams.get('ticket'));
+  const withFullSession=await fetch(ticketUrl1.toString(),{redirect:'manual',headers:{Cookie:'wb_session='+f.token}});
+  assert.equal(withFullSession.status,302);
+  assert.equal(withFullSession.headers.getSetCookie().some(c=>c.startsWith('wb_present_session=')),false,'must never downgrade an existing full wb_session');
+
+  // 3. Unauthenticated browser redeems fresh ticket -> 302 to clean URL + HttpOnly SameSite=Strict wb_present_session
+  const handoff2=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'questions',channelMode:'auto'},nonSensDest);
+  const ticketUrl2=new URL(handoff2.data.url);
+  const channelId=f.owner.activeChannel('wb-a')!.channelId;
+  const redeemed=await fetch(ticketUrl2.toString(),{redirect:'manual'});
+  assert.equal(redeemed.status,302);
+  assert.equal(redeemed.headers.get('location'),`/p/${channelId}?workspaceId=wb-a&view=specifications&section=questions`);
+  assert.equal(redeemed.headers.get('cache-control'),'no-store');
+  assert.equal(redeemed.headers.get('referrer-policy'),'no-referrer');
+  const presentCookie=redeemed.headers.getSetCookie().find(c=>c.startsWith('wb_present_session='))!.split(';')[0]!;
+
+  // 4. Connect scoped Socket.IO tab over wb_present_session
+  const boot=await fetchChannelBootProof(f.origin,channelId,presentCookie);
+  const sock=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:presentCookie}});
+  sockets.push(sock);
+  const disp=new BrowserToolDispatcher({name:'scoped-page',version:'1'});
+  let appliedViews:string[]=[];
+  disp.register('wb_gui_apply_presentation',{inputSchema:presentationSelectionSchema,outputSchema:presentationDeliverySchema},async(sel)=>{appliedViews.push(sel.workspaceView);return {content:[{type:'text',text:'applied'}],structuredContent:{status:'applied'}};});
+  await disp.connect(new SocketMcpTransport(sock));
+  dispatchers.push(disp);
+  const doc=await new Promise<any>(resolve=>{sock.once('interaction:document',resolve);sock.connect();});
+  sock.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'specifications'});
+
+  // Scoped Socket.IO refuses interaction:prepare, interaction:approve, and foreign channel attach with AUTH_REQUIRED
+  const prepAck=await sock.timeout(1000).emitWithAck('interaction:prepare',{context:doc.context,requestRef:'a'.repeat(32)});
+  assert.deepEqual(prepAck,{status:'unavailable',reason:'AUTH_REQUIRED'});
+  const approveAck=await sock.timeout(1000).emitWithAck('interaction:approve',{context:doc.context,requestRef:'a'.repeat(32),challenge:'b'.repeat(64),approved:true});
+  assert.deepEqual(approveAck,{status:'unavailable',reason:'AUTH_REQUIRED'});
+  const foreignCh=await f.owner.createChannel('wb-b');
+  const foreignBoot=await fetchChannelBootProof(f.origin,foreignCh.channelId);
+  const foreignAttach=await sock.timeout(1000).emitWithAck('interaction:attach-channel',{context:doc.context,channelId:foreignCh.channelId,routePath:'/p/'+foreignCh.channelId,bootProof:foreignBoot.bootProof!});
+  assert.deepEqual(foreignAttach,{status:'unavailable',reason:'AUTH_REQUIRED'});
+
+  // Attach own channel succeeds
+  const ownAttach=await sock.timeout(1000).emitWithAck('interaction:attach-channel',{context:doc.context,channelId,routePath:'/p/'+channelId,bootProof:boot.bootProof!});
+  assert.equal(ownAttach.status,'controlled');
+  await new Promise(r=>setTimeout(r,30));
+
+  // Live non-sensitive presentation succeeds on wb_present_session tab
+  const liveOk=await f.owner.publish({workspaceId:'wb-a',view:'knowledge',channelMode:'auto'},{state:'available',provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/?workspaceId=wb-a&view=knowledge',selection:{workspaceId:'wb-a',workspaceView:'knowledge'}}});
+  assert.equal(liveOk.data.delivery.status,'applied');
+  assert.deepEqual(appliedViews,['knowledge']);
+
+  // Live sensitive presentation targeting repository/credentials/remote on wb_present_session-only tab is REJECTED with AUTH_REQUIRED without calling browser!
+  for(const sensitiveView of ['repository','credentials','remote'] as const){
+   const sensSel={workspaceId:'wb-a',workspaceView:sensitiveView};
+   const rejected=await f.owner.publish({workspaceId:'wb-a',view:sensitiveView,channelMode:'auto'},{state:'available',provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelectionQuery(sensSel),selection:sensSel}});
+   assert.equal(rejected.data.delivery.status,'rejected',sensitiveView);
+   assert.equal(rejected.data.delivery.reason,'AUTH_REQUIRED',sensitiveView);
+  }
+  assert.deepEqual(appliedViews,['knowledge'],'browser must never receive sensitive view apply calls on a scoped tab');
+
+  // wb_gui_detach_page permanently revokes channel AND revokes wb_present_session!
+  const listed=await f.owner.call({operation:'pages'});
+  const channelPage=listed.pages.find((p:any)=>p.channelId===channelId);
+  assert.ok(channelPage);
+  await f.owner.call({operation:'detach',pageHandle:channelPage.pageHandle});
+  const sessAfterDetach=await fetch(f.origin+'/api/session',{headers:{Cookie:presentCookie}}).then(r=>r.json());
+  assert.equal(sessAfterDetach.authenticated,false,'detach must permanently revoke bound wb_present_session');
+
+  // Browser-initiated interaction:detach on a wb_present_session tab flushes both the { status:'detached' } ack and CHANNEL_REVOKED state before disconnecting!
+  const handoff3=await f.owner.publish({workspaceId:'wb-a',view:'specifications',section:'questions',channelMode:'auto'},nonSensDest);
+  const ch3Id=f.owner.activeChannel('wb-a')!.channelId;
+  const redeemed3=await fetch(handoff3.data.url,{redirect:'manual'});
+  const presentCookie3=redeemed3.headers.getSetCookie().find(c=>c.startsWith('wb_present_session='))!.split(';')[0]!;
+  const boot3=await fetchChannelBootProof(f.origin,ch3Id,presentCookie3);
+  const sock3=io(f.origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:f.origin,Cookie:presentCookie3}});
+  sockets.push(sock3);
+  const stateEvents3:any[]=[];
+  sock3.on('interaction:state',s=>stateEvents3.push(s));
+  const doc3=await new Promise<any>(resolve=>{sock3.once('interaction:document',resolve);sock3.connect();});
+  sock3.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'specifications'});
+  await sock3.timeout(1000).emitWithAck('interaction:attach-channel',{context:doc3.context,channelId:ch3Id,routePath:'/p/'+ch3Id,bootProof:boot3.bootProof!});
+  const disconnected3=new Promise<void>(resolve=>sock3.once('disconnect',()=>resolve()));
+  const detachAck=await sock3.timeout(1000).emitWithAck('interaction:detach',{context:doc3.context});
+  assert.deepEqual(detachAck,{status:'detached'},'interaction:detach ack must flush cleanly before deferred disconnect');
+  await Promise.race([disconnected3,new Promise((_,reject)=>setTimeout(()=>reject(new Error('SCOPED_SOCKET_NOT_DISCONNECTED')),1000))]);
+  assert.equal(stateEvents3.some(s=>s.reason==='CHANNEL_REVOKED'),true,'CHANNEL_REVOKED state must reach browser before disconnect');
+  const sess3After=await fetch(f.origin+'/api/session',{headers:{Cookie:presentCookie3}}).then(r=>r.json());
+  assert.equal(sess3After.authenticated,false);
+ }finally{
+  for(const s of sockets)s.disconnect();
+  for(const d of dispatchers)await d.dispose().catch(()=>{});
   await f.close();
  }
 });

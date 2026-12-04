@@ -375,3 +375,46 @@ test('SemanticFlowDetail renders directional I/O graphic strip and SemanticFlowC
  assert.match(detailWithSemDisp,/Semantic model disposition/);
  assert.match(detailWithSemDisp,/New component edge added/);
 });
+
+test('SemanticFlowDetail renders DEC-7 typed option tendency badges directly from projection.selected_detail',()=>{
+ const proj=structuredClone(semanticScaleExample.projections.business_detail) as FlowProjection;
+ proj.selected_detail!.context={
+  questions:[
+   {
+    id:'OQ-PROJ-1',
+    uncertainty:'Select channel custody proof?',
+    scope:'Channel transport',
+    source:'Security review',
+    blocking:true,
+    required_resolution:'Settle custody proof.',
+    advised_options:[
+     {
+      id:'OPT-PROOF',
+      label:'Route-boot meta proof',
+      tendency:'fundamental',
+      summary:'Binds /p/:channelId document across Socket.IO reconnects.',
+      recommended:true,
+     },
+     {
+      label:'Referer header only',
+      tendency:'transitional-compromise',
+      summary: 'Checks Referer on upgrade.',
+      tradeoffs:'Stripped by Referrer-Policy: no-referrer.',
+     },
+     'Legacy string choice',
+    ] as unknown as string[],
+   },
+  ],
+ };
+ const html=renderToStaticMarkup(createElement(SemanticFlowDetail,{
+  projection:proj,
+  references:flowReferences(proj),
+  ...detailProps,
+ }));
+ assert.match(html,/One-time fundamental/);
+ assert.match(html,/Transitional compromise/);
+ assert.match(html,/Recommended/);
+ assert.match(html,/Tradeoffs \/ remaining debt/);
+ assert.match(html,/Stripped by Referrer-Policy: no-referrer\./);
+ assert.match(html,/Legacy string choice/);
+});

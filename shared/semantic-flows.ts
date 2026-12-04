@@ -35,9 +35,29 @@ export interface FlowEvidenceReference {type:string;id?:string;path?:string;rela
 export interface FlowBasis {kind:'authored'|'semantic-model'|'codegraph'|'implementation'|'runtime';availability:'available'|'partial'|'unavailable';summary:string;repository_ids:string[];model_id?:string;revision?:string;repository_revisions?:Record<string,string>;query?:string;references?:FlowEvidenceReference[]}
 export interface FlowEvidence {reference:FlowEvidenceReference;role:'supporting'|'contradicting'|'context';summary?:string}
 export interface FlowKnowledge extends FlowEvidence {classification:'authority'|'candidate'|'background'|'blocked';obligation_id?:string}
+export const FLOW_OPTION_TENDENCIES=['fundamental','incremental-compromise','transitional-compromise','conservative-deferral','convenience-tradeoff'] as const;
+export type FlowOptionTendency=(typeof FLOW_OPTION_TENDENCIES)[number];
+export interface FlowAdvisedOptionObject {id?:string;label:string;tendency:FlowOptionTendency;summary:string;tradeoffs?:string;recommended?:boolean}
+export type FlowAdvisedOption=string|FlowAdvisedOptionObject;
+export type AdvisedOptionTendency=FlowOptionTendency;
+export type AdvisedOptionObject=FlowAdvisedOptionObject;
+export type AdvisedOption=FlowAdvisedOption;
+export interface FlowQuestion {id:string;uncertainty:string;scope:string;source:string;blocking:boolean;required_resolution:string;advised_options:FlowAdvisedOption[];status?:string;resolved?:boolean;resolution?:string;decision_id?:string}
+export function isFlowAdvisedOptionObject(value:unknown):value is FlowAdvisedOptionObject {
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const v=value as Record<string,unknown>;
+ if(typeof v.label!=='string'||v.label.trim().length===0)return false;
+ if(typeof v.summary!=='string'||v.summary.trim().length===0)return false;
+ if(typeof v.tendency!=='string'||!(FLOW_OPTION_TENDENCIES as readonly string[]).includes(v.tendency))return false;
+ if(v.id!==undefined&&(typeof v.id!=='string'||v.id.trim().length===0))return false;
+ if(v.tradeoffs!==undefined&&(typeof v.tradeoffs!=='string'||v.tradeoffs.trim().length===0))return false;
+ if(v.recommended!==undefined&&typeof v.recommended!=='boolean')return false;
+ return true;
+}
 export interface FlowContext {
  evidence?:FlowEvidence[];knowledge?:FlowKnowledge[];references?:FlowEvidenceReference[];rationale?:string;alternatives?:string[];
  decisions?:{id:string;title:string;rationale:string;alternatives?:string[];obligation_ids?:string[];references?:FlowEvidenceReference[]}[];
+ /** Kept string[] in task-3 so unmodified src/specFlowModel.ts:1032 compiles cleanly; use FlowAdvisedOption / FlowQuestion for DEC-7 typed options. */
  questions?:{id:string;uncertainty:string;scope:string;source:string;blocking:boolean;required_resolution:string;advised_options:string[];status?:string;resolved?:boolean;resolution?:string;decision_id?:string}[];
 }
 export interface FlowObligation {id:string;kind?:string;text?:string;path?:string;constraint?:string;context?:FlowContext}

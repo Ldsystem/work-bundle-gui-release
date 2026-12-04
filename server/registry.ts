@@ -137,16 +137,38 @@ export class SnapshotReader {
   }
   for(const key of this.scopedPending.keys()){
    try{
-    const parsed=JSON.parse(key) as {view?:string;workspaceId?:string};
-    if(parsed.view==='dashboard'||parsed.workspaceId===workspaceId)this.scopedPending.delete(key);
+    const parsed=JSON.parse(key) as {workspaceId?:string|null;request?:{view?:string;workspaceId?:string}|string|null};
+    const pendingWs=parsed.workspaceId??(parsed.request&&typeof parsed.request==='object'?parsed.request.workspaceId:undefined);
+    const isDashboard=parsed.request&&typeof parsed.request==='object'&&parsed.request.view==='dashboard';
+    if(isDashboard||pendingWs===workspaceId)this.scopedPending.delete(key);
    }catch{
     this.scopedPending.delete(key);
    }
   }
  }
- async snapshot(workspaceId?:string,request?:BrowserObservation|'registry'):Promise<Snapshot>{
-  if(!this.deviceBoundOnly&&workspaceId===undefined&&request!==undefined&&request!=='registry'&&this.ttlMs>0){
-   const key=JSON.stringify(request);
+ async snapshot(workspaceId?:string,request?:BrowserObservation|'registry',options:{scopedPresentation?:boolean;useScopedCache?:boolean}={}):Promise<Snapshot>{
+  const scopedPresentation=options.scopedPresentation===true;
+  const useScopedCache=options.useScopedCache===true;
+  const isBrowserObserve=workspaceId===undefined&&request!==undefined&&request!=='registry';
+  const isScopedObserve=scopedPresentation&&request!==undefined&&request!=='registry';
+  if(!this.deviceBoundOnly&&this.ttlMs>0&&(isBrowserObserve||isScopedObserve||(workspaceId!==undefined&&useScopedCache))){
+   const reqWorkspaceId=workspaceId??(request!==undefined&&request!=='registry'&&request.view==='workspace'?request.workspaceId:undefined);
+   const key=JSON.stringify({workspaceId:workspaceId??null,request:request??null,scopedPresentation});
+   // When browser /api/record or /api/content requests a detail snapshot for workspaceId,
+   // reuse any already-warm detail observation for that exact workspace (eliminating quadruple uncached scans).
+   if(workspaceId!==undefined&&useScopedCache&&request===undefined&&!scopedPresentation){
+    const now=Date.now();
+    for(const [entryKey,entry] of this.scopedCache){
+     if(entry.workspaceId===workspaceId&&now-entry.at<this.ttlMs){
+      const ws=entry.value.workspaces.find(w=>w.id===workspaceId);
+      if(ws&&(!ws.projection||ws.projection==='detail')&&!entryKey.includes('"scopedPresentation":true')){
+       this.scopedCache.delete(entryKey);
+       this.scopedCache.set(entryKey,entry);
+       return entry.value;
+      }
+     }
+    }
+   }
    const cached=this.scopedCache.get(key);
    if(cached&&Date.now()-cached.at<this.ttlMs){
     this.scopedCache.delete(key);
@@ -156,12 +178,11 @@ export class SnapshotReader {
    if(cached)this.scopedCache.delete(key);
    const inFlight=this.scopedPending.get(key);
    if(inFlight)return inFlight;
-   const reqWorkspaceId=request.view==='workspace'?request.workspaceId:undefined;
    const startGlobalSeq=this.globalInvalidationSeq;
    const startDashSeq=this.dashboardInvalidationSeq;
    const startWsSeq=reqWorkspaceId?(this.workspaceInvalidationSeq.get(reqWorkspaceId)??0):0;
    const context:{store:ContentStore;roots:Map<string,string>;catalog?:Catalog}={store:new ContentStore(),roots:new Map<string,string>()};
-   const promise=this.read(context.store,context.roots,context,workspaceId,request).then(value=>{
+   const promise=this.read(context.store,context.roots,context,workspaceId,request,scopedPresentation).then(value=>{
     this.contexts.set(value,context);
     const valid=reqWorkspaceId
      ?startGlobalSeq===this.globalInvalidationSeq&&startWsSeq===(this.workspaceInvalidationSeq.get(reqWorkspaceId)??0)
@@ -184,7 +205,7 @@ export class SnapshotReader {
    // Scoped admission stays fresh without rebuilding unrelated workspace data.
    // Each read keeps its own roots and content refs during concurrent requests.
    const context:{store:ContentStore;roots:Map<string,string>;catalog?:Catalog}={store:new ContentStore(),roots:new Map<string,string>()};
-   const value=await this.read(context.store,context.roots,context,workspaceId,request);this.contexts.set(value,context);return value;
+   const value=await this.read(context.store,context.roots,context,workspaceId,request,scopedPresentation);this.contexts.set(value,context);return value;
   }
   if(this.ttlMs<=0){
    const sharedAvailable=!this.sharedStoreInFlight;
@@ -204,9 +225,9 @@ export class SnapshotReader {
   }).finally(()=>{if(sharedAvailable)this.sharedStoreInFlight=false;if(this.pending===promise)this.pending=undefined;});
   this.pending=promise;return promise;
  }
- private async read(store:ContentStore,roots:Map<string,string>,context:{catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>},workspaceId?:string,request?:BrowserObservation|'registry'):Promise<Snapshot>{store.clear();roots.clear();context.repositoryMembers=new Map();const diagnostics:Diagnostic[]=[];let bindingRoots:[string,string|null][]=[];let bootstrap:any,registry:any,toolkit:string,loaded:Awaited<ReturnType<typeof loadCatalog>>;try{bootstrap=parse(await safeRead(this.configRoot,'bootstrap.yaml'));toolkit=bootstrap.work_bundle_root;const raw=String(bootstrap.project_registry??'').replaceAll('$work_bundle_config_root',this.configRoot).replaceAll('${work_bundle_config_root}',this.configRoot);const registryPath=raw.startsWith('~/')?join(homedir(),raw.slice(2)):raw;if(!isAbsolute(registryPath))throw new Error();const parent=resolve(registryPath,'..');registry=parse(await safeRead(parent,registryPath.slice(parent.length+1)));if(!registry||typeof registry!=='object'||Array.isArray(registry)||registry.device_bindings!==undefined&&(!registry.device_bindings||typeof registry.device_bindings!=='object'||Array.isArray(registry.device_bindings)))throw new Error();bindingRoots=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const root=(binding as any)?.workspace_root;return [id,typeof root==='string'?root:null]});loaded=await loadCatalog(toolkit);context.catalog=loaded.catalog;context.toolkit=toolkit;}catch{return this.finish({workspaces:[],rules:[],defects:[],invocations:emptyInvocations('Bootstrap or current catalog unavailable','Retained observations only'),contracts:{catalog:'unavailable',families:[]},diagnostics:[{code:'BOOTSTRAP_UNAVAILABLE',message:'Bootstrap, registry, or installed current catalog unavailable'}]},roots,bindingRoots)}
+ private async read(store:ContentStore,roots:Map<string,string>,context:{catalog?:Catalog;toolkit?:string;repositoryMembers?:Map<string,RepositoryMember[]>},workspaceId?:string,request?:BrowserObservation|'registry',scopedPresentation=false):Promise<Snapshot>{store.clear();roots.clear();context.repositoryMembers=new Map();const diagnostics:Diagnostic[]=[];let bindingRoots:[string,string|null][]=[];let bootstrap:any,registry:any,toolkit:string,loaded:Awaited<ReturnType<typeof loadCatalog>>;try{bootstrap=parse(await safeRead(this.configRoot,'bootstrap.yaml'));toolkit=bootstrap.work_bundle_root;const raw=String(bootstrap.project_registry??'').replaceAll('$work_bundle_config_root',this.configRoot).replaceAll('${work_bundle_config_root}',this.configRoot);const registryPath=raw.startsWith('~/')?join(homedir(),raw.slice(2)):raw;if(!isAbsolute(registryPath))throw new Error();const parent=resolve(registryPath,'..');registry=parse(await safeRead(parent,registryPath.slice(parent.length+1)));if(!registry||typeof registry!=='object'||Array.isArray(registry)||registry.device_bindings!==undefined&&(!registry.device_bindings||typeof registry.device_bindings!=='object'||Array.isArray(registry.device_bindings)))throw new Error();bindingRoots=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const root=(binding as any)?.workspace_root;return [id,typeof root==='string'?root:null]});loaded=await loadCatalog(toolkit);context.catalog=loaded.catalog;context.toolkit=toolkit;}catch{return this.finish({workspaces:[],rules:[],defects:[],invocations:emptyInvocations('Bootstrap or current catalog unavailable','Retained observations only'),contracts:{catalog:'unavailable',families:[]},diagnostics:[{code:'BOOTSTRAP_UNAVAILABLE',message:'Bootstrap, registry, or installed current catalog unavailable'}]},roots,bindingRoots)}
   const readScope=async(root:string,path:string,scope:Rule['scope'],workspaceId?:string)=>{const result=await readRules(root,path,scope,store,workspaceId,scope!=='toolkit',request!==undefined);diagnostics.push(...result.diagnostics);return result};
-  const dashboard=request===undefined||request!=='registry'&&request.view==='dashboard';
+  const dashboard=!scopedPresentation&&(request===undefined||request!=='registry'&&request.view==='dashboard');
   const [toolkitRules,globalRules,defects,invocations,globalRemoteStatus]=await Promise.all([readScope(toolkit,'rules/index.yaml','toolkit'),readScope(this.configRoot,'rules/index.yaml','global'),dashboard?readDefects(this.configRoot,store):Promise.resolve({defects:[],diagnostics:[]}),dashboard&&this.globalInvocations?readInvocations(this.configRoot):Promise.resolve(unloadedInvocations()),dashboard?(this.globalInvocations?this.remoteStatusReader({toolkit,configRoot:this.configRoot,scope:'global'}).then(projectRemoteStatusSummary):Promise.resolve(unloadedRemoteStatus())):Promise.resolve(undefined)]);diagnostics.push(...defects.diagnostics);
   const boundOnly=this.deviceBoundOnly||workspaceId!==undefined&&request==='registry';
   const boundCandidates=Object.entries(registry.device_bindings??{}).map(([id,binding])=>{const b=binding as any;let localIdentityRoot:string|undefined;if(boundOnly&&(!this.allowed||this.allowed.has(id))&&typeof b?.workspace_root==='string'&&isAbsolute(b.workspace_root)){try{localIdentityRoot=safeDirectory(b.workspace_root,'')}catch{}}return {id,localIdentityRoot,slug:String(b?.slug??b?.name??id),root:b?.workspace_root,binding:b,portable:undefined as any}});const candidates=[...boundCandidates,...(boundOnly?[]:registry.projects??[]).map((p:any)=>({id:String(p.slug??p.name??'unavailable'),slug:String(p.name??p.slug??'Unavailable workspace'),root:p.workspace_root,binding:null,portable:p}))];
@@ -233,20 +254,20 @@ export class SnapshotReader {
     const knowledgeLanguage=resolveKnowledgeLanguage(bootstrap,raw);
     if(kind==='registry'){return {kind:'workspace',id,root:c.root,members:repositoryMembers,workspace:{...unavailable(id,String(raw.workspace.slug??c.slug),''),available:true,reason:undefined,projection:kind,metadata:metadataProjection(raw),knowledgeLanguage},diagnostics:[]};}
     const members:SourceMember[]=raw.source_repositories.flatMap((repo:any)=>{const local=localRoot(repo);return typeof local==='string'?[{id:String(repo.id),root:local,prefix:repo.workspace_binding?.type==='member'?String(repo.workspace_binding.name):''}]:[]});
-    const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=kind==='detail'||kind==='overview'||kind==='credentials';
+    const graphLoaded=catalogOnly||kind==='detail'||kind==='agenda',notesLoaded=summary||kind==='detail'||kind==='knowledge'||kind==='agenda',rulesLoaded=summary||kind==='detail'||kind==='rules',credentialsLoaded=!scopedPresentation&&(kind==='detail'||kind==='overview'||kind==='credentials');
     const selectedWorkspace=request!==undefined&&request!=='registry'&&request.view==='workspace'&&request.workspaceId===id;
     const loadExecutionStatus=selectedWorkspace&&(kind==='overview'||kind==='detail');
-    const loadRemoteStatus=selectedWorkspace&&kind==='remote';
+    const loadRemoteStatus=!scopedPresentation&&selectedWorkspace&&kind==='remote';
     const [graph,notes,localRules,repositories,credentials,ordering,planIndex,executionStatus,remoteStatus]=await Promise.all([
      graphLoaded?readOrchestration(c.root,toolkit,loaded,store,members,id,{catalogOnly,includeTaskPlans:summary||kind==='specifications',expandFiles:kind==='detail'}):Promise.resolve({artifacts:[],relationships:[],unresolved:[],diagnostics:[],blockingQuestions:new Map<string,number>()}),
      notesLoaded?readNotes(c.root,store,kind!=='knowledge'&&kind!=='detail'):Promise.resolve({notes:[],diagnostics:[],available:false}),
      rulesLoaded?readRules(c.root,'.work-bundle/rules/index.yaml','workspace',store,id,true,request!==undefined):Promise.resolve({rules:[],available:false,diagnostics:[]}),
-     summary||kind==='detail'
+     !scopedPresentation&&(summary||kind==='detail')
       ? Promise.all(raw.source_repositories.map((repo:any)=>repository(String(repo.id),localRoot(repo),parseRawRemoteExecutionMarker(screenedMetadata(repo.remote_execution,false,true)))))
-      : kind==='remote'
+      : !scopedPresentation&&kind==='remote'
        ? Promise.resolve<Repository[]>(raw.source_repositories.map((repo:any):Repository=>{const marker=parseRawRemoteExecutionMarker(screenedMetadata(repo.remote_execution,false,true));const local=localRoot(repo);return {id:String(repo.id),available:typeof local==='string',...(typeof local!=='string'?{reason:'No device-local source binding'}:{}),...(marker?{remoteExecution:marker}:{})};}))
        : Promise.resolve<Repository[]>([]),
-     credentialsLoaded?readCredentials(c.root,id):Promise.resolve({state:'unavailable' as const,reason:'Credential index not loaded for this view',entries:[]}),
+     credentialsLoaded?readCredentials(c.root,id):Promise.resolve({state:'unavailable' as const,reason:scopedPresentation?'Full console sign-in required':'Credential index not loaded for this view',entries:[]}),
      summary?indexedActivity(c.root,loaded.catalog):Promise.resolve({date:undefined,incomplete:false}),
      graphLoaded?readPlanIndexSummary(c.root,loaded.catalog):Promise.resolve({spans:new Map<string,{start:string;end:string}>(),planHints:new Map(),recentOutcomes:[]}),
      loadExecutionStatus?this.executionStatusReader({toolkit,workspaceRoot:c.root,configRoot:this.configRoot,workspaceId:id,...(kind==='overview'?{state:'active' as const}:{}) }):Promise.resolve(undefined),

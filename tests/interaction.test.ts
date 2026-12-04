@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {InteractionBroker,OWNER_LEASE_MS,CHANNEL_TTL_MS} from '../server/interaction.ts';
+import {InteractionBroker,OWNER_LEASE_MS,CHANNEL_TTL_MS,CHANNEL_IDLE_TTL_MS} from '../server/interaction.ts';
 import {encodePageReference,decodePageReference,REFERENCE_PREFIX,parseChannelPath} from '../shared/interaction.ts';
 
 function fixture(){let now=1000,authenticated=true;const broker=new InteractionBroker('runtime-a',()=>now),states:any[]=[];const a=broker.registerDocument('socket-a',()=>authenticated,s=>states.push(s),()=>{}),b=broker.registerDocument('socket-b',()=>true,()=>{},()=>{});const owner=broker.registerOwner(),foreign=broker.registerOwner();const request=(credential=owner.credential,reference=a.reference!)=>broker.prepare(credential,reference,'wb-a');const approve=(r:any)=>{const prepared=broker.preparePage('socket-a',a.context,r.requestRef);broker.approve('socket-a',a.context,r.requestRef,prepared.challenge,true);return broker.status(owner.credential,r.requestRef) as any;};return {broker,a,b,owner,foreign,request,approve,states,expireSession:()=>{authenticated=false;broker.sweep();},advance:(ms:number)=>{now+=ms;broker.sweep();}};}
@@ -44,74 +44,159 @@ test('parseChannelPath admits only exact opaque 32-hex /p/:channelId routes',()=
  }
 });
 
-test('dedicated /p/:channelId enforces single-tab custody, route binding, reload resilience, and permanent revocation on Disconnect/logout/expiry',()=>{
- const f=fixture();
+test('dedicated /p/:channelId enforces single-tab custody, route-boot custody proof, readiness ordering, reload resilience, MCP auto-channel listing/detach, and permanent revocation',()=>{
+ const revokedIds:string[]=[];
+ let now=1000,authenticated=true;
+ const broker=new InteractionBroker('runtime-a',()=>now,{onChannelRevoked:id=>revokedIds.push(id)});
+ const statesA:any[]=[];
+ const a=broker.registerDocument('socket-a',()=>authenticated,s=>statesA.push(s),()=>{},{requireSummary:true});
+ const b=broker.registerDocument('socket-b',()=>true,()=>{},()=>{},{requireSummary:true});
+ const owner=broker.registerOwner(),foreign=broker.registerOwner();
  try{
-  const ch=f.broker.createChannel(f.owner.credential);
+  // Empty workspaceId is rejected on channel creation
+  assert.throws(()=>broker.createChannel(owner.credential,''),/WORKSPACE_UNAVAILABLE/);
+  const ch=broker.createChannel(owner.credential,'wb-a');
   assert.match(ch.channelId,/^[a-f0-9]{32}$/);
+  assert.equal(ch.workspaceId,'wb-a');
   assert.equal(ch.path,'/p/'+ch.channelId);
+  const bootProof=broker.issueChannelBootProof(ch.channelId)!;
+  assert.match(bootProof,/^[a-f0-9]{64}$/);
+
   // Before any tab opens, channelTarget reports CHANNEL_NOT_OPEN and foreign owner is refused
-  assert.throws(()=>f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
-  assert.throws(()=>f.broker.channelTarget(f.foreign.credential,ch.channelId,'wb-a'),/CHANNEL_UNAVAILABLE/);
-  // Ordinary / tab cannot attach to channel
-  assert.throws(()=>f.broker.attachChannel('socket-a',f.a.context,ch.channelId,'/'),/CHANNEL_ROUTE_REQUIRED/);
+  assert.throws(()=>broker.channelTarget(owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
+  assert.throws(()=>broker.channelTarget(foreign.credential,ch.channelId,'wb-a'),/CHANNEL_UNAVAILABLE/);
+  // Ordinary / tab or missing/invalid route-boot custody proof cannot attach
+  assert.throws(()=>broker.attachChannel('socket-a',a.context,ch.channelId,'/',{bootProof}),/CHANNEL_ROUTE_REQUIRED/);
+  assert.throws(()=>broker.attachChannel('socket-a',a.context,ch.channelId,ch.path,{}),/CHANNEL_ROUTE_REQUIRED/);
+  assert.throws(()=>broker.attachChannel('socket-a',a.context,ch.channelId,ch.path,{bootProof:'0'.repeat(64)}),/CHANNEL_ROUTE_REQUIRED/);
   // Wrong context cannot attach
-  assert.throws(()=>f.broker.attachChannel('socket-a',f.b.context,ch.channelId,ch.path),/PAGE_UNAVAILABLE/);
-  // Dedicated /p/:channelId tab attaches cleanly
-  const attached=f.broker.attachChannel('socket-a',f.a.context,ch.channelId,ch.path);
-  assert.equal(attached.status,'controlled');
+  assert.throws(()=>broker.attachChannel('socket-a',b.context,ch.channelId,ch.path,{bootProof}),/PAGE_UNAVAILABLE/);
+
+  // Dedicated /p/:channelId tab attaches, but stays 'available' (NOT 'controlled') until BOTH doc.ready AND page.summary are established
+  const attached=broker.attachChannel('socket-a',a.context,ch.channelId,ch.path,{bootProof});
+  assert.equal(attached.status,'available','must not report controlled before doc.ready and page.summary');
   assert.equal(attached.mode,'channel');
   assert.equal(attached.channelId,ch.channelId);
-  // Not ready yet -> still CHANNEL_NOT_OPEN until bridge readiness
-  assert.throws(()=>f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
-  f.broker.ready('socket-a');
-  const liveTarget=f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a');
+  assert.equal(attached.workspaceId,'wb-a');
+  assert.equal(broker.isChannelAttaching(owner.credential,ch.channelId,'wb-a'),true);
+  assert.throws(()=>broker.channelTarget(owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
+  broker.ready('socket-a');
+  // Still waiting for page.summary -> not ready yet
+  assert.equal(statesA.at(-1).status,'available');
+  assert.throws(()=>broker.channelTarget(owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
+  broker.setSummaryReady('socket-a',true);
+  assert.equal(statesA.at(-1).status,'controlled');
+  assert.equal(statesA.at(-1).workspaceId,'wb-a');
+  const liveTarget=broker.channelTarget(owner.credential,ch.channelId,'wb-a');
   assert.equal(liveTarget.clientId,'socket-a');
+  assert.equal(liveTarget.workspaceId,'wb-a');
   assert.equal(liveTarget.current(),true);
-  // Channel binding does not leak into manual pages() list
-  assert.deepEqual(f.broker.pages(f.owner.credential).pages,[]);
-  // Second tab cannot hijack an occupied channel
-  assert.throws(()=>f.broker.attachChannel('socket-b',f.b.context,ch.channelId,ch.path),/CHANNEL_OCCUPIED/);
-  // Reload resilience: authenticated transport disconnect preserves channel registration for re-attach
-  f.broker.disconnect('socket-a');
+
+  // Active auto-channel IS exposed in pages() with mode:'channel' & channelId, accepted by capabilitiesTarget(),
+  // while manual target() refuses channel handles!
+  const listed=broker.pages(owner.credential).pages;
+  assert.equal(listed.length,1);
+  assert.equal(listed[0].mode,'channel');
+  assert.equal(listed[0].channelId,ch.channelId);
+  assert.equal(listed[0].workspaceId,'wb-a');
+  assert.equal(listed[0].ready,true);
+  assert.equal(typeof listed[0].connectedAt,'number');
+  assert.throws(()=>broker.target(owner.credential,listed[0].pageHandle),/PAGE_HANDLE_UNAVAILABLE/);
+  assert.equal(broker.capabilitiesTarget(owner.credential,listed[0].pageHandle).mode,'channel');
+  assert.equal(broker.capabilitiesTarget(owner.credential,ch.channelId).channelId,ch.channelId);
+
+  // Second tab without takeover:true is refused with CHANNEL_OCCUPIED, and ready() does NOT wipe CHANNEL_OCCUPIED!
+  const statesB:any[]=[];
+  const b2=broker.registerDocument('socket-b2',()=>true,s=>statesB.push(s),()=>{});
+  assert.throws(()=>broker.attachChannel('socket-b2',b2.context,ch.channelId,ch.path,{bootProof}),/CHANNEL_OCCUPIED/);
+  broker.ready('socket-b2');
+  assert.equal(statesB.length,0,'ready() must not emit an overwrite wiping CHANNEL_OCCUPIED');
+
+  // Explicit authenticated user-clicked takeover:true detaches Tab 1 with "Moved to another tab" (NOT CHANNEL_REVOKED)
+  const taken=broker.attachChannel('socket-b2',b2.context,ch.channelId,ch.path,{bootProof,takeover:true});
+  assert.equal(taken.status,'controlled');
   assert.equal(liveTarget.current(),false);
   assert.equal(liveTarget.signal.aborted,true);
-  assert.throws(()=>f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
-  const reloaded=f.broker.registerDocument('socket-a-reloaded',()=>true,()=>{},()=>{});
-  const reattached=f.broker.attachChannel('socket-a-reloaded',reloaded.context,ch.channelId,ch.path);
+  assert.equal(statesA.at(-1).status,'available');
+  assert.equal(statesA.at(-1).reason,'CHANNEL_TAKEN_OVER');
+  assert.equal(statesA.at(-1).movedToAnotherTab,true);
+  assert.equal(revokedIds.length,0,'takeover must not revoke the channel');
+
+  // Reload resilience: authenticated transport disconnect preserves channel & bootProof for re-attach
+  broker.disconnect('socket-b2');
+  assert.throws(()=>broker.channelTarget(owner.credential,ch.channelId,'wb-a'),/CHANNEL_NOT_OPEN/);
+  const reloaded=broker.registerDocument('socket-a-reloaded',()=>true,()=>{},()=>{});
+  broker.ready('socket-a-reloaded');
+  const reattached=broker.attachChannel('socket-a-reloaded',reloaded.context,ch.channelId,ch.path,{bootProof});
   assert.equal(reattached.status,'controlled');
   assert.equal(reattached.channelId,ch.channelId);
-  f.broker.ready('socket-a-reloaded');
-  assert.equal(f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a').clientId,'socket-a-reloaded');
-  // 1-click Disconnect permanently revokes and blocks silent reload reconnect
-  f.broker.detachPage('socket-a-reloaded',reloaded.context);
-  assert.throws(()=>f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a'),/CHANNEL_REVOKED/);
-  assert.throws(()=>f.broker.attachChannel('socket-a-reloaded',reloaded.context,ch.channelId,ch.path),/CHANNEL_REVOKED/);
-  const afterReload=f.broker.registerDocument('socket-after-disconnect',()=>true,()=>{},()=>{});
-  assert.throws(()=>f.broker.attachChannel('socket-after-disconnect',afterReload.context,ch.channelId,ch.path),/CHANNEL_REVOKED/);
- }finally{f.broker.close();}
+  assert.equal(broker.channelTarget(owner.credential,ch.channelId,'wb-a').clientId,'socket-a-reloaded');
+
+  // MCP detach() on mode:'channel' handle permanently invokes revokeChannel() and fires onChannelRevoked
+  const currentListed=broker.pages(owner.credential).pages[0];
+  const detachRes=broker.detach(owner.credential,currentListed.pageHandle);
+  assert.equal(detachRes.status,'detached');
+  assert.equal(detachRes.mode,'channel');
+  assert.deepEqual(revokedIds,[ch.channelId]);
+  assert.throws(()=>broker.channelTarget(owner.credential,ch.channelId,'wb-a'),/CHANNEL_REVOKED/);
+  assert.throws(()=>broker.attachChannel('socket-a-reloaded',reloaded.context,ch.channelId,ch.path,{bootProof}),/CHANNEL_REVOKED/);
+  assert.equal(broker.issueChannelBootProof(ch.channelId),null);
+  const afterReload=broker.registerDocument('socket-after-disconnect',()=>true,()=>{},()=>{});
+  assert.throws(()=>broker.attachChannel('socket-after-disconnect',afterReload.context,ch.channelId,ch.path,{bootProof}),/CHANNEL_REVOKED/);
+ }finally{broker.close();}
 });
 
-test('channel is permanently revoked on logout, session expiry, TTL expiry, and owner close',()=>{
+test('sliding idle channel TTL extends on presentations and browser heartbeats past 2h, expires when idle, and stays bounded by browser session',()=>{
+ let now=1000,authenticated=true;
+ const broker2=new InteractionBroker('runtime-a',()=>now);
+ try{
+  const owner=broker2.registerOwner();
+  const doc=broker2.registerDocument('socket-a',()=>authenticated,()=>{},()=>{});
+  broker2.ready('socket-a');
+  const ch=broker2.createChannel(owner.credential,'wb-a');
+  const proof=broker2.issueChannelBootProof(ch.channelId)!;
+  broker2.attachChannel('socket-a',doc.context,ch.channelId,ch.path,{bootProof:proof});
+
+  // Advance 3 hours in 20s owner-renew increments, sending a heartbeat every hour (well under 2h idle TTL)
+  const totalSteps=(3*60*60)/20;
+  for(let i=1;i<=totalSteps;i++){
+   now+=20_000;
+   broker2.renew(owner.credential);
+   if(i%180===0)assert.equal(broker2.heartbeat('socket-a'),true);
+  }
+  assert.equal(broker2.isChannelLive(ch.channelId),true,'active channel must survive past 2h idle TTL when receiving heartbeats');
+  assert.equal(broker2.channelTarget(owner.credential,ch.channelId,'wb-a').clientId,'socket-a');
+
+  // Session loss immediately revokes even though sliding TTL has plenty of time left
+  authenticated=false;
+  broker2.sweep();
+  assert.equal(broker2.isChannelLive(ch.channelId),false);
+  assert.throws(()=>broker2.channelTarget(owner.credential,ch.channelId,'wb-a'),/CHANNEL_REVOKED/);
+ }finally{broker2.close();}
+});
+
+test('channel is permanently revoked on logout, session expiry, idle TTL expiry, and owner close',()=>{
  for(const mode of ['logout','session','ttl','owner'] as const){
   const f=fixture();
   try{
-   const ch=f.broker.createChannel(f.owner.credential);
+   const ch=f.broker.createChannel(f.owner.credential,'wb-a');
+   const bootProof=f.broker.issueChannelBootProof(ch.channelId)!;
    f.broker.ready('socket-a');
-   f.broker.attachChannel('socket-a',f.a.context,ch.channelId,ch.path);
+   f.broker.attachChannel('socket-a',f.a.context,ch.channelId,ch.path,{bootProof});
    const target=f.broker.channelTarget(f.owner.credential,ch.channelId,'wb-a');
    assert.equal(target.current(),true);
    if(mode==='logout'){f.broker.logout('socket-a');}
    else if(mode==='session'){f.expireSession();}
    else if(mode==='ttl'){
-    // Renewing owner lease must never extend channel TTL
-    const steps=Math.ceil(CHANNEL_TTL_MS/10000)+1;
+    // Renewing owner lease alone (with no presentations or heartbeats) must never extend idle channel TTL
+    const steps=Math.ceil(CHANNEL_IDLE_TTL_MS/10000)+1;
     for(let i=0;i<steps;i++){f.advance(10000);f.broker.renew(f.owner.credential);}
    }else{f.broker.closeOwner(f.owner.credential);}
    assert.equal(target.current(),false);
    assert.equal(target.signal.aborted,true);
    const nextDoc=f.broker.registerDocument('socket-next',()=>true,()=>{},()=>{});
-   assert.throws(()=>f.broker.attachChannel('socket-next',nextDoc.context,ch.channelId,ch.path),/CHANNEL_REVOKED/,mode);
+   assert.throws(()=>f.broker.attachChannel('socket-next',nextDoc.context,ch.channelId,ch.path,{bootProof}),/CHANNEL_REVOKED/,mode);
   }finally{f.broker.close();}
  }
+ assert.equal(CHANNEL_TTL_MS,CHANNEL_IDLE_TTL_MS);
 });

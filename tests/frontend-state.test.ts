@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialSelection, readSelection, selectionHash, reconcileSnapshot, RefreshLoop, buildKnowledgeLayout, exactArtifact, exactTask, elapsedLabel } from '../src/state.ts';
-import { encodeSelection, decodeSelection } from '../shared/navigation.ts';
+import { initialSelection, readSelection, readSelectionFromLocation, selectionHash, reconcileSnapshot, RefreshLoop, buildKnowledgeLayout, exactArtifact, exactTask, elapsedLabel } from '../src/state.ts';
+import { encodeSelection, decodeSelection, encodeSelectionQuery } from '../shared/navigation.ts';
+import { ApiError, request as apiRequest } from '../src/api.ts';
+import { LatestNavigation, resolvePresentation, planningRecordFragment, leaveRevokedChannelRoute, type PresentationReaders } from '../src/presentation.ts';
+
 import type { Artifact, TimelinePlan, Snapshot } from '../shared/contracts.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -10,7 +13,6 @@ import { TaskTimelineView } from '../src/components/TaskTimeline.tsx';
 import { AdmittedMarkdown, AdmittedLinks } from '../src/components/ReadOnlyViewer.tsx';
 import * as THREE from 'three';
 import { createSceneControls, projectSceneLabel, sceneLabelsOverlap } from '../src/components/KnowledgeScene.tsx';
-import { LatestNavigation, resolvePresentation, planningRecordFragment, type PresentationReaders } from '../src/presentation.ts';
 
 const snapshot=()=>({revision:'a',capturedAt:'now',workspaces:[{id:'one',slug:'First',notes:[{id:'n',title:'Note'}]},{id:'two',slug:'Second',notes:[]}],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]}) as unknown as Snapshot;
 test('middle drag pans focus with the camera; left orbit and wheel zoom keep their behavior',()=>{
@@ -386,4 +388,78 @@ test('pausing an enabled automatic history read clears busy; explicit retained r
  const reader=new SprintHistoryReader({policy:async()=>policyObservation(true),history:(_cursor,signal)=>{const result=deferred<Observation<SprintHistoryPage>>();pending.push({signal,result});return result.promise},onPolicy:()=>{},onPage:()=>{},onError:()=>{},onPolicyError:()=>{},onBusy:value=>busy=value,schedule:()=>1,cancel:()=>{}});
  reader.setActive(true);await tick();assert.equal(busy,true);reader.setActive(false);assert.equal(pending[0].signal.aborted,true);assert.equal(busy,false);
  const manual=reader.read();assert.equal(busy,true);reader.setActive(false);assert.equal(busy,true);pending[1].result.resolve({state:'empty',provenance:{},data:historyPage()});await manual;assert.equal(busy,false);reader.dispose();
+});
+
+test('canonical query-string URLs boot directly into workspace observations with legacy #wb= fallback',()=>{
+ const specKey='a'.repeat(64);
+ const queryStr=encodeSelectionQuery({workspaceId:'wb-main',workspaceView:'specifications',recordKey:specKey,section:'questions'});
+ const fromQuery=readSelectionFromLocation(queryStr,'');
+ assert.equal(fromQuery.view,'workspace');
+ assert.equal(fromQuery.workspaceId,'wb-main');
+ assert.equal(fromQuery.operation,'specifications');
+ assert.equal(fromQuery.recordKey,specKey);
+ assert.equal(fromQuery.section,'questions');
+
+ // observationFor queries view=workspace (not dashboard) directly from query string
+ const obs=observationFor(initialSelection,'',queryStr);
+ assert.deepEqual(obs,{view:'workspace',workspaceId:'wb-main',operation:'specifications',detail:true});
+
+ // Query-first precedence over legacy #wb= hash; legacy #wb= still works when search is empty
+ const legacyHash=encodeSelection({workspaceId:'wb-legacy',workspaceView:'rules'});
+ assert.equal(readSelectionFromLocation(queryStr,legacyHash).workspaceId,'wb-main');
+ assert.equal(readSelectionFromLocation('',legacyHash).workspaceId,'wb-legacy');
+ assert.deepEqual(observationFor(initialSelection,legacyHash,''),{view:'workspace',workspaceId:'wb-legacy',operation:'rules',detail:false});
+
+ // leaveRevokedChannelRoute resets /p/:channelId cleanly back to / and ignores ordinary /
+ const replaced:string[]=[];
+ const hist={replaceState:(_d:unknown,_t:string,url?:string|URL|null)=>{if(url)replaced.push(String(url));}};
+ assert.equal(leaveRevokedChannelRoute({pathname:'/p/'+'f'.repeat(32)},hist),true);
+ assert.deepEqual(replaced,['/']);
+ assert.equal(leaveRevokedChannelRoute({pathname:'/'},hist),false);
+ assert.deepEqual(replaced,['/']);
+});
+
+test('resolvePresentation reuses already-admitted artifact recordKeys from fresh snapshot without redundant /api/record fetches',async()=>{
+ const {current,workspace}=presentationFixture();
+ const rootKey='a'.repeat(64);
+ const taskKey='b'.repeat(64);
+ workspace.specifications[0].recordKey=rootKey;
+ workspace.artifacts[0].recordKey=rootKey;
+ workspace.artifacts[1].recordKey=taskKey;
+ let recordCalls=0;
+ const readers:PresentationReaders={
+  record:async()=>{recordCalls++;throw new Error('should not fetch cached artifact records');},
+  content:async()=>({kind:'artifact',title:'Doc',text:'Body'}),
+ };
+ const resolved=await resolvePresentation({workspaceId:'w',workspaceView:'specifications',recordKey:taskKey,specificationKey:rootKey,taskKey},current,readers,new AbortController().signal);
+ assert.equal(recordCalls,0);
+ assert.equal(resolved.selection.operation,'specifications');
+ assert.equal(resolved.selection.specificationPath,'spec.md');
+ assert.equal(resolved.selection.taskPath,'two/task.yaml');
+});
+
+test('api.ts suppresses wb-auth-expired on 401 scopeRequired="full" while preserving logout on ordinary 401',async()=>{
+ const originalFetch=globalThis.fetch;
+ const originalWindow=(globalThis as Record<string,unknown>).window;
+ const events:string[]=[];
+ (globalThis as Record<string,unknown>).window={dispatchEvent:(ev:Event)=>{events.push(ev.type);return true;}};
+ try{
+  globalThis.fetch=(async()=>new Response(JSON.stringify({error:'AUTH_REQUIRED',scopeRequired:'full'}),{status:401,headers:{'Content-Type':'application/json'}})) as typeof fetch;
+  await assert.rejects(
+   ()=>apiRequest('/api/storage/wb-1'),
+   (err:unknown)=>err instanceof ApiError&&err.status===401&&err.code==='AUTH_REQUIRED'&&err.scopeRequired==='full',
+  );
+  assert.deepEqual(events,[],'scopeRequired="full" 401 must NEVER dispatch wb-auth-expired');
+
+  globalThis.fetch=(async()=>new Response(JSON.stringify({error:'AUTH_REQUIRED'}),{status:401,headers:{'Content-Type':'application/json'}})) as typeof fetch;
+  await assert.rejects(
+   ()=>apiRequest('/api/snapshot'),
+   (err:unknown)=>err instanceof ApiError&&err.status===401&&err.scopeRequired===undefined,
+  );
+  assert.deepEqual(events,['wb-auth-expired'],'ordinary 401 must still dispatch wb-auth-expired');
+ }finally{
+  globalThis.fetch=originalFetch;
+  if(originalWindow===undefined)delete (globalThis as Record<string,unknown>).window;
+  else (globalThis as Record<string,unknown>).window=originalWindow;
+ }
 });

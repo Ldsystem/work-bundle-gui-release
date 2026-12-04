@@ -131,9 +131,13 @@ safeCodes.add('PAGE_HANDLE_REQUIRED');
 safeCodes.add('INTERACTION_UNAVAILABLE');
 safeCodes.add('CHANNEL_NOT_OPEN');
 safeCodes.add('CHANNEL_REVOKED');
+safeCodes.add('CHANNEL_UNAVAILABLE');
+safeCodes.add('PUBLISHER_UNAVAILABLE');
+safeCodes.add('PUBLISHER_DENIED');
+safeCodes.add('AUTH_REQUIRED');
 safeCodes.add('AUTO_PRESENT_GRANT_REQUIRED');
 
-const PRESENTATION_HINTS: Record<string, string> = {
+export const PRESENTATION_HINTS: Record<string, string> = {
   AUTO_PRESENT_GRANT_REQUIRED:
     'Auto-present requires --grant-local-auto-present (paired with --grant-local-present), or pass a paired pageHandle.',
   PAGE_HANDLE_REQUIRED:
@@ -156,6 +160,18 @@ const PRESENTATION_HINTS: Record<string, string> = {
     'The requested target selector could not be resolved in the selected workspace.',
   VIEW_UNAVAILABLE:
     'The requested view is not valid for the selected target.',
+  CHANNEL_NOT_OPEN:
+    'No browser tab is attached to this presentation channel yet. Open data.url (/p/:channelId?...) in the side-browser or system browser; once open, future wb_gui_present calls update it live.',
+  CHANNEL_REVOKED:
+    'The previous presentation channel was permanently revoked. Open the replacement data.url (/p/:newChannelId?...) in the browser to establish a fresh channel.',
+  CHANNEL_UNAVAILABLE:
+    'The presentation channel is unavailable or expired. Retry wb_gui_present to allocate a fresh channel, or check wb_gui_ensure_runtime.',
+  PUBLISHER_UNAVAILABLE:
+    'The local WorkBundle GUI publisher endpoint is unreachable. Run wb_gui_ensure_runtime and retry wb_gui_present.',
+  PUBLISHER_DENIED:
+    'The local WorkBundle GUI publisher capability did not match the running instance; rediscover or restart the runtime.',
+  AUTH_REQUIRED:
+    'This view requires full WorkBundle GUI sign-in (wb_session). Sign in to the full console in the browser tab and retry.',
 };
 
 export interface RuntimeToolClient {
@@ -466,7 +482,7 @@ export function registerMcpTools(
 
   add(
     'wb_gui_present',
-    'Present an admitted workspace view (including overview, agenda, specifications, knowledge, rules, credentials, repository, flows, or remote) in an auto-connecting /p/:channelId channel (channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
+    'Present an admitted workspace view (including overview, agenda, specifications, knowledge, rules, credentials, repository, flows, or remote) in an auto-connecting /p/:channelId channel (default when --grant-local-auto-present is active and pageHandle is omitted, or explicit channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
     presentationInputSchema,
     async (input, context) => {
       let publicationAttempted = false;
@@ -476,31 +492,41 @@ export function registerMcpTools(
       try {
         if (!presentation.granted) throw new Error('PRESENTATION_GRANT_REQUIRED');
 
-        if (input.channelMode === 'auto') {
+        const effectiveChannelMode =
+          input.channelMode ??
+          (input.pageHandle !== undefined
+            ? 'pageHandle'
+            : presentation.autoPresentGranted
+              ? 'auto'
+              : 'pageHandle');
+
+        if (effectiveChannelMode === 'auto') {
           if (!presentation.autoPresentGranted) throw new Error('AUTO_PRESENT_GRANT_REQUIRED');
           if (input.pageHandle) throw new Error('INVALID_ARGUMENTS');
         } else {
           if (!input.pageHandle) throw new Error('PAGE_HANDLE_REQUIRED');
         }
 
+        const effectiveInput: PresentationInput = { ...input, channelMode: effectiveChannelMode };
+
         const admissionDeadline = Date.now() + 15000;
         const handle = await discover({ deadline: admissionDeadline, signal });
         const destination = await admitPresentation(
           () =>
             facade.presentDestination(
-              input.workspaceId,
-              input.view,
+              effectiveInput.workspaceId,
+              effectiveInput.view,
               {
-                recordKey: input.recordKey,
-                contentRef: input.contentRef,
-                modelId: input.modelId,
-                nodeId: input.nodeId,
-                flowView: input.flowView,
-                repositoryId: input.repositoryId,
-                itemKey: input.itemKey,
-                commit: input.commit,
-                path: input.path,
-                ...(input.section !== undefined ? { section: input.section } : {}),
+                recordKey: effectiveInput.recordKey,
+                contentRef: effectiveInput.contentRef,
+                modelId: effectiveInput.modelId,
+                nodeId: effectiveInput.nodeId,
+                flowView: effectiveInput.flowView,
+                repositoryId: effectiveInput.repositoryId,
+                itemKey: effectiveInput.itemKey,
+                commit: effectiveInput.commit,
+                path: effectiveInput.path,
+                ...(effectiveInput.section !== undefined ? { section: effectiveInput.section } : {}),
               },
               handle.origin,
               signal,
@@ -514,17 +540,27 @@ export function registerMcpTools(
         if (!presentation.publish) {
           return {
             ...destination,
+            hint: PRESENTATION_HINTS.PUBLISHER_UNAVAILABLE,
             data: { ...destination.data, delivery: { status: 'not_delivered', reason: 'PUBLISHER_UNAVAILABLE' } },
           };
         }
         publicationAttempted = true;
         const publishDeadline = Date.now() + 5000;
-        return await presentation.publish(input, destination, publishDeadline, signal, handle);
+        const published = await presentation.publish(effectiveInput, destination, publishDeadline, signal, handle);
+        if (published.data.delivery.status !== 'applied') {
+          const hintKey = published.data.delivery.previousChannelRevoked
+            ? 'CHANNEL_REVOKED'
+            : published.data.delivery.reason;
+          const hint = hintKey ? PRESENTATION_HINTS[hintKey] : undefined;
+          if (hint) return { ...published, hint };
+        }
+        return published;
       } catch (error) {
         const code = failureCode(error);
         if (code === 'CHANNEL_NOT_OPEN' && admittedDestination) {
           return {
             ...admittedDestination,
+            hint: PRESENTATION_HINTS.CHANNEL_NOT_OPEN,
             data: { ...admittedDestination.data, delivery: { status: 'not_delivered' as const, reason: 'CHANNEL_NOT_OPEN' } },
           };
         }
@@ -571,14 +607,14 @@ export function registerMcpTools(
 
   add(
     'wb_gui_list_pages',
-    'List only ready pages explicitly approved for this isolated adapter owner. Unpaired and foreign pages are excluded.',
+    'List ready pages owned by this isolated adapter owner, including active auto-channels (mode: "channel", with channelId) and explicitly approved manual tabs (mode: "pageHandle"). Unpaired and foreign pages are excluded.',
     z.strictObject({}, { error: 'INVALID_ARGUMENTS: wb_gui_list_pages accepts no arguments' }),
     async (_args, context) => interact({ operation: 'pages' }, context),
   );
 
   add(
     'wb_gui_page_capabilities',
-    'Discover the existing registered presentation operation for an exact current owned page handle.',
+    'Discover the existing registered presentation operation for an exact current owned pageHandle or auto-channel handle.',
     z.strictObject(
       { pageHandle: interactionId },
       { error: 'INVALID_ARGUMENTS: invalid page_capabilities parameter' },
@@ -588,7 +624,7 @@ export function registerMcpTools(
 
   add(
     'wb_gui_detach_page',
-    'Revoke this owner’s exact page binding without closing the tab or stopping ordinary page reads. Fresh approval is required to attach again.',
+    'Revoke this owner’s exact manual page binding or permanently revoke an owned mode:"channel" auto-channel (and any bound wb_present_session) without closing the tab.',
     z.strictObject({ pageHandle: interactionId }, { error: 'INVALID_ARGUMENTS: invalid detach_page parameter' }),
     async (args, context) => interact({ operation: 'detach', ...args }, context),
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

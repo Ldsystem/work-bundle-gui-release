@@ -6,7 +6,7 @@ This optional host adapter reinforces WorkBundle GUI proactive presentation remi
 
 When an agent finishes a turn (`hookEventName: "Stop"` with `terminationReason: "NO_TOOL_CALL"` and no error), `remind-presentation.mjs` inspects a bounded tail (`<= 512 KiB`) of the supplied regular `transcriptPath` after the latest `USER_INPUT` entry:
 
-- If a mutating `orch.py` milestone command or `.work-bundle/orchestration/` write ran in the current turn with **no subsequent** `wb_gui_present` call, it returns `{"decision":"continue","reason":"..."}` so Antigravity wakes the agent once to call `wb_gui_present` with `channelMode: "auto"` (starting the runtime via `wb_gui_ensure_runtime` if stopped, or opening the returned `/p/:channelId#wb=...` URL in the side/system browser on `CHANNEL_NOT_OPEN`), and conclude briefly without retrying if unavailable.
+- If a mutating `orch.py` milestone command or `.work-bundle/orchestration/` write ran in the current turn with **no subsequent** `wb_gui_present` call (matched across direct tool calls and `call_mcp_tool` regardless of custom MCP server alias), it returns `{"decision":"continue","reason":"..."}` so Antigravity wakes the agent once to call `wb_gui_present` with `channelMode: "auto"` (starting the runtime via `wb_gui_ensure_runtime` if stopped, or opening the returned `/p/:channelId?...` URL in the side/system browser on `CHANNEL_NOT_OPEN`), and conclude briefly without retrying if unavailable.
 - If the artifact was already presented in the turn, no milestone ran, `error` is set, `terminationReason !== "NO_TOOL_CALL"`, or `continuationActive === true` (single-shot loop guard), it returns `{"decision":""}` silently.
 
 ## Opt-In Setup

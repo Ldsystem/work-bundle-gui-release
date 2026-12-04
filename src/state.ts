@@ -1,15 +1,24 @@
-import { decodeSelection, encodeSelection, sectionAnchorSchema, type SectionAnchor, type Selection as OpaqueSelection } from '../shared/navigation.ts';
+import { decodeSelection, decodeSelectionFromLocation, encodeSelection, sectionAnchorSchema, type SectionAnchor, type Selection as OpaqueSelection } from '../shared/navigation.ts';
 import type { Artifact, TimelinePlan, TimelineTask, ElapsedEstimate, Note, Snapshot } from '../shared/contracts.ts';
 
 export type Operation = import('../shared/navigation.ts').WorkspaceView;
 export interface Selection { modelId:string;nodeId:string;flowView:'business'|'implementation';flowParentId:string; view:'dashboard'|'workspace'; workspaceId:string; operation:Operation; section:SectionAnchor|''; specificationId:string; taskId:string; category:string; itemRef:string; noteId:string; knowledgeView:KnowledgeMode; knowledgeTag:string; specificationPath:string; specificationFamily:string; artifactPath:string; artifactFamily:string; planPath:string; phasePath:string; taskPath:string; breadcrumbs:string[]; recordKey:string; specificationKey:string; taskKey:string; agendaTab:'entries'|'sprints'; agendaLayout:'list'|'board'; agendaStatus:string; sprintId:string; stageId:string; activityKey:string;repositoryId:string;itemKey:string;commit:string;path:string }
 export const initialSelection:Selection={modelId:'',nodeId:'',flowView:'business',flowParentId:'',view:'dashboard',workspaceId:'',operation:'overview',section:'',specificationId:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes',knowledgeTag:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',agendaTab:'entries',agendaLayout:'list',agendaStatus:'',sprintId:'',stageId:'',activityKey:'',repositoryId:'',itemKey:'',commit:'',path:''};
 const operations:Operation[]=['overview','agenda','specifications','knowledge','rules','credentials','repository','flows','remote'];
+function selectionFromOpaque(opaque:OpaqueSelection):Selection {
+ return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'specifications',section:opaque.section??'',modelId:opaque.modelId??'',nodeId:opaque.nodeId??'',flowView:opaque.flowView??'business',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''};
+}
 export function readSelection(hash:string):Selection {
- const opaque=decodeSelection(hash);if(opaque)return {...initialSelection,view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'specifications',section:opaque.section??'',modelId:opaque.modelId??'',nodeId:opaque.nodeId??'',flowView:opaque.flowView??'business',recordKey:opaque.recordKey??'',itemRef:opaque.contentRef??'',specificationKey:opaque.specificationKey??'',taskKey:opaque.taskKey??'',repositoryId:opaque.repositoryId??'',itemKey:opaque.itemKey??'',commit:opaque.commit??'',path:opaque.path??''};
+ const opaque=decodeSelection(hash);if(opaque)return selectionFromOpaque(opaque);
  const [route,query='']=hash.replace(/^#/,'').split('?');const p=new URLSearchParams(query);
  const parsedSection=sectionAnchorSchema.safeParse(p.get('section'));
  return {...initialSelection,view:route==='/workspace'?'workspace':'dashboard',workspaceId:p.get('workspace')??'',operation:operations.includes(p.get('op') as Operation)?p.get('op') as Operation:'overview',section:parsedSection.success?parsedSection.data:'',modelId:p.get('model')??'',nodeId:p.get('node')??'',flowView:p.get('fview')==='implementation'?'implementation':'business',flowParentId:p.get('parent')??'',specificationId:p.get('spec')??'',taskId:p.get('task')??'',category:p.get('category')??'',itemRef:p.get('item')??'',noteId:p.get('note')??'',knowledgeView:p.get('kview')==='tags'?'tags':'notes',knowledgeTag:p.get('tag')??'',agendaTab:p.get('atab')==='sprints'?'sprints':'entries',agendaLayout:p.get('layout')==='board'?'board':'list',agendaStatus:p.get('status')??'',sprintId:p.get('sprint')??'',stageId:p.get('stage')??'',activityKey:p.get('activity')??'',...Object.fromEntries(exactFields.map(key=>[key,p.get(key)??''])),breadcrumbs:readBreadcrumbs(p.get('trail'))};
+}
+/** Query-first location parser for canonical /p/:channelId?<allowlisted-qs> with legacy #wb= read fallback. */
+export function readSelectionFromLocation(search:string,hash:string):Selection {
+ const opaque=decodeSelectionFromLocation(search,hash);
+ if(opaque)return selectionFromOpaque(opaque);
+ return readSelection(hash);
 }
 const exactFields=['specificationPath','specificationFamily','artifactPath','artifactFamily','planPath','phasePath','taskPath'] as const;
 function readBreadcrumbs(raw:string|null):string[]{try{const v=JSON.parse(raw??'[]');return Array.isArray(v)&&v.every(x=>typeof x==='string')?v:[]}catch{return []}}
@@ -34,7 +43,8 @@ export function elapsedLabel(estimate:ElapsedEstimate|undefined):string {
 }
 /** Quick Operations order: two per row in the sidebar grid, so Visible Rules and Credentials share the last row. */
 export const QUICK_OPERATIONS=['overview','specifications','flows','knowledge','agenda','rules','credentials'] as const satisfies readonly Operation[];
-export function admittedSelection(fragment:string):OpaqueSelection|null{return decodeSelection(fragment)}
+export function admittedSelection(fragment:string,search=''):OpaqueSelection|null{return decodeSelectionFromLocation(search,fragment)}
+export function admittedSelectionFromLocation(search:string,hash:string):OpaqueSelection|null{return decodeSelectionFromLocation(search,hash)}
 export const clearExploration={modelId:'',nodeId:'',flowView:'business' as const,flowParentId:'',section:'' as const,specificationId:'',specificationPath:'',specificationFamily:'',artifactPath:'',artifactFamily:'',planPath:'',phasePath:'',taskPath:'',taskId:'',category:'',itemRef:'',noteId:'',knowledgeView:'notes' as const,knowledgeTag:'',breadcrumbs:[],recordKey:'',specificationKey:'',taskKey:'',stageId:'',activityKey:'',repositoryId:'',itemKey:'',commit:'',path:''};
 // Preserve equal branches at every depth so polling cannot remount viewers or reset a scene.
 function share(old:unknown,next:unknown):unknown {

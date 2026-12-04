@@ -7,6 +7,7 @@ import {
  KeyRound,
  LayoutDashboard,
  ListTodo,
+ Lock,
  Network,
  PanelLeftClose,
  PanelLeftOpen,
@@ -14,6 +15,7 @@ import {
  ShieldCheck,
 } from 'lucide-react';
 import type {Workspace} from '../../../shared/contracts.ts';
+import {isNonSensitiveView} from '../../../shared/navigation.ts';
 import {clearExploration,initialSelection,QUICK_OPERATIONS,type Operation,type Selection} from '../../state.ts';
 import {Clip} from '../viz/Clip.tsx';
 
@@ -41,9 +43,22 @@ export interface WorkspaceConsoleProps {
  collapsed?:boolean;
  onToggleCollapse?:()=>void;
  navigate:(p:Partial<Selection>)=>void;
+ scopedPresentation?:boolean;
+ scopedWorkspaceId?:string;
+ onRequireFullSignIn?:()=>void;
 }
 
-export function WorkspaceConsole({workspaces,workspace,selection,collapsed=false,onToggleCollapse,navigate}:WorkspaceConsoleProps){
+export function WorkspaceConsole({
+ workspaces,
+ workspace,
+ selection,
+ collapsed=false,
+ onToggleCollapse,
+ navigate,
+ scopedPresentation=false,
+ scopedWorkspaceId,
+ onRequireFullSignIn,
+}:WorkspaceConsoleProps){
  const list=useRef<HTMLDivElement>(null);
  const activeWorkspace=workspace??workspaces?.find(w=>w.id===selection.workspaceId);
  /* On narrow viewports the registry is a horizontal strip; keep the selected chip in view. */
@@ -69,20 +84,22 @@ export function WorkspaceConsole({workspaces,workspace,selection,collapsed=false
   <nav className="rail-operations" aria-label="Workspace views">
    {RAIL_OPERATIONS.map(op=>{
     const Icon=op.icon;
-    const active=selection.view==='workspace'&&!!activeWorkspace?.available&&selection.operation===op.id;
+    const gated=scopedPresentation&&!isNonSensitiveView(op.id);
+    const active=!gated&&selection.view==='workspace'&&!!activeWorkspace?.available&&selection.operation===op.id;
     return <button
      key={op.id}
      type="button"
      data-operation={op.id}
-     className={'rail-nav-btn'+(active?' selected':'')}
+     data-requires-full-auth={gated?'true':undefined}
+     className={'rail-nav-btn'+(active?' selected':'')+(gated?' is-gated':'')}
      aria-pressed={active}
-     aria-label={op.label}
-     title={op.label}
-     disabled={!activeWorkspace?.available}
-     onClick={()=>navigate({...clearExploration,view:'workspace',operation:op.id})}
+     aria-label={gated?`${op.label} (Full Console sign-in required)`:op.label}
+     title={gated?`Sign in for Full Console to view ${op.label}`:op.label}
+     disabled={!gated&&!activeWorkspace?.available}
+     onClick={()=>gated?onRequireFullSignIn?.():navigate({...clearExploration,view:'workspace',operation:op.id})}
     >
      <span className="op-icon" aria-hidden="true"><Icon size={16}/></span>
-     {!collapsed&&<span className="rail-label">{op.label}</span>}
+     {!collapsed&&<span className="rail-label">{op.label}{gated&&<Lock size={12} className="rail-lock-icon" aria-hidden="true"/>}</span>}
     </button>;
    })}
   </nav>
@@ -100,19 +117,25 @@ export function WorkspaceConsole({workspaces,workspace,selection,collapsed=false
    <div className="rail-workspaces">
     <h2>Workspaces</h2>
     <div ref={list} className="bounded-list registry-list">
-     {workspaces?.map(w=><button
-      key={w.id}
-      type="button"
-      className={(selection.workspaceId===w.id?'selected':'')+(w.available?'':' is-unavailable')}
-      aria-pressed={selection.workspaceId===w.id}
-      onClick={()=>navigate({...initialSelection,view:'workspace',workspaceId:w.id})}
-     >
-      <span className="op-icon" aria-hidden="true"><FolderOpen size={15}/></span>
-      <span className="workspace-menu-label">
-       <Clip text={w.slug} className="workspace-menu-title" focusable={false}/>
-       {!w.available&&<small className="warning">{w.reason??'Unavailable'}</small>}
-      </span>
-     </button>)}
+     {workspaces?.map(w=>{
+      const gatedWorkspace=scopedPresentation&&!!scopedWorkspaceId&&w.id!==scopedWorkspaceId;
+      return <button
+       key={w.id}
+       type="button"
+       data-requires-full-auth={gatedWorkspace?'true':undefined}
+       className={(selection.workspaceId===w.id?'selected':'')+(w.available?'':' is-unavailable')+(gatedWorkspace?' is-gated':'')}
+       aria-pressed={selection.workspaceId===w.id}
+       title={gatedWorkspace?'Sign in for Full Console to switch workspaces':undefined}
+       onClick={()=>gatedWorkspace?onRequireFullSignIn?.():navigate({...initialSelection,view:'workspace',workspaceId:w.id})}
+      >
+       <span className="op-icon" aria-hidden="true"><FolderOpen size={15}/></span>
+       <span className="workspace-menu-label">
+        <Clip text={w.slug} className="workspace-menu-title" focusable={false}/>
+        {!w.available&&<small className="warning">{w.reason??'Unavailable'}</small>}
+       </span>
+      </button>;
+     })}
+     {scopedPresentation&&onRequireFullSignIn&&<button type="button" className="rail-signin-prompt" onClick={onRequireFullSignIn}><Lock size={13} aria-hidden="true"/> Sign in for all workspaces</button>}
     </div>
    </div>
   )}

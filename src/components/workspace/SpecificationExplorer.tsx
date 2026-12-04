@@ -101,8 +101,6 @@ export function specTabForSection(section?: string): SpecExplorerTab | null {
       return 'timeline';
     case 'flows':
       return 'flows';
-    case 'raw':
-      return 'overview';
     default:
       return null;
   }
@@ -501,6 +499,9 @@ export interface SpecificationExplorerProps {
   onRead: (t: ViewerTarget) => void;
   refresh?: string;
   section?: string;
+  presentationRevision?: number;
+  scopedPresentation?: boolean;
+  onRequireFullSignIn?: () => void;
 }
 
 export interface SpecificationExplorerViewProps extends SpecificationExplorerProps {
@@ -587,6 +588,8 @@ export function SpecificationExplorerView({
   onRead,
   refresh = '',
   section,
+  scopedPresentation = false,
+  onRequireFullSignIn,
   activeTab: controlledTab,
   onTabChange,
   specIndex: providedSpecIndex,
@@ -1388,6 +1391,8 @@ export function SpecificationExplorerView({
               plans={filteredPlans}
               selection={selection}
               navigate={navigate}
+              scopedPresentation={scopedPresentation}
+              onRequireFullSignIn={onRequireFullSignIn}
             />
           ) : (
             <HudPanel
@@ -1561,6 +1566,7 @@ function StatefulSpecificationDetail({
   }, [
     selected.path,
     props.section,
+    props.presentationRevision,
     props.selection.nodeId,
     props.selection.taskPath,
     props.selection.taskId,

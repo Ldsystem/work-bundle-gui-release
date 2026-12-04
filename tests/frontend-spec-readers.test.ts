@@ -327,7 +327,7 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
   assert.equal(specTabForSection('phase'), 'timeline');
   assert.equal(specTabForSection('task'), 'timeline');
   assert.equal(specTabForSection('flows'), 'flows');
-  assert.equal(specTabForSection('raw'), 'overview');
+  assert.equal(specTabForSection('raw'), null);
   assert.equal(resolveInitialSpecTab(initialSelection, spec), 'flows');
   assert.equal(resolveInitialSpecTab({...initialSelection, nodeId: 'bf-human'}, spec), 'flows');
   assert.equal(resolveInitialSpecTab({...initialSelection, taskId: 'task-readers'}, spec), 'timeline');
@@ -419,11 +419,11 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
   assert.doesNotMatch(timelineHtml, /<dl[^>]*task-kv/);
   assertNoJsonLeak(timelineHtml, 'SpecificationExplorer timeline tab');
 
-  // Raw section redirects cleanly to Overview; Raw YAML tab is omitted in SpecificationExplorer
+  // Retired 'raw' section is no longer mapped; v2 specs fall back to default Flowchart tab and omit Raw YAML
   const rawFallbackHtml = renderToStaticMarkup(
     createElement(SpecificationExplorer, {workspace: w, selection, section: 'raw', navigate: () => {}, onRead: () => {}}),
   );
-  assert.match(rawFallbackHtml, /id="spec-panel-overview"/);
+  assert.match(rawFallbackHtml, /id="spec-panel-flows"/);
   assert.doesNotMatch(rawFallbackHtml, /data-testid="spec-raw-yaml"/);
   assert.doesNotMatch(rawFallbackHtml, />Raw YAML</);
 });
@@ -842,4 +842,92 @@ test('OpenQuestionsTabView and extractQuestions retain and mark resolved questio
   const dedupeExtracted = extractQuestions(dedupeSpec);
   assert.equal(dedupeExtracted.length, 1);
   assert.equal(dedupeExtracted[0].decision_id, 'DEC-9');
+});
+
+test('OpenQuestionsTabView renders DEC-7 Tendency Badges, Recommended pill, and Tradeoffs callout alongside legacy string options', () => {
+  const html = renderToStaticMarkup(
+    createElement(OpenQuestionsTabView, {
+      questions: [
+        {
+          id: 'OQ-TENDENCY',
+          status: 'open',
+          blocking: true,
+          uncertainty: 'How should session persistence work across restarts?',
+          required_resolution: 'Pick a long-term auth model.',
+          advised_options: [
+            {
+              id: 'OPT-A',
+              label: 'Preferred port 43127 + scoped ticket',
+              tendency: 'fundamental',
+              summary: 'Fixes root port-churn and first-open friction permanently.',
+              recommended: true,
+            },
+            {
+              label: 'Static port only',
+              tendency: 'incremental-compromise',
+              summary: 'Preserves cookies after login without scoped ticket.',
+              tradeoffs: 'First open still hits login screen.',
+            },
+            {
+              label: 'Temporary bridge cookie',
+              tendency: 'transitional-compromise',
+              summary: 'Bridges until OAuth lands.',
+              tradeoffs: 'Requires follow-up cleanup.',
+            },
+            {
+              label: 'Keep current 8h cookie',
+              tendency: 'conservative-deferral',
+              summary: 'Defers auth refactor to next milestone.',
+              tradeoffs: 'Repeated login friction continues.',
+            },
+            {
+              label: 'Auto-login on localhost',
+              tendency: 'convenience-tradeoff',
+              summary: 'Removes all auth prompts.',
+              tradeoffs: 'Weakens localhost isolation.',
+            },
+          ],
+        },
+        {
+          id: 'OQ-LEGACY',
+          status: 'open',
+          blocking: false,
+          uncertainty: 'Legacy string options still render cleanly?',
+          advised_options: ['Plain Option A', 'Plain Option B'],
+        },
+      ],
+      contextObj: null,
+      blockingQuestionCount: 1,
+      specIndex: null,
+      onOpenFlowNode: () => {},
+    }),
+  );
+
+  assert.match(html, /data-option-tendency="fundamental"/);
+  assert.match(html, /One-time fundamental/);
+  assert.match(html, /Recommended/);
+  assert.match(html, /OPT-A/);
+  assert.match(html, /data-option-tendency="incremental-compromise"/);
+  assert.match(html, /Incremental compromise/);
+  assert.match(html, /data-option-tendency="transitional-compromise"/);
+  assert.match(html, /Transitional compromise/);
+  assert.match(html, /data-option-tendency="conservative-deferral"/);
+  assert.match(html, /Conservative deferral/);
+  assert.match(html, /data-option-tendency="convenience-tradeoff"/);
+  assert.match(html, /Convenience tradeoff/);
+  assert.match(html, /Tradeoffs \/ remaining debt/);
+  assert.match(html, /First open still hits login screen\./);
+  // Legacy plain-string options still render cleanly without broken badges
+  assert.match(html, /Plain Option A/);
+  assert.match(html, /Plain Option B/);
+  assertNoJsonLeak(html, 'OpenQuestionsTabView DEC-7 tendency badges');
+});
+
+test('SpecificationExplorer wires presentationRevision into tab-sync effect so repeated same-section presentations re-apply after manual tab switches', () => {
+  const src = readFileSync(
+    resolve(import.meta.dirname, '../src/components/workspace/SpecificationExplorer.tsx'),
+    'utf8',
+  );
+  assert.match(src, /presentationRevision\?:\s*number/);
+  assert.match(src, /props\.presentationRevision/);
 });

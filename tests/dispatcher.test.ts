@@ -146,11 +146,73 @@ test('same independent dispatcher and bridge carry SDK calls through actual Sock
     assert.equal((await bridge.call('socket-page', 'effect', {})).status, 'completed');
     assert.equal(effects, 1);
     await transport.close();
+    assert.equal(socket.connected, true, 'transport.close() must not call socket.disconnect() and abort reconnection');
     await assert.rejects(transport.send({ jsonrpc: '2.0', method: 'ping', id: 100 }));
-    await new Promise(resolve => setTimeout(resolve, 10));
+    socket.disconnect();
+    await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal((await bridge.call('socket-page', 'effect', {})).status, 'not_delivered');
     assert.equal(effects, 1);
   } finally { await bridge.dispose(); await dispatcher.dispose(); await new Promise<void>(resolve => sockets.close(() => resolve())); }
+});
+
+test('SocketMcpTransport close() preserves Socket.IO multi-attempt auto-reconnection', async () => {
+  const http1 = createServer(); const io1 = new Server(http1);
+  await new Promise<void>(resolve => http1.listen(0, '127.0.0.1', resolve));
+  const address = http1.address(); assert.ok(address && typeof address === 'object');
+  const port = address.port;
+  let disconnectCalls = 0;
+  const socket = io(`http://127.0.0.1:${port}`, {
+    transports: ['websocket'],
+    autoConnect: false,
+    reconnection: true,
+    reconnectionAttempts: 8,
+    reconnectionDelay: 40,
+    reconnectionDelayMax: 80,
+    randomizationFactor: 0,
+  });
+  const origDisconnect = socket.disconnect.bind(socket);
+  socket.disconnect = (() => { disconnectCalls++; return origDisconnect(); }) as typeof socket.disconnect;
+
+  let activeTransport: SocketMcpTransport | null = null;
+  let reconnectAttempts = 0;
+  const cycleTransport = async () => {
+    const prev = activeTransport;
+    activeTransport = null;
+    if (prev) await prev.close();
+    const next = new SocketMcpTransport(socket);
+    await next.start();
+    activeTransport = next;
+  };
+  socket.io.on('reconnect_attempt', () => { reconnectAttempts++; void cycleTransport(); });
+
+  let io2: Server | undefined;
+  let http2: ReturnType<typeof createServer> | undefined;
+  try {
+    await cycleTransport();
+    const firstConnected = new Promise<void>(resolve => socket.once('connect', resolve));
+    socket.connect();
+    await firstConnected;
+
+    // Shut down server so multiple reconnect attempts fail while closing/recreating SocketMcpTransport
+    await new Promise<void>(resolve => io1.close(() => resolve()));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.ok(reconnectAttempts >= 2, `expected >= 2 reconnect attempts, saw ${reconnectAttempts}`);
+    assert.equal(disconnectCalls, 0, 'transport.close() during failed reconnects must never call socket.disconnect()');
+
+    // Bring replacement server back on the same port and confirm auto-reconnect completes
+    http2 = createServer();
+    io2 = new Server(http2);
+    const reconnected = new Promise<void>(resolve => socket.once('connect', resolve));
+    await new Promise<void>(resolve => http2!.listen(port, '127.0.0.1', resolve));
+    await Promise.race([reconnected, new Promise((_, reject) => setTimeout(() => reject(new Error('RECONNECT_TIMEOUT')), 2000))]);
+    assert.equal(socket.connected, true);
+    assert.equal(disconnectCalls, 0);
+  } finally {
+    origDisconnect();
+    const t = activeTransport as SocketMcpTransport | null;
+    if (t) await t.close().catch(() => {});
+    if (io2) await new Promise<void>(resolve => io2!.close(() => resolve()));
+  }
 });
 
 test('disconnect after eligibility but before emit reports no delivery; sent-but-lost remains unknown', async () => {

@@ -2059,6 +2059,65 @@
   font-size: 12.5px;
   line-height: 1.5;
 }
+.oq-option-card.is-typed {
+  flex-direction: row;
+  padding: 10px 12px;
+}
+.oq-option-card.is-recommended {
+  border-color: color-mix(in oklab, var(--cyan) 48%, var(--border-soft));
+  background: color-mix(in oklab, var(--cyan) 5%, var(--surface));
+}
+.oq-option-card.is-compact {
+  padding: 7px 9px;
+  gap: 7px;
+}
+.oq-option-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.oq-option-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.oq-option-summary {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.52;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.oq-option-tradeoffs {
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, var(--amber) 34%, var(--border-soft));
+  border-inline-start: 3px solid var(--amber);
+  background: color-mix(in oklab, var(--amber) 7%, var(--surface));
+}
+.oq-option-tradeoffs-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--amber-fg);
+  margin-bottom: 2px;
+}
+.oq-option-tradeoffs-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.flow-question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
 .plans-empty-card {
   display: flex;
   align-items: center;

@@ -117,8 +117,8 @@ export function readLivePreference(storage:Pick<Storage,'getItem'>):boolean{
  try{return storage.getItem(LIVE_REFRESH_KEY)!=='false';}catch{return true;}
 }
 
-export function observationFor(selection:Selection,fragment:string):BrowserObservation{
- const opaque=admittedSelection(fragment);
+export function observationFor(selection:Selection,fragment:string,search=''):BrowserObservation{
+ const opaque=admittedSelection(fragment,search);
  if(opaque)return {view:'workspace',workspaceId:opaque.workspaceId,operation:opaque.workspaceView??'overview',detail:!!(opaque.recordKey||opaque.specificationKey||opaque.taskKey||opaque.contentRef)};
  if(selection.view==='dashboard'||!selection.workspaceId)return {view:'dashboard'};
  return {view:'workspace',workspaceId:selection.workspaceId,operation:selection.operation,detail:selection.operation==='specifications'&&!!(selection.specificationId||selection.specificationPath||selection.artifactPath)};

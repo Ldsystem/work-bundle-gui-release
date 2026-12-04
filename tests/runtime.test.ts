@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { build } from 'esbuild';
 import { createApp, parseServerCliArgs } from '../server/index.ts';
-import { createRuntimeClient, runtimeContextFromLaunch, RUNTIME_HANDLE_FILENAME, RUNTIME_LOCK_FILENAME, type RuntimeContext, type RuntimeHandle } from '../server/runtime.ts';
+import { createRuntimeClient, DEFAULT_PREFERRED_PORT, runtimeContextFromLaunch, RUNTIME_HANDLE_FILENAME, RUNTIME_LOCK_FILENAME, type RuntimeContext, type RuntimeHandle } from '../server/runtime.ts';
 import { windowsPrivateState } from '../server/windows-private-state.ts';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -89,8 +89,60 @@ test('killed startup holding inherited fd 3 recovers without age or PID heuristi
  const {root,context}=fixture();const pidPath=join(root,'startup.pid');const prior=process.env.FIXTURE_PID_FILE;process.env.FIXTURE_PID_FILE=pidPath;let pending:Promise<Awaited<ReturnType<ReturnType<typeof createRuntimeClient>['ensure']>>>|undefined;let recovered:RuntimeHandle|undefined;
  try{pending=createRuntimeClient({...context,entryPath:holder}).ensure({deadline:Date.now()+3000});await until(()=>existsSync(pidPath));const ownedPid=Number(readFileSync(pidPath,'utf8'));assert.ok(ownedPid>0);assert.equal(existsSync(join(context.runtimeRoot!,RUNTIME_HANDLE_FILENAME)),false);process.kill(ownedPid,'SIGKILL');assert.deepEqual(await pending,{ok:false,reason:'STARTUP_FAILED'});const started=await createRuntimeClient(context).ensure();assert.ok(started.ok,JSON.stringify(started));recovered=started.handle;}finally{if(prior===undefined)delete process.env.FIXTURE_PID_FILE;else process.env.FIXTURE_PID_FILE=prior;if(recovered)await stopOwned(context,recovered);rmSync(root,{recursive:true,force:true})}
 });
-test('launch context uses fixed normal roots and explicit isolated test path',()=>{
- const previous={isolated:process.env.WB_GUI_ISOLATED_TEST,testRoot:process.env.WB_GUI_TEST_RUNTIME_ROOT,port:process.env.WB_GUI_PORT};const {root,context}=fixture();try{delete process.env.WB_GUI_ISOLATED_TEST;process.env.WB_GUI_TEST_RUNTIME_ROOT=context.runtimeRoot;delete process.env.WB_GUI_PORT;const normal=runtimeContextFromLaunch(new URL('../server/runtime-cli.ts',import.meta.url).href);assert.notEqual(normal.runtimeRoot,context.runtimeRoot);assert.equal(normal.port,0);assert.equal(normal.presentationStateRoot,installationStateRoot(source));assert.ok(!normal.presentationStateRoot!.startsWith(source),'private account/presentation state must live outside the installation directory');process.env.WB_GUI_ISOLATED_TEST='1';const isolated=runtimeContextFromLaunch(pathToFileURL(cli).href);assert.equal(isolated.runtimeRoot,context.runtimeRoot);assert.equal(isolated.installationRoot,compiled);assert.equal(isolated.presentationStateRoot,join(context.runtimeRoot!,'private'))}finally{for(const [key,value] of Object.entries({WB_GUI_ISOLATED_TEST:previous.isolated,WB_GUI_TEST_RUNTIME_ROOT:previous.testRoot,WB_GUI_PORT:previous.port})){if(value===undefined)delete process.env[key];else process.env[key]=value}rmSync(root,{recursive:true,force:true})}
+test('launch context uses fixed normal roots, preferred port 43127 (0 in isolated tests), and explicit strict WB_GUI_PORT',()=>{
+ const previous={isolated:process.env.WB_GUI_ISOLATED_TEST,testRoot:process.env.WB_GUI_TEST_RUNTIME_ROOT,port:process.env.WB_GUI_PORT};const {root,context}=fixture();try{delete process.env.WB_GUI_ISOLATED_TEST;process.env.WB_GUI_TEST_RUNTIME_ROOT=context.runtimeRoot;delete process.env.WB_GUI_PORT;const normal=runtimeContextFromLaunch(new URL('../server/runtime-cli.ts',import.meta.url).href);assert.notEqual(normal.runtimeRoot,context.runtimeRoot);assert.equal(normal.port,0);assert.equal(normal.preferredPort,DEFAULT_PREFERRED_PORT);assert.equal(normal.presentationStateRoot,installationStateRoot(source));assert.ok(!normal.presentationStateRoot!.startsWith(source),'private account/presentation state must live outside the installation directory');process.env.WB_GUI_ISOLATED_TEST='1';const isolated=runtimeContextFromLaunch(pathToFileURL(cli).href);assert.equal(isolated.runtimeRoot,context.runtimeRoot);assert.equal(isolated.port,0);assert.equal(isolated.preferredPort,0);assert.equal(isolated.installationRoot,compiled);assert.equal(isolated.presentationStateRoot,join(context.runtimeRoot!,'private'));process.env.WB_GUI_PORT='43999';const explicit=runtimeContextFromLaunch(pathToFileURL(cli).href);assert.equal(explicit.port,43999);assert.equal(explicit.preferredPort,0);}finally{for(const [key,value] of Object.entries({WB_GUI_ISOLATED_TEST:previous.isolated,WB_GUI_TEST_RUNTIME_ROOT:previous.testRoot,WB_GUI_PORT:previous.port})){if(value===undefined)delete process.env[key];else process.env[key]=value}rmSync(root,{recursive:true,force:true})}
+});
+
+test('non-strict preferredPort binds when free, falls back to OS port 0 on EADDRINUSE, and discoverBound accepts fallback without PORT_CONFLICT',async()=>{
+ // Case 1: preferredPort is free -> binds that exact port
+ {
+  const {root,context}=fixture();
+  const probe=createServer();
+  await new Promise<void>(done=>probe.listen(0,'127.0.0.1',done));
+  const freePort=(probe.address() as {port:number}).port;
+  await new Promise<void>(done=>probe.close(()=>done()));
+  let owned:RuntimeHandle|undefined;
+  try{
+   const started=await createRuntimeClient({...context,preferredPort:freePort}).ensure();
+   assert.ok(started.ok,JSON.stringify(started));
+   owned=started.handle;
+   assert.equal(Number(new URL(started.handle.origin).port),freePort);
+   const discovered=await createRuntimeClient({...context,preferredPort:freePort}).discover();
+   assert.ok(discovered.ok);
+   assert.equal(discovered.handle.origin,started.handle.origin);
+  }finally{
+   if(owned)await stopOwned(context,owned);
+   rmSync(root,{recursive:true,force:true});
+  }
+ }
+ // Case 2: preferredPort is occupied -> falls back cleanly to OS port 0 and discoverBound/ensure reuse it without PORT_CONFLICT
+ {
+  const {root,context}=fixture();
+  const blocker=createServer((_req,res)=>res.end('occupied'));
+  await new Promise<void>(done=>blocker.listen(0,'127.0.0.1',done));
+  const occupiedPort=(blocker.address() as {port:number}).port;
+  let owned:RuntimeHandle|undefined;
+  try{
+   const started=await createRuntimeClient({...context,preferredPort:occupiedPort}).ensure();
+   assert.ok(started.ok,JSON.stringify(started));
+   owned=started.handle;
+   const actualPort=Number(new URL(started.handle.origin).port);
+   assert.notEqual(actualPort,occupiedPort,'must fall back to a free OS ephemeral port');
+   assert.ok(actualPort>0);
+   const discovered=await createRuntimeClient({...context,preferredPort:occupiedPort}).discover();
+   assert.ok(discovered.ok,'discoverBound must accept fallback port without PORT_CONFLICT');
+   assert.equal(discovered.handle.origin,started.handle.origin);
+   const reused=await createRuntimeClient({...context,preferredPort:occupiedPort}).ensure();
+   assert.ok(reused.ok);
+   assert.equal(reused.status,'reused');
+   // Explicit strict port mismatch STILL produces PORT_CONFLICT
+   assert.deepEqual(await createRuntimeClient({...context,port:occupiedPort}).discover(),{ok:false,reason:'PORT_CONFLICT'});
+  }finally{
+   if(owned)await stopOwned(context,owned);
+   await new Promise<void>(done=>blocker.close(()=>done()));
+   rmSync(root,{recursive:true,force:true});
+  }
+ }
 });
 test('unsupported platform refuses before runtime filesystem effects',async()=>{
  const descriptor=Object.getOwnPropertyDescriptor(process,'platform')!;const {root,context}=fixture();try{Object.defineProperty(process,'platform',{value:'aix'});assert.deepEqual(await createRuntimeClient(context).ensure(),{ok:false,reason:'PLATFORM_UNSUPPORTED'});assert.equal(existsSync(context.runtimeRoot!),false)}finally{Object.defineProperty(process,'platform',descriptor);rmSync(root,{recursive:true,force:true})}

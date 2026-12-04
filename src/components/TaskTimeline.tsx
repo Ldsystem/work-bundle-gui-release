@@ -68,6 +68,8 @@ export interface TaskTimelineProps {
  navigate:(patch:Partial<Selection>)=>void;
  renderLiveWorkers?:(task:TimelineTask)=>ReactNode;
  initialTab?:TaskDrawerTab;
+ scopedPresentation?:boolean;
+ onRequireFullSignIn?:()=>void;
 }
 
 export interface TaskTimelineViewProps extends TaskTimelineProps {
@@ -86,6 +88,8 @@ function TaskDrawer({
  activeTab,
  onTabChange,
  renderLiveWorkers,
+ scopedPresentation=false,
+ onRequireFullSignIn,
 }:{
  task:TimelineTask;
  selection:Selection;
@@ -93,6 +97,8 @@ function TaskDrawer({
  activeTab:TaskDrawerTab;
  onTabChange:(tab:TaskDrawerTab)=>void;
  renderLiveWorkers?:(task:TimelineTask)=>ReactNode;
+ scopedPresentation?:boolean;
+ onRequireFullSignIn?:()=>void;
 }){
  const idBase='task-details-'+pathId(task.path);
  const category=task.categories.find(c=>c.kind===selection.category);
@@ -241,7 +247,7 @@ function TaskDrawer({
       </div>;
      })}
      {selection.itemRef&&!item&&<p className="warning">Selected item is no longer in this task category.</p>}
-     {item?.contentRef&&<ReadOnlyViewer target={{ref:item.contentRef,label:item.label,type:item.type,scope:item.sourceScope,workspaceId:selection.workspaceId}} onClose={()=>navigate({itemRef:''})}/>}
+     {item?.contentRef&&<ReadOnlyViewer target={{ref:item.contentRef,label:item.label,type:item.type,scope:item.sourceScope,workspaceId:selection.workspaceId}} scopedPresentation={scopedPresentation} onRequireFullSignIn={onRequireFullSignIn} onClose={()=>navigate({itemRef:''})}/>}
     </div>
    </div>
   </div>}
@@ -308,6 +314,8 @@ export function TaskTimelineView({
  navigate,
  repositoryMembers=[],
  renderLiveWorkers,
+ scopedPresentation=false,
+ onRequireFullSignIn,
  statusFilter,
  onStatusFilterChange,
  searchQuery,
@@ -458,6 +466,8 @@ export function TaskTimelineView({
             activeTab={activeTab}
             onTabChange={onTabChange}
             renderLiveWorkers={renderLiveWorkers}
+            scopedPresentation={scopedPresentation}
+            onRequireFullSignIn={onRequireFullSignIn}
            />}
           </div>
          </div>;
@@ -488,11 +498,24 @@ export default function TaskTimeline(props:TaskTimelineProps){
  },[props.selection.taskPath,props.selection.category,props.selection.itemRef]);
 
  const workspaceId=props.selection.workspaceId;
+ const scopedPresentation=props.scopedPresentation===true;
+ const onRequireFullSignIn=props.onRequireFullSignIn;
+ const scopedRenderLiveWorkers=useCallback(
+  ()=><div className="task-live-placeholder" data-testid="scoped-live-workers-gate">
+   <Cpu size={18} aria-hidden="true"/>
+   <div>
+    <h4>Live worker telemetry requires Full Console sign-in</h4>
+    <p className="muted">Scoped Presentation mode suppresses live worker telemetry requests.</p>
+    {onRequireFullSignIn&&<button type="button" className="link-button" onClick={onRequireFullSignIn}>Sign in for Full Console</button>}
+   </div>
+  </div>,
+  [onRequireFullSignIn],
+ );
  const defaultRenderLiveWorkers=useCallback(
   (task:TimelineTask)=><TaskLiveWorkersSlot workspaceId={workspaceId} taskId={task.id} active={activeTab==='live'}/>,
   [workspaceId,activeTab],
  );
- const renderLiveWorkers=props.renderLiveWorkers??(workspaceId?defaultRenderLiveWorkers:undefined);
+ const renderLiveWorkers=props.renderLiveWorkers??(scopedPresentation?scopedRenderLiveWorkers:workspaceId?defaultRenderLiveWorkers:undefined);
 
  return <TaskTimelineView
   {...props}

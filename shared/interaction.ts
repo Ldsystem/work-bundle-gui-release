@@ -4,8 +4,22 @@ export const REFERENCE_PREFIX='wbgui1.';
 export const REFERENCE_LIMIT=2048;
 export const REFERENCE_BYTES=1536;
 export const CHANNEL_ROUTE_PREFIX='/p/';
+export const CHANNEL_BOOT_PROOF_META='wb-channel-proof';
 export const interactionId=z.string().regex(/^[a-f0-9]{32}$/);
 export const channelIdSchema=interactionId;
+export const channelBootProofSchema=z.string().regex(/^[a-f0-9]{64}$/);
+export type ChannelAttachMode='channel'|'pageHandle';
+export interface InteractionPageSummary {
+ pageHandle:string;
+ mode:ChannelAttachMode;
+ channelId?:string;
+ documentRef:string;
+ workspaceId:string;
+ ready:boolean;
+ connectedAt:number;
+ expiresAt:number;
+ operations:string[];
+}
 export function parseChannelPath(pathname:string):string|null {
  const match=/^\/p\/([a-f0-9]{32})$/.exec(pathname);
  return match?match[1]:null;
@@ -42,7 +56,17 @@ export interface InteractionState {
  status:'unavailable'|'disconnected'|'available'|'awaiting-approval'|'controlled';
  mode?:'manual'|'channel';channelId?:string;
  reference?:string;documentRef?:string;prompt?:InteractionPrompt;owner?:string;workspaceId?:string;expiresAt?:number;reason?:string;
+ movedToAnotherTab?:boolean;
+ pendingSelection?:import('./presentation.ts').PresentationSelection;
 }
+export const channelAttachRequestSchema=z.strictObject({
+ context:z.string().min(1).max(256),
+ channelId:channelIdSchema,
+ routePath:z.string().min(1).max(256),
+ bootProof:channelBootProofSchema,
+ takeover:z.boolean().optional(),
+});
+export type ChannelAttachRequest=z.output<typeof channelAttachRequestSchema>;
 export const interactionRequestSchema=z.discriminatedUnion('operation',[
  z.strictObject({operation:z.literal('register')}),z.strictObject({operation:z.literal('renew')}),z.strictObject({operation:z.literal('close')}),
  z.strictObject({operation:z.literal('prepare'),reference:publicReferenceInput,workspaceId:z.string().min(1).max(128)}),

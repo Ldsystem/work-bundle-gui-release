@@ -22,7 +22,7 @@ test('startup permission precedes runtime calls, closed inputs refuse process ov
 
 test('same adapter rediscovers after restart; one selected handle supplies both link and private publication without replay',async()=>{
  let current=handle(4001,'first'),discoveries=0,ensures=0,publishes=0;const destinations:string[]=[],published:RuntimeHandle[]=[];
- const runtime:RuntimeToolClient={discover:async options=>{if(options?.deadline!==undefined)assert.ok(options.deadline>Date.now()&&options.deadline<=Date.now()+5000);assert.ok(options?.signal);discoveries++;return {ok:true,handle:current}},ensure:async()=>{ensures++;return {ok:true,status:'reused',handle:current}}};
+ const runtime:RuntimeToolClient={discover:async options=>{if(options?.deadline!==undefined)assert.ok(options.deadline>Date.now()&&options.deadline<=Date.now()+15000);assert.ok(options?.signal);discoveries++;return {ok:true,handle:current}},ensure:async()=>{ensures++;return {ok:true,status:'reused',handle:current}}};
  const destination=(origin:string)=>({state:'available' as const,data:{url:origin+'/#selection',selection:{workspaceId:'wb-a',workspaceView:'overview' as const}},provenance:{workspaceId:'wb-a'}});
  const facade={deepLink:async(_workspace:string,_target:unknown,origin:string)=>{destinations.push(origin);return destination(origin)},presentDestination:async(_workspace:string,_view:string,_target:unknown,origin:string)=>{destinations.push(origin);current=handle(4002,'second');return destination(origin)}} as unknown as ObservationFacade;
  const oldOrigin=process.env.WB_GUI_ORIGIN;process.env.WB_GUI_ORIGIN='http://127.0.0.1:4999';
@@ -73,10 +73,10 @@ test('deep-link reads do not inherit a live presentation deadline',async t=>{
  }finally{await c.close()}
 });
 
-test('admission that resolves after the deadline cannot publish even before the timer callback runs',async t=>{
+test('admission that resolves after the 15s admission deadline cannot publish even before the timer callback runs',async t=>{
  let clock=Date.now(),published=0;t.mock.method(Date,'now',()=>clock);
  const runtime:RuntimeToolClient={discover:async()=>({ok:true,handle:handle(4001,'one')}),ensure:async()=>({ok:false,reason:'RUNTIME_UNAVAILABLE'})};
- const facade={presentDestination:async()=>{clock+=5001;return {state:'available',provenance:{workspaceId:'wb-a'},data:{url:'http://127.0.0.1:4001/#admitted',selection:{workspaceId:'wb-a',workspaceView:'overview'}}}}} as unknown as ObservationFacade;
+ const facade={presentDestination:async()=>{clock+=15001;return {state:'available',provenance:{workspaceId:'wb-a'},data:{url:'http://127.0.0.1:4001/?workspaceId=wb-a&view=overview',selection:{workspaceId:'wb-a',workspaceView:'overview'}}}}} as unknown as ObservationFacade;
  const c=await connect(facade,runtime,{granted:true,publish:async(_input,destination)=>{published++;return {...destination,data:{...destination.data,delivery:{status:'applied'}}}}});try{
   const result=await c.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'overview',pageHandle:'a'.repeat(32)}});
   assert.equal(published,0);assert.equal(result.isError,true);

@@ -6,10 +6,28 @@ import type { Observation, SprintPolicy, SprintHistoryPage, SprintHistoryQuery, 
 import type { LiveExecutionQueryParams, LiveExecutionSnapshot } from '../shared/live-execution.ts';
 import type { ObservationFacade } from '../server/facade.ts';
 export type RecordObservation=Awaited<ReturnType<ObservationFacade['getRecord']>>;
-export class ApiError extends Error { constructor(public status:number,public code:string){super(code);} }
+export class ApiError extends Error {
+ constructor(public status:number,public code:string,public scopeRequired?:string){super(code);}
+}
 export async function request<T>(path:string,signal?:AbortSignal,body?:unknown):Promise<T>{
  const response=await fetch(path,{signal,credentials:'same-origin',headers:body?{'Content-Type':'application/json'}:undefined,method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
- const value=await response.json();if(!response.ok){if(response.status===401&&typeof window!=='undefined')window.dispatchEvent(new Event('wb-auth-expired'));throw new ApiError(response.status,value.error??'REQUEST_FAILED');}return value as T;
+ let value:Record<string,unknown>={};
+ try{
+  const parsed=await response.json();
+  if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))value=parsed as Record<string,unknown>;
+ }catch{
+  value={};
+ }
+ if(!response.ok){
+  const code=typeof value.error==='string'?value.error:'REQUEST_FAILED';
+  const scopeRequired=typeof value.scopeRequired==='string'?value.scopeRequired:undefined;
+  // Never dispatch wb-auth-expired on scopeRequired='full' 401s while scoped wb_present_session is active.
+  if(response.status===401&&scopeRequired!=='full'&&typeof window!=='undefined'){
+   window.dispatchEvent(new Event('wb-auth-expired'));
+  }
+  throw new ApiError(response.status,code,scopeRequired);
+ }
+ return value as T;
 }
 function unavailableLiveSnapshot(state:'adapter-unavailable'|'not-found',reason:string,workspaceId:string,taskId?:string):LiveExecutionSnapshot{
  return {state,reason,adapterId:null,workspaceId,...(taskId?{taskId}:{}),capturedAt:new Date().toISOString(),workers:[],redactedCount:0,truncated:false,diagnostics:[]};

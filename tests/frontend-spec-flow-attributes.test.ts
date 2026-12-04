@@ -10,9 +10,11 @@ import {TaskPlanFlow} from '../src/components/flows/TaskPlanFlow.tsx';
 import {SpecificationExplorer} from '../src/components/workspace/SpecificationExplorer.tsx';
 import {FLOW_GEOMETRY, layoutSemanticFlow} from '../src/semanticFlowLayout.ts';
 import {
+  OPTION_TENDENCY_META,
   buildSpecAttributeIndex,
   buildSpecFlowProjection,
   buildTaskPlanFlowModel,
+  normalizeAdvisedOptions,
   resolveProjectionNodeAttributes,
 } from '../src/specFlowModel.ts';
 import {initialSelection} from '../src/state.ts';
@@ -544,4 +546,83 @@ test('buildSpecAttributeIndex and SemanticFlowDetail distinguish resolved node q
   assert.match(detailHtml, /Decision: DEC-001/);
   assert.match(detailHtml, /Confirmed 15s default timeout in DEC-001\./);
   assert.doesNotMatch(detailHtml, />Blocking</);
+});
+
+test('normalizeAdvisedOptions, buildSpecAttributeIndex, and SemanticFlowDetail normalize and render DEC-7 typed option tendencies alongside legacy strings', () => {
+  const normalized = normalizeAdvisedOptions([
+    'Legacy string option',
+    {
+      id: 'OPT-1',
+      label: 'Canonical fix',
+      tendency: 'fundamental',
+      summary: 'Solves root cause permanently.',
+      tradeoffs: 'Higher upfront work.',
+      recommended: true,
+    },
+    {label: 'Invalid tendency', tendency: 'unknown-value', summary: 'Ignored'},
+    '',
+  ]);
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0], 'Legacy string option');
+  assert.equal(typeof normalized[1], 'object');
+  assert.equal(OPTION_TENDENCY_META.fundamental.label, 'One-time fundamental');
+  assert.equal(OPTION_TENDENCY_META['convenience-tradeoff'].label, 'Convenience tradeoff');
+
+  const spec = buildRichSpecArtifact();
+  (spec.data.context as Record<string, unknown>).questions = [
+    {
+      id: 'OQ-T1',
+      uncertainty: 'Pick timeout strategy for REQ-001?',
+      scope: 'Applies to REQ-001 timeout policy.',
+      source: 'Review',
+      blocking: true,
+      required_resolution: 'Choose one option.',
+      advised_options: [
+        {
+          id: 'OPT-F',
+          label: 'Decouple 15s admission / 5s publish',
+          tendency: 'fundamental',
+          summary: 'Eliminates publish timeout cascade permanently.',
+          recommended: true,
+        },
+        {
+          label: 'Bump single timeout',
+          tendency: 'convenience-tradeoff',
+          summary: 'Masks slow admission behind a long wait.',
+          tradeoffs: 'Delays failure feedback.',
+        },
+        'Plain fallback option',
+      ],
+    },
+  ];
+  const index = buildSpecAttributeIndex(spec.data)!;
+  const attrs = index.byNodeId.get('bf-configure')!;
+  assert.equal(attrs.questions[0].advised_options?.length, 3);
+
+  const projection = buildSpecFlowProjection('wb-1', spec, 'business')!;
+  const detail = {
+    ...projection,
+    scope: {...projection.scope, operation: 'detail' as const, node_id: 'bf-configure'},
+    selected_detail: projection.nodes.find(n => n.id === 'bf-configure'),
+  };
+  const html = renderToStaticMarkup(
+    createElement(SemanticFlowDetail, {
+      projection: detail,
+      references: [],
+      attributes: attrs,
+      onTasks: () => {},
+      onTask: () => {},
+      onFollow: () => {},
+      onBrowse: () => {},
+      onSelect: () => {},
+      onView: () => {},
+      onEntity: () => {},
+    }),
+  );
+  assert.match(html, /One-time fundamental/);
+  assert.match(html, /Recommended/);
+  assert.match(html, /Convenience tradeoff/);
+  assert.match(html, /Tradeoffs \/ remaining debt/);
+  assert.match(html, /Delays failure feedback\./);
+  assert.match(html, /Plain fallback option/);
 });

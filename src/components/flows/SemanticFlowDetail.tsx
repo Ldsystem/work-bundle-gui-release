@@ -1,6 +1,7 @@
 import {X} from 'lucide-react';
-import type {FlowProjection, FlowReference, FlowView} from '../../../shared/semantic-flows.ts';
+import {isFlowAdvisedOptionObject, type FlowProjection, type FlowReference, type FlowView} from '../../../shared/semantic-flows.ts';
 import {
+  OPTION_TENDENCY_META,
   isQuestionResolved,
   resolveProjectionNodeAttributes,
   type ResolvedNodeAttributes,
@@ -313,11 +314,53 @@ export function SemanticFlowDetail({
                       </p>
                     )}
                     {!!q.advised_options?.length && (
-                      <ul>
-                        {q.advised_options.map((o, idx) => (
-                          <li key={idx}>{o}</li>
-                        ))}
-                      </ul>
+                      <div className="flow-question-options">
+                        {q.advised_options.map((o, idx) => {
+                          const letter = String.fromCharCode(65 + (idx % 26));
+                          if (isFlowAdvisedOptionObject(o)) {
+                            const tendencyMeta = OPTION_TENDENCY_META[o.tendency];
+                            return (
+                              <div
+                                key={o.id ?? idx}
+                                className={`oq-option-card is-typed is-compact${o.recommended ? ' is-recommended' : ''}`}
+                                data-option-tendency={o.tendency}
+                                data-option-recommended={o.recommended ? 'true' : undefined}
+                              >
+                                <span className="oq-option-letter mono" aria-hidden="true">
+                                  {letter}
+                                </span>
+                                <div className="oq-option-body">
+                                  <div className="oq-option-head">
+                                    {o.id && <Chip mono>{o.id}</Chip>}
+                                    <strong className="oq-option-label">{o.label}</strong>
+                                    <Badge tone={tendencyMeta.tone} dot>
+                                      {tendencyMeta.label}
+                                    </Badge>
+                                    {o.recommended && <Badge tone="cyan">Recommended</Badge>}
+                                  </div>
+                                  <p className="oq-option-summary">{o.summary}</p>
+                                  {o.tradeoffs && (
+                                    <div className="oq-option-tradeoffs">
+                                      <span className="oq-option-tradeoffs-label">Tradeoffs / remaining debt</span>
+                                      <p className="oq-option-tradeoffs-body">{o.tradeoffs}</p>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div key={idx} className="oq-option-card is-compact">
+                              <span className="oq-option-letter mono" aria-hidden="true">
+                                {letter}
+                              </span>
+                              <div className="oq-option-body">
+                                <span>{o}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </article>
                 );

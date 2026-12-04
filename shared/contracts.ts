@@ -51,7 +51,8 @@ export interface InvocationRange { from:string;to:string }
 /** `activity` always covers the full retained window; the other sections follow `range` (null = full window). */
 export interface Invocations { state:Availability;reason?:string;window:{from:string|null;to:string|null};range:InvocationRange|null;activity:{date:string;count:number}[];overall:{samples:number;medianMs:number|null};frequency:{surface:string;command:string;count:number}[];latency:{surface:string;command:string;samples:number;medianMs:number|null}[];failures:{surface:string;command:string;time:string;code:string|null;message:string|null}[];aggregation:string }
 export interface Snapshot { revision:string;capturedAt:string;request?:import('./observation.ts').BrowserObservation;workspaces:Workspace[];rules:Rule[];defects:Defect[];invocations:Invocations;remoteStatus?:RemoteStatusSummary;contracts:{catalog:string;families:{family:string;schema:string}[]};diagnostics:Diagnostic[] }
-export interface Session { authenticated:boolean;username?:string;setupRequired:boolean }
+export type AuthScope = 'full' | 'presentation';
+export interface Session { authenticated:boolean;authScope?:AuthScope;username?:string;scopedWorkspaceId?:string;scopedChannelId?:string;setupRequired:boolean }
 export interface Preferences { workspaceId?:string;operation?:string }
 export interface RecordedTimestamp { value:string; field:string; meaning:string; source:string; precision:'date'|'second'|'millisecond'; timezone:string|null }
 export interface ExecutionInterval { taskId:string; planId:string; source:string; start:RecordedTimestamp; end:RecordedTimestamp|null; completeness:'complete'|'partial' }

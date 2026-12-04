@@ -141,16 +141,19 @@ export function overviewOutcomeJump(workspaceId: string, outcome: WorkspaceRecen
   };
 }
 
-function Repositories({
+function RepositoriesBody({
   workspace: w,
   navigate,
-  refresh,
+  scopedPresentation = false,
+  onRequireFullSignIn,
+  summaries,
 }: {
   workspace: Workspace;
   navigate: (p: Partial<Selection>) => void;
-  refresh: string;
+  scopedPresentation?: boolean;
+  onRequireFullSignIn?: () => void;
+  summaries?: {value: RepositorySummaryPage | null; busy: boolean};
 }) {
-  const summaries = useRepositoryRead<RepositorySummaryPage>({workspaceId: w.id, operation: 'summary'}, refresh, 'items');
   return (
     <HudPanel
       id="repositories"
@@ -166,7 +169,7 @@ function Repositories({
           {w.repositories.map(r => {
             const state = repositoryState(r);
             const commit = r.latestCommit;
-            const summaryEntry = summaries.value?.items.find(v => v.repositoryId === r.id);
+            const summaryEntry = summaries?.value?.items.find(v => v.repositoryId === r.id);
             const remoteExecution = r.remoteExecution ?? summaryEntry?.remoteExecution;
             const remoteSummary = remoteExecution ? remoteMarkerSummary(remoteExecution) : null;
             return (
@@ -174,11 +177,19 @@ function Repositories({
                 <div className="repo-id">
                   <button
                     className="catalog-title repo-open"
-                    onClick={() => navigate({operation: 'repository', repositoryId: r.id, itemKey: '', commit: '', path: ''})}
+                    title={scopedPresentation ? 'Sign in for Full Console to browse repositories' : undefined}
+                    data-requires-full-auth={scopedPresentation ? 'true' : undefined}
+                    onClick={() =>
+                      scopedPresentation
+                        ? onRequireFullSignIn?.()
+                        : navigate({operation: 'repository', repositoryId: r.id, itemKey: '', commit: '', path: ''})
+                    }
                   >
                     <Clip text={r.id} focusable={false} />
                     <ChevronRight size={14} aria-hidden="true" />
-                    <span className="sr-only"> · open branches and worktrees</span>
+                    <span className="sr-only">
+                      {scopedPresentation ? ' · sign in for Full Console to browse repository' : ' · open branches and worktrees'}
+                    </span>
                   </button>
                   <CopyButton value={r.id} label="Copy repository ID" />
                   <Badge tone={repositoryTone[state]} dot>
@@ -203,7 +214,9 @@ function Repositories({
                     ))}
                   </div>
                 )}
-                {!r.available ? (
+                {scopedPresentation ? (
+                  <p className="muted repo-scoped-note">Repository details require Full Console sign-in.</p>
+                ) : !r.available ? (
                   <p className="warning repo-reason">{r.reason ?? 'Reason unavailable'}</p>
                 ) : (
                   <>
@@ -233,22 +246,72 @@ function Repositories({
                     </p>
                   </>
                 )}
-                <RepositoryInventoryMetric
-                  counts={summaryEntry?.counts}
-                  loading={summaries.busy}
-                />
+                {!scopedPresentation && (
+                  <RepositoryInventoryMetric
+                    counts={summaryEntry?.counts}
+                    loading={summaries?.busy ?? false}
+                  />
+                )}
               </li>
             );
           })}
         </ul>
       )}
       <div className="panel-foot spec-state-foot">
-        <button type="button" onClick={() => navigate({...clearExploration, operation: 'remote'})}>
+        <button
+          type="button"
+          data-requires-full-auth={scopedPresentation ? 'true' : undefined}
+          title={scopedPresentation ? 'Sign in for Full Console to inspect remote execution' : undefined}
+          onClick={() =>
+            scopedPresentation
+              ? onRequireFullSignIn?.()
+              : navigate({...clearExploration, operation: 'remote'})
+          }
+        >
           <Server size={14} aria-hidden="true" /> Remote execution &amp; resources <ChevronRight size={15} aria-hidden="true" />
         </button>
       </div>
     </HudPanel>
   );
+}
+
+function FullRepositories({
+  workspace: w,
+  navigate,
+  refresh,
+}: {
+  workspace: Workspace;
+  navigate: (p: Partial<Selection>) => void;
+  refresh: string;
+}) {
+  const summaries = useRepositoryRead<RepositorySummaryPage>({workspaceId: w.id, operation: 'summary'}, refresh, 'items');
+  return <RepositoriesBody workspace={w} navigate={navigate} summaries={summaries} />;
+}
+
+function Repositories({
+  workspace: w,
+  navigate,
+  refresh,
+  scopedPresentation = false,
+  onRequireFullSignIn,
+}: {
+  workspace: Workspace;
+  navigate: (p: Partial<Selection>) => void;
+  refresh: string;
+  scopedPresentation?: boolean;
+  onRequireFullSignIn?: () => void;
+}) {
+  if (scopedPresentation) {
+    return (
+      <RepositoriesBody
+        workspace={w}
+        navigate={navigate}
+        scopedPresentation
+        onRequireFullSignIn={onRequireFullSignIn}
+      />
+    );
+  }
+  return <FullRepositories workspace={w} navigate={navigate} refresh={refresh} />;
 }
 
 function OrchestrationState({
@@ -361,10 +424,14 @@ export function Overview({
   workspace: w,
   navigate,
   refresh = '',
+  scopedPresentation = false,
+  onRequireFullSignIn,
 }: {
   workspace: Workspace;
   navigate: (p: Partial<Selection>) => void;
   refresh?: string;
+  scopedPresentation?: boolean;
+  onRequireFullSignIn?: () => void;
 }) {
   const roots = w.specificationCounts === null || w.projection === 'summary' || w.projection === 'registry' ? null : orchestrationRoots(w);
   const rules = ruleDistribution(w.rules);
@@ -419,7 +486,13 @@ export function Overview({
       <ActiveSpecLifecycles workspace={w} navigate={navigate} />
 
       <div className="overview-grid">
-        <Repositories workspace={w} navigate={navigate} refresh={refresh} />
+        <Repositories
+          workspace={w}
+          navigate={navigate}
+          refresh={refresh}
+          scopedPresentation={scopedPresentation}
+          onRequireFullSignIn={onRequireFullSignIn}
+        />
         <OrchestrationState roots={roots} onExplore={() => navigate({operation: 'specifications'})} />
       </div>
       <WorkspaceMetadata workspace={w} />

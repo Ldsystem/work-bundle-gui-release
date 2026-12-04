@@ -174,21 +174,34 @@ test('wb_gui_present channelMode:"auto" requires --grant-local-auto-present, enf
   for(const invalid of [
    {workspaceId:'wb-a',view:'specifications',channelMode:'auto',pageHandle:'a'.repeat(32)},
    {workspaceId:'wb-a',view:'specifications',channelMode:'auto',section:'secret-tab'},
+   {workspaceId:'wb-a',view:'specifications',channelMode:'auto',section:'raw'},
    {workspaceId:'wb-a',view:'specifications',channelMode:'implicit' as any},
   ]){
    assert.equal((await autoAllowed.client.callTool({name:'wb_gui_present',arguments:invalid})).isError,true);
   }
   assert.equal(destinations.length,0);
 
-  for(const section of ['overview','requirements','questions','flows','timeline','phase','task','raw'] as const){
+  for(const section of ['overview','requirements','questions','flows','timeline','phase','task'] as const){
    const res=await autoAllowed.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'auto',section}});
    assert.ok(!res.isError,`expected structured CHANNEL_NOT_OPEN observation for section ${section}`);
    const sc=res.structuredContent as any;
    assert.deepEqual(sc.data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
+   assert.match(sc.hint??'',/\/p\/:channelId/);
    assert.match(sc.data.url,new RegExp(`^http://127\\.0\\.0\\.1:4311/p/${channelId}#wb=`));
    assert.equal(sc.data.selection.section,section);
   }
-  assert.equal(destinations.length,8);
+  assert.equal(destinations.length,7);
+
+  // Default channelMode:'auto' when --grant-local-auto-present is granted and pageHandle is omitted (DEC-5)
+  const defaultedRes=await autoAllowed.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',section:'flows'}});
+  assert.ok(!defaultedRes.isError,JSON.stringify(defaultedRes));
+  assert.deepEqual((defaultedRes.structuredContent as any).data.delivery,{status:'not_delivered',reason:'CHANNEL_NOT_OPEN'});
+  assert.match((defaultedRes.structuredContent as any).hint??'',/No browser tab is attached/);
+
+  // Explicit channelMode:'pageHandle' without pageHandle still refuses with PAGE_HANDLE_REQUIRED
+  const explicitManualMissing=await autoAllowed.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'pageHandle'}});
+  assert.equal(explicitManualMissing.isError,true);
+  assert.equal((explicitManualMissing.content as any)[0].text,'PAGE_HANDLE_REQUIRED');
  }finally{await autoAllowed.close();}
 
  // 3. Even if publish throws Error('CHANNEL_NOT_OPEN'), admitted data.url is preserved rather than dropped
@@ -220,8 +233,65 @@ test('wb_gui_present channelMode:"auto" requires --grant-local-auto-present, enf
   const res=await revokedClient.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'specifications',channelMode:'auto'}});
   assert.ok(!res.isError);
   assert.deepEqual((res.structuredContent as any).data.delivery,{status:'not_delivered',reason:'CHANNEL_REVOKED'});
+  assert.match((res.structuredContent as any).hint??'',/permanently revoked/i);
   assert.equal(publishCalls,1);
  }finally{await revokedClient.close();}
+
+ // 5. Hints populated for CHANNEL_UNAVAILABLE, PUBLISHER_UNAVAILABLE, AUTH_REQUIRED
+ for(const [reason,pattern] of [
+  ['CHANNEL_UNAVAILABLE',/unavailable or expired/i],
+  ['PUBLISHER_UNAVAILABLE',/wb_gui_ensure_runtime/],
+  ['AUTH_REQUIRED',/wb_session/],
+ ] as const){
+  const hinted=await connect(facade,{
+   granted:true,
+   autoPresentGranted:true,
+   publish:async(_input,destination)=>({...destination,data:{...destination.data,delivery:{status:reason==='AUTH_REQUIRED'?'rejected':'not_delivered',reason}}}),
+  });
+  try{
+   const res=await hinted.client.callTool({name:'wb_gui_present',arguments:{workspaceId:'wb-a',view:'repository'}});
+   assert.ok(!res.isError);
+   assert.match((res.structuredContent as any).hint??'',pattern,reason);
+  }finally{await hinted.close();}
+ }
+});
+
+test('wb_gui_list_pages, wb_gui_page_capabilities, and wb_gui_detach_page expose and control mode:"channel" auto-channels', async () => {
+ const channelId='c'.repeat(32);
+ const channelHandle='d'.repeat(32);
+ const seenOps:unknown[]=[];
+ const facade={} as unknown as ObservationFacade;
+ const client=await connect(facade,{
+  granted:true,
+  autoPresentGranted:true,
+  interact:async(input)=>{
+   seenOps.push(input);
+   if(input.operation==='pages'){
+    return {status:'available',pages:[{pageHandle:channelHandle,mode:'channel',channelId,documentRef:'e'.repeat(32),workspaceId:'wb-a',ready:true,connectedAt:12345,expiresAt:99999,operations:['present']}]};
+   }
+   if(input.operation==='capabilities'){
+    return {status:'available',pageHandle:channelHandle,mode:'channel',channelId,workspaceId:'wb-a',ready:true,connectedAt:12345,operations:[{name:'present',tool:'wb_gui_present'}]};
+   }
+   if(input.operation==='detach'){
+    return {status:'detached',mode:'channel',channelId};
+   }
+   return {};
+  },
+ });
+ try{
+  const list=await client.client.callTool({name:'wb_gui_list_pages',arguments:{}});
+  assert.ok(!list.isError);
+  assert.equal((list.structuredContent as any).pages[0].mode,'channel');
+  assert.equal((list.structuredContent as any).pages[0].channelId,channelId);
+  assert.equal((list.structuredContent as any).pages[0].workspaceId,'wb-a');
+  const caps=await client.client.callTool({name:'wb_gui_page_capabilities',arguments:{pageHandle:channelHandle}});
+  assert.ok(!caps.isError);
+  assert.equal((caps.structuredContent as any).mode,'channel');
+  const detached=await client.client.callTool({name:'wb_gui_detach_page',arguments:{pageHandle:channelHandle}});
+  assert.ok(!detached.isError);
+  assert.equal((detached.structuredContent as any).mode,'channel');
+  assert.equal(seenOps.length,3);
+ }finally{await client.close();}
 });
 
 test('successful MCP tool calls serialize full structuredContent into content[0].text for text-only hosts', async () => {

@@ -135,6 +135,7 @@ export const presentationDeliverySchema = z.strictObject({
   status: z.enum(['applied', 'not_delivered', 'rejected', 'unknown']),
   reason: z.string().min(1).max(256).optional(),
   clientId: presentationClientIdSchema.optional(),
+  previousChannelRevoked: z.boolean().optional(),
 });
 export type PresentationDelivery = z.output<typeof presentationDeliverySchema>;
 

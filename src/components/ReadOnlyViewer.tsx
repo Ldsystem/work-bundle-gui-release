@@ -140,10 +140,14 @@ export default function ReadOnlyViewer({
   target,
   onClose,
   scene = false,
+  scopedPresentation = false,
+  onRequireFullSignIn,
 }: {
   target: ViewerTarget;
   onClose: () => void;
   scene?: boolean;
+  scopedPresentation?: boolean;
+  onRequireFullSignIn?: () => void;
 }) {
   const [activeTarget, setActiveTarget] = useState(target);
   const [back, setBack] = useState<{target: ViewerTarget; mode: 'current' | 'revision' | 'diff'; to: string; from: string}[]>([]);
@@ -218,7 +222,7 @@ export default function ReadOnlyViewer({
     const load = async () => {
       const value = await api.content(activeTarget.ref, controller.signal, activeTarget.workspaceId);
       const retained =
-        value.kind === 'project-file' && value.historyAvailable
+        !scopedPresentation && value.kind === 'project-file' && value.historyAvailable
           ? await api.history(activeTarget.ref, controller.signal, activeTarget.workspaceId).catch(e => {
               if (controller.signal.aborted) throw e;
               return {
@@ -250,10 +254,10 @@ export default function ReadOnlyViewer({
     });
 
     return () => controller.abort();
-  }, [activeTarget.ref, activeTarget.workspaceId, reloadNonce]);
+  }, [activeTarget.ref, activeTarget.workspaceId, reloadNonce, scopedPresentation]);
 
   useEffect(() => {
-    if (mode === 'current' || !to || (mode === 'diff' && !from)) {
+    if (scopedPresentation || mode === 'current' || !to || (mode === 'diff' && !from)) {
       setGitBusy(false);
       return;
     }
@@ -433,7 +437,19 @@ export default function ReadOnlyViewer({
                 <h4>
                   <GitBranch size={15} aria-hidden="true" /> History
                 </h4>
-                {!content.historyAvailable ? (
+                {scopedPresentation ? (
+                  <p className="muted">
+                    Git history requires Full Console sign-in.
+                    {onRequireFullSignIn && (
+                      <>
+                        {' '}
+                        <button type="button" className="link-button" onClick={onRequireFullSignIn}>
+                          Sign in for Full Console
+                        </button>
+                      </>
+                    )}
+                  </p>
+                ) : !content.historyAvailable ? (
                   <p>History unavailable for this file.</p>
                 ) : !history ? (
                   <p>Reading file history…</p>

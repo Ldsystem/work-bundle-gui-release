@@ -14,7 +14,8 @@ export type { RuntimeHandle, RuntimeResult, EnsureResult } from '../shared/runti
 export const STARTUP_GRANT_REQUIRED='STARTUP_GRANT_REQUIRED';
 export const RUNTIME_HANDLE_FILENAME='runtime.json';
 export const RUNTIME_LOCK_FILENAME='owner.lock';
-export interface RuntimeContext {installationRoot:string;configRoot:string;runtimeRoot?:string;port?:number;entryPath?:string;presentationStateRoot?:string}
+export const DEFAULT_PREFERRED_PORT=43127;
+export interface RuntimeContext {installationRoot:string;configRoot:string;runtimeRoot?:string;port?:number;preferredPort?:number;entryPath?:string;presentationStateRoot?:string}
 export interface RuntimeOptions {deadline?:number;signal?:AbortSignal}
 type BoundContext=Required<RuntimeContext>;
 const require=createRequire(import.meta.url);
@@ -30,14 +31,20 @@ export function runtimeContextFromLaunch(moduleUrl:string):RuntimeContext {
  const moduleDir=dirname(fileURLToPath(moduleUrl));const {installationRoot}=installationFromModule(moduleUrl);
  const isolated=process.env.WB_GUI_ISOLATED_TEST==='1';
  if(isolated&&!process.env.WB_GUI_TEST_RUNTIME_ROOT)throw new RuntimeFailure('TEST_RUNTIME_ROOT_REQUIRED');
- const port=process.env.WB_GUI_PORT===undefined?0:Number(process.env.WB_GUI_PORT);
- return {installationRoot,configRoot:process.env.WB_GUI_CONFIG_ROOT??join(homedir(),'.work-bundle'),runtimeRoot:isolated?process.env.WB_GUI_TEST_RUNTIME_ROOT:defaultRuntimeRoot(),port,entryPath:join(moduleDir,'index'+extname(fileURLToPath(moduleUrl))),presentationStateRoot:isolated?join(process.env.WB_GUI_TEST_RUNTIME_ROOT!,'private'):stateRootFromModule(moduleUrl)};
+ const hasExplicitPort=process.env.WB_GUI_PORT!==undefined&&process.env.WB_GUI_PORT!=='';
+ const port=hasExplicitPort?Number(process.env.WB_GUI_PORT):0;
+ const preferredPort=hasExplicitPort?0:(isolated?0:DEFAULT_PREFERRED_PORT);
+ return {installationRoot,configRoot:process.env.WB_GUI_CONFIG_ROOT??join(homedir(),'.work-bundle'),runtimeRoot:isolated?process.env.WB_GUI_TEST_RUNTIME_ROOT:defaultRuntimeRoot(),port,preferredPort,entryPath:join(moduleDir,'index'+extname(fileURLToPath(moduleUrl))),presentationStateRoot:isolated?join(process.env.WB_GUI_TEST_RUNTIME_ROOT!,'private'):stateRootFromModule(moduleUrl)};
 }
 function bind(context:RuntimeContext):BoundContext {
- supported();const port=context.port??0;if(!Number.isInteger(port)||port<0||port>65535)throw new RuntimeFailure('INVALID_PORT');
+ supported();
+ const port=context.port??0;
+ const preferredPort=context.preferredPort??0;
+ if(!Number.isInteger(port)||port<0||port>65535)throw new RuntimeFailure('INVALID_PORT');
+ if(!Number.isInteger(preferredPort)||preferredPort<0||preferredPort>65535)throw new RuntimeFailure('INVALID_PORT');
  const installationRoot=canonical(context.installationRoot),configRoot=canonical(context.configRoot);
  const entryPath=resolve(context.entryPath??join(installationRoot,'lib/server/index.js'));
- return {installationRoot,configRoot,runtimeRoot:resolve(context.runtimeRoot??defaultRuntimeRoot()),port,entryPath,presentationStateRoot:resolve(context.presentationStateRoot??installationStateRoot(installationRoot))};
+ return {installationRoot,configRoot,runtimeRoot:resolve(context.runtimeRoot??defaultRuntimeRoot()),port,preferredPort,entryPath,presentationStateRoot:resolve(context.presentationStateRoot??installationStateRoot(installationRoot))};
 }
 function privateStat(stat:Stats|BigIntStats,directory=false){if(stat.isSymbolicLink()||(directory?!stat.isDirectory():!stat.isFile()||Number(stat.nlink)!==1)||(process.platform!=='win32'&&(Number(stat.uid)!==process.getuid?.()||(Number(stat.mode)&0o077)!==0)))throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}
 function checkAncestors(root:string){
@@ -161,11 +168,48 @@ export async function startRuntime(context:RuntimeContext,options:RuntimeOptions
   onExit=()=>{if(fd!==ownedFd)return;try{if(published&&handle)removeMatching(bound,handle)}catch{}finally{if(fd!==undefined){closeSync(fd);fd=undefined}}};
   process.once('SIGINT',onSignal);process.once('SIGTERM',onSignal);process.once('exit',onExit);
   const abort=()=>{void cleanup()};options.signal?.addEventListener('abort',abort,{once:true});
-  try{await new Promise<void>((done,reject)=>{const timer=setTimeout(()=>reject(new RuntimeFailure('STARTUP_TIMEOUT')),Math.max(1,until-Date.now()));const failed=(error:Error)=>{clearTimeout(timer);reject(new RuntimeFailure(error.message==='PUBLISHER_UNAVAILABLE'?'UNSAFE_RUNTIME_STATE':'BIND_FAILED'))};app!.server.once('error',failed);app!.server.listen(bound.port,'127.0.0.1',()=>{clearTimeout(timer);app!.server.off('error',failed);done()})});interrupted(until,options.signal);const address=app.server.address();if(!address||typeof address==='string')throw new RuntimeFailure('STARTUP_FAILED');handle=runtimeHandleSchema.parse({schema_version:1,pid:process.pid,instance_id:instanceId,origin:'http://127.0.0.1:'+address.port,installation_root:bound.installationRoot,config_root:bound.configRoot});if(await identity(handle,until,options.signal)!=='matching')throw new RuntimeFailure('STARTUP_FAILED');interrupted(until,options.signal);publish(bound,handle);published=true;
+  const listenOnce=(listenPort:number)=>new Promise<void>((done,reject)=>{
+   const timer=setTimeout(()=>{app!.server.off('error',failed);reject(new RuntimeFailure('STARTUP_TIMEOUT'))},Math.max(1,until-Date.now()));
+   const failed=(error:Error)=>{clearTimeout(timer);reject(error)};
+   app!.server.once('error',failed);
+   app!.server.listen(listenPort,'127.0.0.1',()=>{clearTimeout(timer);app!.server.off('error',failed);done()});
+  });
+  const mapListenError=(error:unknown)=>{
+   if(error instanceof RuntimeFailure)return error;
+   return new RuntimeFailure(error instanceof Error&&error.message==='PUBLISHER_UNAVAILABLE'?'UNSAFE_RUNTIME_STATE':'BIND_FAILED');
+  };
+  try{
+   if(bound.port!==0){
+    try{await listenOnce(bound.port);}catch(error){throw mapListenError(error);}
+   }else if(bound.preferredPort!==0){
+    try{await listenOnce(bound.preferredPort);}
+    catch(error){
+     if(code(error)==='EADDRINUSE'){
+      try{await listenOnce(0);}catch(fallbackError){throw mapListenError(fallbackError);}
+     }else{
+      throw mapListenError(error);
+     }
+    }
+   }else{
+    try{await listenOnce(0);}catch(error){throw mapListenError(error);}
+   }
+   interrupted(until,options.signal);const address=app.server.address();if(!address||typeof address==='string')throw new RuntimeFailure('STARTUP_FAILED');handle=runtimeHandleSchema.parse({schema_version:1,pid:process.pid,instance_id:instanceId,origin:'http://127.0.0.1:'+address.port,installation_root:bound.installationRoot,config_root:bound.configRoot});if(await identity(handle,until,options.signal)!=='matching')throw new RuntimeFailure('STARTUP_FAILED');interrupted(until,options.signal);publish(bound,handle);published=true;
    return {ok:true,status:'started',handle};
   }catch(error){await cleanup();throw error}finally{options.signal?.removeEventListener('abort',abort)}
  }catch(error){if(app&&!cleanupPromise)await app.close().catch(()=>{});return failure(safeReason(error))}finally{if(!published&&fd!==undefined){closeSync(fd);fd=undefined}}
 }
 export function isDetachedLaunch(){return ['3','claim'].includes(process.env.WB_GUI_RUNTIME_INHERITED??'')}
-export function inheritedLaunchContext(normal:RuntimeContext):{context:RuntimeContext;options:RuntimeOptions}{if(!isDetachedLaunch())return {context:normal,options:{}};try{const context=JSON.parse(process.env.WB_GUI_RUNTIME_CONTEXT??'');if(!context||typeof context!=='object'||Object.keys(context).sort().join(',')!==['configRoot','entryPath','installationRoot','port','presentationStateRoot','runtimeRoot'].sort().join(',')||['installationRoot','configRoot','runtimeRoot','entryPath','presentationStateRoot'].some(key=>typeof context[key]!=='string'))throw new Error();const until=Number(process.env.WB_GUI_RUNTIME_DEADLINE);if(!Number.isFinite(until))throw new Error();return {context,options:{deadline:until}}}catch{throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}}
+export function inheritedLaunchContext(normal:RuntimeContext):{context:RuntimeContext;options:RuntimeOptions}{
+ if(!isDetachedLaunch())return {context:normal,options:{}};
+ try{
+  const context=JSON.parse(process.env.WB_GUI_RUNTIME_CONTEXT??'');
+  const keys=context&&typeof context==='object'&&!Array.isArray(context)?Object.keys(context).sort().join(','):'';
+  const legacyKeys=['configRoot','entryPath','installationRoot','port','presentationStateRoot','runtimeRoot'].sort().join(',');
+  const currentKeys=['configRoot','entryPath','installationRoot','port','preferredPort','presentationStateRoot','runtimeRoot'].sort().join(',');
+  if((keys!==legacyKeys&&keys!==currentKeys)||['installationRoot','configRoot','runtimeRoot','entryPath','presentationStateRoot'].some(key=>typeof context[key]!=='string'))throw new Error();
+  if(context.preferredPort!==undefined&&(!Number.isInteger(context.preferredPort)||context.preferredPort<0||context.preferredPort>65535))throw new Error();
+  const until=Number(process.env.WB_GUI_RUNTIME_DEADLINE);if(!Number.isFinite(until))throw new Error();
+  return {context:{...context,preferredPort:context.preferredPort??0},options:{deadline:until}};
+ }catch{throw new RuntimeFailure('UNSAFE_RUNTIME_STATE')}
+}
 export function reportInheritedFailure(result:EnsureResult){if(isDetachedLaunch()&&!result.ok)try{writeFileSync(4,JSON.stringify(result))}catch{}}

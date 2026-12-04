@@ -13,16 +13,24 @@ import {
  LIVE_REFRESH_KEY,
 } from '../src/refresh.tsx';
 import {
+ headerLinkHref,
  layoutModeFor,
  railCollapsedForMode,
  shouldToggleRailKey,
  LiveIndicator,
+ OperationalSidebar,
+ ScopedPresentationBadge,
 } from '../src/App.tsx';
 import {WorkspaceConsole} from '../src/components/workspace/WorkspaceConsole.tsx';
+import {Overview} from '../src/components/workspace/Overview.tsx';
+import {ChannelStatusBanner,InteractionStatus} from '../src/components/InteractionStatus.tsx';
+import TaskTimeline from '../src/components/TaskTimeline.tsx';
 import {
  connectPresentationPage,
  DEFAULT_SOCKET_OPTIONS,
+ readChannelBootProof,
 } from '../src/presentation.ts';
+import type {InteractionState} from '../shared/interaction.ts';
 import {initialSelection} from '../src/state.ts';
 import type {Snapshot,Workspace} from '../shared/contracts.ts';
 
@@ -272,4 +280,288 @@ test('canRenderProgressively allows Overview at summary projection while keeping
  assert.equal(canRenderProgressively(overviewSnapshot,{view:'dashboard'}),false);
  assert.equal(observationReady(overviewSnapshot,overviewQuery),true);
  assert.equal(canRenderProgressively(overviewSnapshot,overviewQuery),true);
+});
+
+test('headerLinkHref roots header links at "/" so middle-clicking never duplicates /p/:channelId',()=>{
+ const sel={...initialSelection,view:'workspace' as const,workspaceId:'wb-1',operation:'specifications' as const};
+ assert.match(headerLinkHref(sel,'dashboard'),/^\/#\/dashboard/);
+ assert.match(headerLinkHref(sel,'workspace'),/^\/#\/workspace/);
+ assert.doesNotMatch(headerLinkHref(sel,'dashboard'),/^\/p\//);
+});
+
+test('Scoped Presentation mode renders sign-in badge and suppresses StoragePanel, Overview repo reads, Live Workers, and sensitive nav items',()=>{
+ const badgeHtml=renderToStaticMarkup(createElement(ScopedPresentationBadge,{onSignIn:()=>{}}));
+ assert.match(badgeHtml,/Scoped Presentation · Sign in for Full Console/);
+
+ const ws={
+  id:'wb-scoped',
+  slug:'Scoped WS',
+  available:true,
+  projection:'overview' as const,
+  metadata:{},
+  repositories:[{id:'repo-a',available:true,branch:'main',head:'abc1234',dirty:false}],
+  specifications:[],
+  artifacts:[],
+  relationships:[],
+  unresolved:[],
+  timelines:[],
+  notes:[],
+  rules:[],
+  counts:{specifications:1,notes:2,rules:3,credentials:0},
+  specificationCounts:{active:1,archived:0,superseded:0,total:1},
+  latestSpec:null,
+  latestCommit:null,
+  activity:[],
+  credentials:{state:'unavailable' as const,reason:'Scoped',entries:[]},
+  diagnostics:[],
+ } as Workspace;
+
+ // OperationalSidebar suppresses StoragePanel when scopedPresentation=true
+ const scopedSidebar=renderToStaticMarkup(createElement(OperationalSidebar,{
+  scope:'workspace',
+  workspaces:[ws],
+  workspace:ws,
+  refresh:'r1',
+  navigate:()=>{},
+  scopedPresentation:true,
+ }));
+ assert.doesNotMatch(scopedSidebar,/Control-plane storage/);
+
+ const fullSidebar=renderToStaticMarkup(createElement(OperationalSidebar,{
+  scope:'workspace',
+  workspaces:[ws],
+  workspace:ws,
+  refresh:'r1',
+  navigate:()=>{},
+  scopedPresentation:false,
+ }));
+ assert.match(fullSidebar,/Control-plane storage/);
+
+ // Overview suppresses repository fetch & gates repo/remote actions under scopedPresentation
+ const overviewHtml=renderToStaticMarkup(createElement(Overview,{
+  workspace:ws,
+  navigate:()=>{},
+  refresh:'r1',
+  scopedPresentation:true,
+  onRequireFullSignIn:()=>{},
+ }));
+ assert.match(overviewHtml,/Repository details require Full Console sign-in\./);
+ assert.match(overviewHtml,/data-requires-full-auth="true"/);
+
+ // WorkspaceConsole marks sensitive views (repository, credentials, remote) as requiring full auth
+ const consoleHtml=renderToStaticMarkup(createElement(WorkspaceConsole,{
+  workspaces:[ws,{...ws,id:'wb-other',slug:'Other WS'}],
+  workspace:ws,
+  selection:{...initialSelection,view:'workspace',workspaceId:'wb-scoped',operation:'overview'},
+  collapsed:false,
+  navigate:()=>{},
+  scopedPresentation:true,
+  scopedWorkspaceId:'wb-scoped',
+  onRequireFullSignIn:()=>{},
+ }));
+ assert.match(consoleHtml,/data-operation="repository"[^>]*data-requires-full-auth="true"/);
+ assert.match(consoleHtml,/data-operation="credentials"[^>]*data-requires-full-auth="true"/);
+ assert.match(consoleHtml,/data-operation="remote"[^>]*data-requires-full-auth="true"/);
+ assert.match(consoleHtml,/Sign in for all workspaces/);
+
+ // TaskTimeline gates Live Workers tab in scoped presentation mode without calling /api/execution-live
+ const timelineHtml=renderToStaticMarkup(createElement(TaskTimeline,{
+  plans:[{
+   id:'plan-1',
+   path:'plan.yaml',
+   specificationId:'spec-1',
+   title:'Plan 1',
+   status:'verified',
+   ordering:'canonical',
+   phases:[{
+    id:'phase-1',
+    path:'phase.yaml',
+    title:'Phase 1',
+    status:'in-progress',
+    order:1,
+    tasks:[{
+     id:'task-1',
+     path:'task.yaml',
+     planId:'plan-1',
+     phaseId:'phase-1',
+     title:'Task 1',
+     purpose:'Purpose',
+     status:'in-progress',
+     order:1,
+     timing:{state:'unavailable',totalMs:null,basis:'',intervals:[],timestamps:[],sources:[]},
+     categories:[],
+    }],
+   }],
+  }],
+  selection:{...initialSelection,view:'workspace',workspaceId:'wb-scoped',taskId:'task-1',taskPath:'task.yaml',planPath:'plan.yaml',phasePath:'phase.yaml'},
+  navigate:()=>{},
+  initialTab:'live',
+  scopedPresentation:true,
+  onRequireFullSignIn:()=>{},
+ }));
+ assert.match(timelineHtml,/data-testid="scoped-live-workers-gate"/);
+ assert.match(timelineHtml,/Live worker telemetry requires Full Console sign-in/);
+});
+
+test('InteractionStatus and ChannelStatusBanner render workspace scope, explicit takeover, and all channel error states',()=>{
+ const baseProps={approve:async()=>{},detach:async()=>{},takeover:async()=>{},leaveChannel:()=>{}};
+ const channelId='a'.repeat(32);
+
+ const liveHtml=renderToStaticMarkup(createElement(InteractionStatus,{
+  ...baseProps,
+  workspaceName:'Workspace Alpha',
+  state:{status:'controlled',mode:'channel',channelId,owner:'mcp-1',workspaceId:'wb-alpha',expiresAt:Date.now()+60000},
+ }));
+ assert.match(liveHtml,/Agent Live · Workspace Alpha/);
+
+ const occupiedState:InteractionState={status:'available',mode:'channel',channelId,reason:'CHANNEL_OCCUPIED'};
+ const occupiedStatus=renderToStaticMarkup(createElement(InteractionStatus,{...baseProps,state:occupiedState}));
+ const occupiedBanner=renderToStaticMarkup(createElement(ChannelStatusBanner,{state:occupiedState,takeover:async()=>{},leaveChannel:()=>{}}));
+ assert.match(occupiedStatus,/Active in another tab/);
+ assert.match(occupiedStatus,/Take over in this tab/);
+ assert.match(occupiedBanner,/Active in another tab/);
+ assert.match(occupiedBanner,/Take over in this tab/);
+
+ const takenOverState:InteractionState={status:'available',mode:'channel',channelId,reason:'CHANNEL_TAKEN_OVER',movedToAnotherTab:true};
+ const takenOverBanner=renderToStaticMarkup(createElement(ChannelStatusBanner,{state:takenOverState,takeover:async()=>{},leaveChannel:()=>{}}));
+ assert.match(takenOverBanner,/Moved to another tab/);
+ assert.match(takenOverBanner,/Take over in this tab/);
+
+ for(const [reason,expected] of [
+  ['CHANNEL_REVOKED',/Channel revoked/],
+  ['CHANNEL_UNAVAILABLE',/Channel unavailable/],
+  ['CHANNEL_ROUTE_REQUIRED',/Channel route required/],
+ ] as const){
+  const st:InteractionState={status:'available',mode:'channel',channelId,reason};
+  const statusHtml=renderToStaticMarkup(createElement(InteractionStatus,{...baseProps,state:st}));
+  const bannerHtml=renderToStaticMarkup(createElement(ChannelStatusBanner,{state:st,leaveChannel:()=>{}}));
+  assert.match(statusHtml,expected,reason);
+  assert.match(bannerHtml,expected,reason);
+  assert.match(bannerHtml,/Leave channel/,reason);
+  assert.doesNotMatch(bannerHtml,/Take over in this tab/,reason);
+ }
+});
+
+test('connectPresentationPage preserves multi-attempt reconnect, bootProof, fast-reload grace, explicit takeover, and sticky error status against interaction.ready()',async()=>{
+ const channelId='b'.repeat(32);
+ const bootProof='c'.repeat(64);
+ assert.equal(readChannelBootProof({querySelector:()=>({getAttribute:()=>bootProof} as unknown as Element)}),bootProof);
+ assert.equal(readChannelBootProof({querySelector:()=>({getAttribute:()=>'not-a-hex-proof'} as unknown as Element)}),undefined);
+
+ class ChannelFakeSocket extends EventEmitter {
+  connected=false;
+  disconnectCalls=0;
+  emitted:Array<{event:string;payload:unknown}>=[];
+  attachRequests:Array<Record<string,unknown>>=[];
+  attachHandler:(payload:Record<string,unknown>)=>Promise<InteractionState>;
+  io=new EventEmitter();
+  constructor(attachHandler:(payload:Record<string,unknown>)=>Promise<InteractionState>){
+   super();
+   this.attachHandler=attachHandler;
+  }
+  override emit(event:string|symbol,...args:any[]):boolean{
+   if(typeof event==='string')this.emitted.push({event,payload:args[0]});
+   return true;
+  }
+  trigger(event:string,...args:any[]){return EventEmitter.prototype.emit.call(this,event,...args);}
+  connect(){this.connected=true;this.trigger('connect');return this;}
+  disconnect(){this.disconnectCalls++;this.connected=false;this.trigger('disconnect');return this;}
+  timeout(){
+   return {
+    emitWithAck:async(event:string,payload:any)=>{
+     if(event==='interaction:attach-channel'){
+      this.attachRequests.push(payload);
+      return await this.attachHandler(payload);
+     }
+     return {status:'detached'};
+    },
+   };
+  }
+ }
+
+ // 1. Persistent CHANNEL_OCCUPIED retries boundedly without takeover:true, preserves status across late interaction:state, and supports explicit takeoverChannel()
+ const states:InteractionState[]=[];
+ let occupiedResponses=0;
+ const fake1=new ChannelFakeSocket(async payload=>{
+  if(payload.takeover===true){
+   return {status:'controlled',mode:'channel',channelId,owner:'mcp-1',workspaceId:'wb-1',expiresAt:Date.now()+60000};
+  }
+  occupiedResponses++;
+  return {status:'unavailable',reason:'CHANNEL_OCCUPIED'};
+ });
+ const conn1=await connectPresentationPage({
+  summary:()=>({workspaceId:'wb-1',workspaceView:'overview'}),
+  apply:async()=>({status:'applied'}),
+  cancel:()=>{},
+  state:s=>states.push(s),
+  channelId,
+  routePath:'/p/'+channelId,
+  bootProof,
+  reloadRetryDelayMs:5,
+  reloadRetryAttempts:2,
+ },fake1 as any);
+
+ fake1.trigger('interaction:document',{context:'ctx-1',status:'available',reference:'ref-1',documentRef:'d'.repeat(32)});
+ await new Promise(r=>setTimeout(r,40));
+ assert.equal(occupiedResponses,3,'initial attach + 2 bounded boot retries');
+ assert.ok(fake1.attachRequests.every(r=>r.bootProof===bootProof&&r.takeover===undefined),'never auto-steals during reload grace');
+ assert.equal(states.at(-1)?.reason,'CHANNEL_OCCUPIED');
+
+ // Late interaction:state from interaction.ready() MUST NOT overwrite CHANNEL_OCCUPIED
+ fake1.trigger('interaction:state',{status:'available',reference:'ref-1',documentRef:'d'.repeat(32)});
+ assert.equal(states.at(-1)?.reason,'CHANNEL_OCCUPIED');
+
+ // Multi-attempt reconnect must NOT call socket.disconnect()
+ fake1.connected=false;fake1.trigger('disconnect');
+ const disconnectsBefore=fake1.disconnectCalls;
+ fake1.io.emit('reconnect_attempt',1);
+ fake1.io.emit('reconnect_attempt',2);
+ fake1.io.emit('reconnect_attempt',3);
+ await new Promise(r=>setTimeout(r,15));
+ assert.equal(fake1.disconnectCalls,disconnectsBefore,'failed reconnect attempts must never call socket.disconnect()');
+
+ fake1.connected=true;fake1.trigger('connect');
+ fake1.trigger('interaction:document',{context:'ctx-2',status:'available',reference:'ref-2',documentRef:'e'.repeat(32)});
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(states.at(-1)?.reason,'CHANNEL_OCCUPIED');
+
+ // Explicit user-clicked takeover sends takeover:true + bootProof and transitions to controlled
+ const taken=await conn1.takeoverChannel();
+ assert.equal(taken.status,'controlled');
+ assert.equal(fake1.attachRequests.at(-1)?.takeover,true);
+ assert.equal(fake1.attachRequests.at(-1)?.bootProof,bootProof);
+ assert.equal(states.at(-1)?.status,'controlled');
+
+ // Receiving CHANNEL_TAKEN_OVER sets movedToAnotherTab and refuses silent auto-reattach on reconnect
+ fake1.trigger('interaction:state',{status:'available',mode:'channel',channelId,reason:'CHANNEL_TAKEN_OVER',movedToAnotherTab:true});
+ assert.equal(states.at(-1)?.reason,'CHANNEL_TAKEN_OVER');
+ assert.equal(states.at(-1)?.movedToAnotherTab,true);
+ const countBeforeReconnect=fake1.attachRequests.length;
+ fake1.trigger('interaction:document',{context:'ctx-3',status:'available',reference:'ref-3',documentRef:'f'.repeat(32)});
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(fake1.attachRequests.length,countBeforeReconnect,'must not silently auto-steal back after CHANNEL_TAKEN_OVER');
+ assert.equal(states.at(-1)?.reason,'CHANNEL_TAKEN_OVER');
+
+ await conn1.dispose();
+
+ // 2. Attach error/timeout is never swallowed — surfaces CHANNEL_UNAVAILABLE and preserves against interaction.ready()
+ const states2:InteractionState[]=[];
+ const fake2=new ChannelFakeSocket(async()=>{throw new Error('timeout');});
+ const conn2=await connectPresentationPage({
+  summary:()=>({workspaceId:'wb-1',workspaceView:'overview'}),
+  apply:async()=>({status:'applied'}),
+  cancel:()=>{},
+  state:s=>states2.push(s),
+  channelId,
+  routePath:'/p/'+channelId,
+  bootProof,
+  reloadRetryDelayMs:5,
+  reloadRetryAttempts:0,
+ },fake2 as any);
+ fake2.trigger('interaction:document',{context:'ctx-err',status:'available',reference:'ref-e',documentRef:'1'.repeat(32)});
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(states2.at(-1)?.reason,'CHANNEL_UNAVAILABLE');
+ fake2.trigger('interaction:state',{status:'available',reference:'ref-e',documentRef:'1'.repeat(32)});
+ assert.equal(states2.at(-1)?.reason,'CHANNEL_UNAVAILABLE');
+ await conn2.dispose();
 });

@@ -1,6 +1,8 @@
 import type {Artifact} from '../shared/contracts.ts';
 import {
   FLOW_DEFAULTS,
+  isFlowAdvisedOptionObject,
+  type FlowAdvisedOption,
   type FlowBasis,
   type FlowEvidence,
   type FlowEvidenceReference,
@@ -9,12 +11,42 @@ import {
   type FlowNode,
   type FlowObservation,
   type FlowObligation,
+  type FlowOptionTendency,
   type FlowProjection,
   type FlowRelation,
   type FlowView,
 } from '../shared/semantic-flows.ts';
 
 export type BadgeTone = 'cyan' | 'blue' | 'purple' | 'amber' | 'red' | 'green' | 'muted';
+
+export const OPTION_TENDENCY_META: Record<FlowOptionTendency, {label: string; tone: BadgeTone}> = {
+  fundamental: {label: 'One-time fundamental', tone: 'green'},
+  'incremental-compromise': {label: 'Incremental compromise', tone: 'blue'},
+  'transitional-compromise': {label: 'Transitional compromise', tone: 'amber'},
+  'conservative-deferral': {label: 'Conservative deferral', tone: 'purple'},
+  'convenience-tradeoff': {label: 'Convenience tradeoff', tone: 'red'},
+};
+
+export function normalizeAdvisedOptions(value: unknown): FlowAdvisedOption[] {
+  if (!Array.isArray(value)) return [];
+  const result: FlowAdvisedOption[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) result.push(trimmed);
+    } else if (isFlowAdvisedOptionObject(item)) {
+      result.push({
+        ...(item.id?.trim() ? {id: item.id.trim()} : {}),
+        label: item.label.trim(),
+        tendency: item.tendency,
+        summary: item.summary.trim(),
+        ...(item.tradeoffs?.trim() ? {tradeoffs: item.tradeoffs.trim()} : {}),
+        ...(item.recommended !== undefined ? {recommended: item.recommended} : {}),
+      });
+    }
+  }
+  return result;
+}
 
 export interface NodeAttributeBadge {
   key: string;
@@ -53,7 +85,7 @@ export interface ResolvedQuestion {
   source?: string;
   blocking?: boolean;
   required_resolution?: string;
-  advised_options?: string[];
+  advised_options?: FlowAdvisedOption[];
   question?: string;
   status?: string;
   resolved?: boolean;
@@ -199,7 +231,7 @@ function normalizeDecision(raw: Record<string, unknown>, scope: 'node' | 'linked
 function normalizeQuestion(raw: Record<string, unknown>): ResolvedQuestion | null {
   const uncertainty = asString(raw.uncertainty) ?? asString(raw.question) ?? asString(raw.title);
   if (!uncertainty) return null;
-  const advised = asStringList(raw.advised_options);
+  const advised = normalizeAdvisedOptions(raw.advised_options);
   return {
     ...(asString(raw.id) ? {id: asString(raw.id)} : {}),
     uncertainty,
@@ -1029,7 +1061,13 @@ export function resolveProjectionNodeAttributes(
   }
 
   const decisions: ResolvedDecision[] = (detail.context?.decisions ?? []).map(d => ({...d, scope: 'node' as const}));
-  const questions: ResolvedQuestion[] = (detail.context?.questions ?? []).map(q => ({...q}));
+  const questions: ResolvedQuestion[] = (detail.context?.questions ?? []).map(q => {
+    const advised = normalizeAdvisedOptions(q.advised_options as readonly unknown[]);
+    return {
+      ...q,
+      ...(advised.length ? {advised_options: advised} : {advised_options: undefined}),
+    };
+  });
   const observations = projection.observations ?? [];
   const gaps = projection.gaps ?? [];
   const unresolvedIds = [...ownedIds].filter(id => !resolvedIds.has(id));

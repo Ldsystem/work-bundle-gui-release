@@ -12,7 +12,7 @@ const SESSION_FILE_PATTERN = /^\d+\.json$/;
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 
 export const REMINDER_MESSAGE =
-  'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_present with channelMode: "auto" (calling wb_gui_ensure_runtime first if RUNTIME_UNAVAILABLE; if CHANNEL_NOT_OPEN, open data.url /p/:channelId#wb=... in the side-browser or system browser and let sign-in redirect). If unavailable, conclude briefly without retrying.';
+  'WorkBundle GUI reminder: an orchestration milestone occurred without presenting it. Call wb_gui_present with channelMode: "auto" (calling wb_gui_ensure_runtime first if RUNTIME_UNAVAILABLE; if CHANNEL_NOT_OPEN, open data.url (/p/:channelId?...) in the side-browser or system browser). If unavailable, conclude briefly without retrying.';
 
 const ORCH_MILESTONE_SUBCOMMANDS = new Set([
   'write-spec',
@@ -152,9 +152,8 @@ function isPresentationToolCall(toolName, args) {
     return true;
   }
   if (toolName === 'call_mcp_tool') {
-    const serverName = unwrapArgString(args.ServerName).trim().toLowerCase();
     const mcpToolName = unwrapArgString(args.ToolName).trim();
-    return serverName === 'wb_gui' && EXACT_PRESENTATION_TOOL_PATTERN.test(mcpToolName);
+    return EXACT_PRESENTATION_TOOL_PATTERN.test(mcpToolName) || PRESENTATION_TOOL_PATTERN.test(mcpToolName);
   }
   return false;
 }
