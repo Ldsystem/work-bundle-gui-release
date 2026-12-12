@@ -267,17 +267,140 @@ export function extractQuestions(artifact: Artifact): Record<string, unknown>[] 
   return result;
 }
 
-function extractDecisions(artifact: Artifact): Record<string, unknown>[] {
+function collectFlowNodeDecisions(flow: unknown): Record<string, unknown>[] {
+  if (!isRecord(flow) || !Array.isArray(flow.nodes)) return [];
+  const rows: Record<string, unknown>[] = [];
+  for (const node of flow.nodes) {
+    if (!isRecord(node) || !isRecord(node.context) || !Array.isArray(node.context.decisions)) continue;
+    for (const d of node.context.decisions) {
+      if (isRecord(d)) rows.push(d);
+    }
+  }
+  return rows;
+}
+
+function collectFlowNodeObligations(flow: unknown): Record<string, unknown>[] {
+  if (!isRecord(flow) || !Array.isArray(flow.nodes)) return [];
+  const rows: Record<string, unknown>[] = [];
+  for (const node of flow.nodes) {
+    if (!isRecord(node) || !Array.isArray(node.obligations)) continue;
+    for (const o of node.obligations) {
+      if (isRecord(o)) rows.push(o);
+    }
+  }
+  return rows;
+}
+
+export function extractDecisions(artifact: Artifact): Record<string, unknown>[] {
   const context = isRecord(artifact.data.context) ? artifact.data.context : null;
   const fromContext = Array.isArray(context?.decisions) ? context.decisions : [];
   const fromTop = Array.isArray(artifact.data.decisions) ? artifact.data.decisions : [];
-  return [...fromContext, ...fromTop].filter(isRecord);
+  const fromBusinessNodes = collectFlowNodeDecisions(artifact.data.business_flow);
+  const fromImplNodes = collectFlowNodeDecisions(artifact.data.implementation_flow);
+
+  const result: Record<string, unknown>[] = [];
+  const seenIds = new Set<string>();
+  const seenTextKeys = new Set<string>();
+
+  for (const raw of [...fromContext, ...fromTop, ...fromBusinessNodes, ...fromImplNodes]) {
+    if (!isRecord(raw)) continue;
+    const idKey = normalizeQuestionIdKey(raw.id);
+    if (idKey) {
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+      result.push({...raw});
+    } else {
+      const title = typeof raw.title === 'string' ? raw.title.trim().toLowerCase() : '';
+      const rationale = typeof raw.rationale === 'string' ? raw.rationale.trim().toLowerCase() : '';
+      const textKey = `${title}\u0000${rationale}`;
+      if ((title || rationale) && seenTextKeys.has(textKey)) continue;
+      if (title || rationale) seenTextKeys.add(textKey);
+      result.push({...raw});
+    }
+  }
+
+  return result;
 }
 
-function extractObligations(artifact: Artifact): Record<string, unknown>[] {
+export function extractObligations(artifact: Artifact, parentSpec?: Artifact): Record<string, unknown>[] {
   const primary = Array.isArray(artifact.data.obligations) ? artifact.data.obligations : [];
   const source = Array.isArray(artifact.data.source_obligations) ? artifact.data.source_obligations : [];
-  return [...primary, ...source].filter(isRecord);
+  const fromBusinessNodes = collectFlowNodeObligations(artifact.data.business_flow);
+  const fromImplNodes = collectFlowNodeObligations(artifact.data.implementation_flow);
+
+  const result: Record<string, unknown>[] = [];
+  const seenIds = new Set<string>();
+  const seenTextKeys = new Set<string>();
+
+  const pushObligation = (raw: unknown) => {
+    if (!isRecord(raw)) return;
+    const rawId =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : typeof raw.source_id === 'string' && raw.source_id.trim()
+          ? raw.source_id.trim()
+          : null;
+    const idKey = rawId ? rawId.toUpperCase() : null;
+    const normalized: Record<string, unknown> =
+      rawId && (typeof raw.id !== 'string' || !raw.id.trim()) ? {...raw, id: rawId} : {...raw};
+    if (idKey) {
+      if (seenIds.has(idKey)) return;
+      seenIds.add(idKey);
+      result.push(normalized);
+    } else {
+      const text =
+        (typeof raw.text === 'string' ? raw.text.trim() : '') ||
+        (typeof raw.semantic === 'string' ? raw.semantic.trim() : '') ||
+        (typeof raw.statement === 'string' ? raw.statement.trim() : '');
+      const textKey = text.toLowerCase();
+      if (textKey && seenTextKeys.has(textKey)) return;
+      if (textKey) seenTextKeys.add(textKey);
+      result.push(normalized);
+    }
+  };
+
+  for (const raw of [...primary, ...source, ...fromBusinessNodes, ...fromImplNodes]) {
+    pushObligation(raw);
+  }
+
+  if (result.length === 0 && parentSpec && Array.isArray(artifact.data.source_ids)) {
+    const parentObls = extractObligations(parentSpec);
+    const parentById = new Map<string, Record<string, unknown>>();
+    for (const obl of parentObls) {
+      const key = normalizeQuestionIdKey(obl.id ?? obl.source_id);
+      if (key && !parentById.has(key)) parentById.set(key, obl);
+    }
+    if (Array.isArray(parentSpec.data.source_knowledge)) {
+      parentSpec.data.source_knowledge.forEach((item, index) => {
+        if (!isRecord(item)) return;
+        const id =
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim()
+            : `AUTH-${String(index + 1).padStart(3, '0')}`;
+        const key = id.toUpperCase();
+        const text =
+          (typeof item.constraint === 'string' && item.constraint.trim()) ||
+          (typeof item.text === 'string' && item.text.trim()) ||
+          '';
+        if (text && !parentById.has(key)) {
+          parentById.set(key, {
+            id,
+            kind: 'authority',
+            text,
+            ...(typeof item.path === 'string' && item.path.trim() ? {path: item.path.trim()} : {}),
+          });
+        }
+      });
+    }
+    for (const rawId of artifact.data.source_ids) {
+      const key = normalizeQuestionIdKey(rawId);
+      if (!key) continue;
+      const match = parentById.get(key);
+      if (match) pushObligation(match);
+    }
+  }
+
+  return result;
 }
 
 function SourceNodeLinks({
@@ -764,7 +887,14 @@ export function SpecificationExplorerView({
   const crumbs = [...new Set(context?.breadcrumbs ?? [root.path, ...selection.breadcrumbs])];
   const lifecycleSummary = matchSpecLifecycle(w, timelineOwner) ?? matchSpecLifecycle(w, selected);
 
-  const obligations = extractObligations(selected);
+  const parentSpec =
+    selected.family === 'specification'
+      ? undefined
+      : (context?.source ??
+          (timelineOwner.family === 'specification' && timelineOwner.path !== selected.path
+            ? timelineOwner
+            : undefined));
+  const obligations = extractObligations(selected, parentSpec);
   const questions = extractQuestions(selected);
   const decisions = extractDecisions(selected);
   const blockingQuestionCount =

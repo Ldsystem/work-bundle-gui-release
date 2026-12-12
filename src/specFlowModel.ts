@@ -59,6 +59,8 @@ export interface ResolvedObligation {
   kind: string;
   text: string;
   source: 'root' | 'node' | 'authority';
+  origin?: 'root' | 'node';
+  originNodeId?: string;
 }
 
 export interface ResolvedAuthority {
@@ -66,6 +68,8 @@ export interface ResolvedAuthority {
   constraint: string;
   path?: string;
   source: 'source_knowledge' | 'context' | 'truth_basis';
+  origin?: 'root' | 'node';
+  originNodeId?: string;
 }
 
 export interface ResolvedDecision {
@@ -76,6 +80,8 @@ export interface ResolvedDecision {
   obligation_ids?: string[];
   references?: FlowEvidenceReference[];
   scope: 'node' | 'linked';
+  origin?: 'root' | 'node';
+  originNodeId?: string;
 }
 
 export interface ResolvedQuestion {
@@ -91,6 +97,8 @@ export interface ResolvedQuestion {
   resolved?: boolean;
   resolution?: string;
   decision_id?: string;
+  origin?: 'root' | 'node';
+  originNodeId?: string;
 }
 
 export interface NodeLinkSummary {
@@ -646,6 +654,22 @@ function indexSpecAuthority(specData: Record<string, unknown>) {
   const contextDecisions: ResolvedDecision[] = [];
   const contextQuestions: ResolvedQuestion[] = [];
   const contextKnowledgeByObligation = new Map<string, FlowKnowledge[]>();
+  const seenDecisionIds = new Set<string>();
+  const seenQuestionKeys = new Set<string>();
+
+  const pushDecision = (dec: ResolvedDecision | null) => {
+    if (!dec || seenDecisionIds.has(dec.id)) return;
+    seenDecisionIds.add(dec.id);
+    contextDecisions.push(dec);
+  };
+
+  const pushQuestion = (q: ResolvedQuestion | null) => {
+    if (!q) return;
+    const key = q.id ? `id:${q.id.trim().toUpperCase()}` : `txt:${q.uncertainty.trim().toLowerCase()}`;
+    if (seenQuestionKeys.has(key)) return;
+    seenQuestionKeys.add(key);
+    contextQuestions.push(q);
+  };
 
   if (Array.isArray(specData.obligations)) {
     for (const item of specData.obligations) {
@@ -658,6 +682,7 @@ function indexSpecAuthority(specData: Record<string, unknown>) {
         kind: asString(item.kind) ?? 'requirement',
         text,
         source: 'root',
+        origin: 'root',
       });
     }
   }
@@ -674,28 +699,45 @@ function indexSpecAuthority(specData: Record<string, unknown>) {
         constraint,
         ...(path ? {path} : {}),
         source: 'source_knowledge',
+        origin: 'root',
       });
     });
   }
 
-  const topContext = isRecord(specData.context) ? specData.context : null;
-  if (topContext) {
-    if (Array.isArray(topContext.decisions)) {
-      for (const item of topContext.decisions) {
+  const indexContextBlock = (
+    ctx: Record<string, unknown> | null,
+    origin: 'root' | 'node',
+    originNodeId?: string,
+  ) => {
+    if (!ctx) return;
+    if (Array.isArray(ctx.decisions)) {
+      for (const item of ctx.decisions) {
         if (!isRecord(item)) continue;
         const dec = normalizeDecision(item, 'linked');
-        if (dec) contextDecisions.push(dec);
+        if (dec) {
+          pushDecision({
+            ...dec,
+            origin,
+            ...(originNodeId ? {originNodeId} : {}),
+          });
+        }
       }
     }
-    if (Array.isArray(topContext.questions)) {
-      for (const item of topContext.questions) {
+    if (Array.isArray(ctx.questions)) {
+      for (const item of ctx.questions) {
         if (!isRecord(item)) continue;
         const q = normalizeQuestion(item);
-        if (q) contextQuestions.push(q);
+        if (q) {
+          pushQuestion({
+            ...q,
+            origin,
+            ...(originNodeId ? {originNodeId} : {}),
+          });
+        }
       }
     }
-    if (Array.isArray(topContext.knowledge)) {
-      for (const item of topContext.knowledge) {
+    if (Array.isArray(ctx.knowledge)) {
+      for (const item of ctx.knowledge) {
         if (!isRecord(item)) continue;
         const k = item as unknown as FlowKnowledge;
         const oblId = asString(item.obligation_id);
@@ -707,6 +749,8 @@ function indexSpecAuthority(specData: Record<string, unknown>) {
               constraint: summary,
               ...(asString(k.reference?.path) ? {path: asString(k.reference?.path)} : {}),
               source: 'context',
+              origin,
+              ...(originNodeId ? {originNodeId} : {}),
             });
           }
         }
@@ -717,7 +761,40 @@ function indexSpecAuthority(specData: Record<string, unknown>) {
         }
       }
     }
-  }
+  };
+
+  const topContext = isRecord(specData.context) ? specData.context : null;
+  indexContextBlock(topContext, 'root');
+
+  const indexFlowNodes = (flow: unknown) => {
+    if (!isRecord(flow) || !Array.isArray(flow.nodes)) return;
+    for (const rawNode of flow.nodes) {
+      if (!isRecord(rawNode)) continue;
+      const nodeId = asString(rawNode.id);
+      if (!nodeId) continue;
+      if (Array.isArray(rawNode.obligations)) {
+        for (const item of rawNode.obligations) {
+          if (!isRecord(item)) continue;
+          const id = asString(item.id);
+          const text = asString(item.text) ?? asString(item.constraint);
+          if (!id || !text || obligationsById.has(id)) continue;
+          obligationsById.set(id, {
+            id,
+            kind: asString(item.kind) ?? 'requirement',
+            text,
+            source: 'node',
+            origin: 'node',
+            originNodeId: nodeId,
+          });
+        }
+      }
+      const nodeCtx = isRecord(rawNode.context) ? rawNode.context : null;
+      indexContextBlock(nodeCtx, 'node', nodeId);
+    }
+  };
+
+  indexFlowNodes(specData.business_flow);
+  indexFlowNodes(specData.implementation_flow);
 
   return {obligationsById, authorityById, contextDecisions, contextQuestions, contextKnowledgeByObligation};
 }
@@ -855,17 +932,26 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
       const unresolvedIds: string[] = [];
       const ownedIdSet = new Set<string>();
 
+      const businessTargetIds = new Set(asStringList(rawNode.business_target_ids));
       for (const id of orderedIds) {
         ownedIdSet.add(id);
         const inline = inlineObligations.get(id);
-        const rootObl = indexed.obligationsById.get(id);
+        const indexedObl = indexed.obligationsById.get(id);
         const auth = indexed.authorityById.get(id);
-        if (rootObl) {
-          obligations.push(rootObl);
+        if (indexedObl?.origin === 'root') {
+          obligations.push(indexedObl);
           attachedObligationIds.add(id);
           addReverseLink(nodeIdsByObligationId, id, linkSummary);
         } else if (inline) {
-          obligations.push(inline);
+          obligations.push({
+            ...inline,
+            origin: 'node',
+            originNodeId: nodeId,
+          });
+          attachedObligationIds.add(id);
+          addReverseLink(nodeIdsByObligationId, id, linkSummary);
+        } else if (indexedObl) {
+          obligations.push(indexedObl);
           attachedObligationIds.add(id);
           addReverseLink(nodeIdsByObligationId, id, linkSummary);
         } else if (auth) {
@@ -929,7 +1015,11 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
           const dec = normalizeDecision(rawDec, 'node');
           if (dec && !seenDecisionIds.has(dec.id)) {
             seenDecisionIds.add(dec.id);
-            decisions.push(dec);
+            decisions.push({
+              ...dec,
+              origin: 'node',
+              originNodeId: nodeId,
+            });
             attachedDecisionIds.add(dec.id);
             addReverseLink(nodeIdsByDecisionId, dec.id, linkSummary);
           }
@@ -937,7 +1027,13 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
       }
       for (const dec of indexed.contextDecisions) {
         if (seenDecisionIds.has(dec.id)) continue;
-        if (dec.obligation_ids?.some(id => ownedIdSet.has(id))) {
+        const matchesObligation = dec.obligation_ids?.some(id => ownedIdSet.has(id)) ?? false;
+        const matchesUnscopedTargetNode =
+          (!dec.obligation_ids || dec.obligation_ids.length === 0) &&
+          dec.origin === 'node' &&
+          dec.originNodeId !== undefined &&
+          businessTargetIds.has(dec.originNodeId);
+        if (matchesObligation || matchesUnscopedTargetNode) {
           seenDecisionIds.add(dec.id);
           decisions.push(dec);
           attachedDecisionIds.add(dec.id);
@@ -956,7 +1052,7 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
       const seenQ = new Set<string>();
       const pushQ = (q: ResolvedQuestion | null) => {
         if (!q) return;
-        const key = q.id ?? q.uncertainty;
+        const key = q.id ? `id:${q.id.trim().toUpperCase()}` : `txt:${q.uncertainty.trim().toLowerCase()}`;
         if (!seenQ.has(key)) {
           seenQ.add(key);
           questions.push(q);
@@ -965,12 +1061,17 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
       };
       if (nodeCtx && Array.isArray(nodeCtx.questions)) {
         for (const rawQ of nodeCtx.questions) {
-          if (isRecord(rawQ)) pushQ(normalizeQuestion(rawQ));
+          if (isRecord(rawQ)) {
+            const normalized = normalizeQuestion(rawQ);
+            if (normalized) pushQ({...normalized, origin: 'node', originNodeId: nodeId});
+          }
         }
       }
       for (const q of indexed.contextQuestions) {
+        if (q.origin === 'node' && q.originNodeId === nodeId) continue;
         const textBlob = [q.scope, q.uncertainty, q.question, q.required_resolution].filter(Boolean).join(' ');
-        if (mentionsToken(textBlob, nodeId) || [...ownedIdSet].some(id => mentionsToken(textBlob, id))) {
+        const matchesDecision = q.decision_id !== undefined && seenDecisionIds.has(q.decision_id);
+        if (mentionsToken(textBlob, nodeId) || [...ownedIdSet].some(id => mentionsToken(textBlob, id)) || matchesDecision) {
           pushQ(q);
         }
       }
@@ -1008,10 +1109,18 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
     nodeIdsByDecisionId,
     nodeIdsByAuthorityId,
     unattached: {
-      obligations: [...indexed.obligationsById.values()].filter(o => !attachedObligationIds.has(o.id)),
-      authority: [...indexed.authorityById.values()].filter(a => !attachedAuthorityIds.has(a.id)),
-      decisions: indexed.contextDecisions.filter(d => !attachedDecisionIds.has(d.id)),
-      questions: indexed.contextQuestions.filter(q => !q.id || !attachedQuestionIds.has(q.id)),
+      obligations: [...indexed.obligationsById.values()].filter(
+        o => o.origin === 'root' && !attachedObligationIds.has(o.id),
+      ),
+      authority: [...indexed.authorityById.values()].filter(
+        a => a.origin === 'root' && !attachedAuthorityIds.has(a.id),
+      ),
+      decisions: indexed.contextDecisions.filter(
+        d => d.origin === 'root' && !attachedDecisionIds.has(d.id),
+      ),
+      questions: indexed.contextQuestions.filter(
+        q => q.origin === 'root' && (!q.id || !attachedQuestionIds.has(q.id)),
+      ),
     },
   };
 }
@@ -1328,28 +1437,25 @@ export function buildSpecFlowProjection(
     visibleRelations.push(rel);
   }
 
+  const indexedAuthority = indexSpecAuthority(spec.data);
   const globalAuthority: FlowObligation[] = [];
-  if (Array.isArray(spec.data.obligations)) {
-    for (const item of spec.data.obligations) {
-      if (isRecord(item) && asString(item.id) && (asString(item.text) || asString(item.constraint))) {
-        globalAuthority.push({
-          id: asString(item.id)!,
-          ...(asString(item.kind) ? {kind: asString(item.kind)} : {}),
-          ...(asString(item.text) ? {text: asString(item.text)} : {}),
-          ...(asString(item.constraint) ? {constraint: asString(item.constraint)} : {}),
-        });
-      }
-    }
+  const seenGlobalIds = new Set<string>();
+  for (const obl of indexedAuthority.obligationsById.values()) {
+    if (seenGlobalIds.has(obl.id)) continue;
+    seenGlobalIds.add(obl.id);
+    globalAuthority.push({
+      id: obl.id,
+      kind: obl.kind,
+      text: obl.text,
+    });
   }
-  if (Array.isArray(spec.data.source_knowledge)) {
-    spec.data.source_knowledge.forEach((item, index) => {
-      if (isRecord(item) && asString(item.constraint)) {
-        globalAuthority.push({
-          id: asString(item.id) ?? `AUTH-${String(index + 1).padStart(3, '0')}`,
-          ...(asString(item.path) ? {path: asString(item.path)} : {}),
-          constraint: asString(item.constraint)!,
-        });
-      }
+  for (const auth of indexedAuthority.authorityById.values()) {
+    if (seenGlobalIds.has(auth.id)) continue;
+    seenGlobalIds.add(auth.id);
+    globalAuthority.push({
+      id: auth.id,
+      ...(auth.path ? {path: auth.path} : {}),
+      constraint: auth.constraint,
     });
   }
 
@@ -1610,9 +1716,14 @@ export function buildTaskPlanFlowModel(
         }
       }
     }
+    const linkedNodeIds = new Set<string>(specNodeLinks);
     if (specAuthority) {
       for (const dec of specAuthority.contextDecisions) {
-        if (!seenDecIds.has(dec.id) && dec.obligation_ids?.some(id => ownedIds.has(id))) {
+        if (seenDecIds.has(dec.id)) continue;
+        const matchesObligation = dec.obligation_ids?.some(id => ownedIds.has(id)) ?? false;
+        const matchesLinkedNode =
+          dec.origin === 'node' && dec.originNodeId !== undefined && linkedNodeIds.has(dec.originNodeId);
+        if (matchesObligation || matchesLinkedNode) {
           seenDecIds.add(dec.id);
           decisions.push(dec);
         }
@@ -1641,11 +1752,30 @@ export function buildTaskPlanFlowModel(
     }
 
     const questions: ResolvedQuestion[] = [];
+    const seenStepQ = new Set<string>();
+    const pushStepQ = (q: ResolvedQuestion | null) => {
+      if (!q) return;
+      const key = q.id ? `id:${q.id.trim().toUpperCase()}` : `txt:${q.uncertainty.trim().toLowerCase()}`;
+      if (!seenStepQ.has(key)) {
+        seenStepQ.add(key);
+        questions.push(q);
+      }
+    };
     if (stepCtx && Array.isArray(stepCtx.questions)) {
       for (const rawQ of stepCtx.questions) {
-        if (isRecord(rawQ)) {
-          const q = normalizeQuestion(rawQ);
-          if (q) questions.push(q);
+        if (isRecord(rawQ)) pushStepQ(normalizeQuestion(rawQ));
+      }
+    }
+    if (specAuthority) {
+      for (const q of specAuthority.contextQuestions) {
+        const textBlob = [q.scope, q.uncertainty, q.question, q.required_resolution].filter(Boolean).join(' ');
+        const matchesLinkedNode =
+          (q.origin === 'node' && q.originNodeId !== undefined && linkedNodeIds.has(q.originNodeId)) ||
+          specNodeLinks.some(nodeId => mentionsToken(textBlob, nodeId));
+        const matchesObligation = [...ownedIds].some(id => mentionsToken(textBlob, id));
+        const matchesDecision = q.decision_id !== undefined && seenDecIds.has(q.decision_id);
+        if (matchesLinkedNode || matchesObligation || matchesDecision) {
+          pushStepQ(q);
         }
       }
     }

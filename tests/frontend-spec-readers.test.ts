@@ -16,6 +16,8 @@ import type {
 import {
   SPEC_EXPLORER_TABS,
   SpecificationExplorer,
+  extractDecisions,
+  extractObligations,
   extractQuestions,
   formatFactSummary,
   matchSpecLifecycle,
@@ -930,4 +932,243 @@ test('SpecificationExplorer wires presentationRevision into tab-sync effect so r
   );
   assert.match(src, /presentationRevision\?:\s*number/);
   assert.match(src, /props\.presentationRevision/);
+});
+
+test('SpecificationExplorer extractObligations and extractDecisions collect root + business_flow + implementation_flow nodes and fall back to parent spec via source_ids', () => {
+  const nodeCenteredSpec: Artifact = {
+    ...buildSpecFixture(),
+    id: 'spec-node-centered-explorer',
+    schemaVersion: 3,
+    path: '.work-bundle/orchestration/spec/active/spec-node-centered-explorer.spec.yaml',
+    data: {
+      artifact_type: 'specification',
+      schema_version: 3,
+      id: 'spec-node-centered-explorer',
+      title: 'Node-Centered Specification Explorer',
+      status: 'verified',
+      date_created: '2026-12-12',
+      last_updated: '2026-12-12',
+      obligations: [
+        {id: 'CON-001', kind: 'constraint', text: 'Keep GUI strictly read-only.'},
+        {id: 'REQ-SHARED', kind: 'requirement', text: 'Root copy wins on duplicate ID.'},
+      ],
+      context: {
+        decisions: [
+          {id: 'DEC-ROOT', title: 'Global Read-Only Boundary', rationale: 'GUI never mutates orchestration records.'},
+        ],
+        questions: [],
+      },
+      business_flow: {
+        source_basis: {kind: 'authored', availability: 'available', summary: 'Node-centered business flow.', repository_ids: ['work-bundle-gui']},
+        nodes: [
+          {
+            id: 'bf-compat',
+            kind: 'capability',
+            title: 'GUI Compatibility',
+            summary: 'Keep GUI synchronized.',
+            repository_ids: ['work-bundle-gui'],
+            obligation_ids: ['REQ-008', 'REQ-SHARED'],
+            obligations: [
+              {id: 'REQ-008', kind: 'requirement', text: 'Collect node-centered obligations and decisions in SpecificationExplorer.'},
+              {id: 'REQ-SHARED', kind: 'requirement', text: 'Duplicate in business_flow should deduplicate cleanly.'},
+            ],
+            context: {
+              decisions: [
+                {
+                  id: 'DEC-014',
+                  title: 'Node-Centered Authoring (OQ-014: A)',
+                  rationale: 'Anchor local obligations, decisions, and questions on flowchart nodes.',
+                  obligation_ids: ['REQ-008'],
+                },
+              ],
+            },
+          },
+        ],
+        relations: [],
+      },
+      implementation_flow: {
+        nodes: [
+          {
+            id: 'if-compat',
+            kind: 'action',
+            title: 'SpecificationExplorer Extractor',
+            summary: 'Scan both root and flow nodes.',
+            repository_ids: ['work-bundle-gui'],
+            business_target_ids: ['bf-compat'],
+            obligation_ids: ['REQ-008', 'REQ-IF-002', 'CON-001'],
+            obligations: [
+              {id: 'REQ-IF-002', kind: 'requirement', text: 'Fallback to parent spec obligations via source_ids.'},
+            ],
+            context: {
+              decisions: [
+                {
+                  id: 'DEC-014',
+                  title: 'Duplicate DEC-014 on impl node',
+                  rationale: 'Must deduplicate cleanly.',
+                },
+                {
+                  id: 'DEC-IF-002',
+                  title: 'Parent Spec Obligation Fallback',
+                  rationale: 'Resolve task source_ids when task.source_obligations is omitted.',
+                  obligation_ids: ['REQ-IF-002'],
+                },
+              ],
+            },
+          },
+        ],
+        relations: [],
+      },
+    },
+  };
+
+  // 1. Direct extractors collect root + business_flow + implementation_flow deduplicated cleanly
+  const obligations = extractObligations(nodeCenteredSpec);
+  assert.deepEqual(
+    obligations.map(o => o.id),
+    ['CON-001', 'REQ-SHARED', 'REQ-008', 'REQ-IF-002'],
+  );
+  assert.equal(obligations.find(o => o.id === 'REQ-SHARED')?.text, 'Root copy wins on duplicate ID.');
+
+  const decisions = extractDecisions(nodeCenteredSpec);
+  assert.deepEqual(
+    decisions.map(d => d.id),
+    ['DEC-ROOT', 'DEC-014', 'DEC-IF-002'],
+  );
+
+  // extractQuestions also derives resolved OQ-014 from node-anchored DEC-014
+  const derivedQuestions = extractQuestions(nodeCenteredSpec);
+  assert.ok(derivedQuestions.some(q => q.id === 'OQ-014' && q.decision_id === 'DEC-014'));
+
+  // 2. Task without source_obligations falls back to parent spec via source_ids (covering both root and node-anchored obligations)
+  const taskFallbackArtifact: Artifact = {
+    id: 'task-6-fallback',
+    family: 'task',
+    artifactType: 'task',
+    title: 'Task Relying on Parent Spec Fallback',
+    schemaVersion: 4,
+    status: 'planned',
+    lifecycle: 'active',
+    path: '.work-bundle/orchestration/plan/active/plan-node/phase-2/task-6-fallback.task.yaml',
+    data: {
+      artifact_type: 'task',
+      schema_version: 4,
+      id: 'task-6-fallback',
+      plan_id: 'plan-node',
+      phase_id: 'phase-2',
+      name: 'Task Relying on Parent Spec Fallback',
+      source_ids: ['REQ-008', 'REQ-IF-002', 'CON-001'],
+    },
+    references: [],
+  };
+  const fallbackObls = extractObligations(taskFallbackArtifact, nodeCenteredSpec);
+  assert.deepEqual(
+    fallbackObls.map(o => o.id),
+    ['REQ-008', 'REQ-IF-002', 'CON-001'],
+  );
+
+  // Task WITH explicit source_obligations preserves its own records (normalizing source_id -> id) without overriding
+  const taskExplicitArtifact: Artifact = {
+    ...taskFallbackArtifact,
+    id: 'task-6-explicit',
+    data: {
+      ...taskFallbackArtifact.data,
+      id: 'task-6-explicit',
+      source_obligations: [{source_id: 'REQ-008', semantic: 'Explicit task-local obligation text.'}],
+    },
+  };
+  const explicitObls = extractObligations(taskExplicitArtifact, nodeCenteredSpec);
+  assert.equal(explicitObls.length, 1);
+  assert.equal(explicitObls[0]?.id, 'REQ-008');
+  assert.equal(explicitObls[0]?.semantic, 'Explicit task-local obligation text.');
+
+  // 3. SpecificationExplorer renders node-centered Requirements tab and task parent-spec fallback cleanly
+  const planArt: Artifact = {
+    id: 'plan-node',
+    family: 'root-plan',
+    artifactType: 'root-plan',
+    title: 'Node Plan',
+    schemaVersion: 2,
+    status: 'verified',
+    lifecycle: 'active',
+    path: '.work-bundle/orchestration/plan/active/plan-node.plan.yaml',
+    data: {artifact_type: 'root-plan', schema_version: 2, id: 'plan-node', source_spec_id: nodeCenteredSpec.id},
+    references: [],
+  };
+  const phaseArt: Artifact = {
+    id: 'phase-2',
+    family: 'phase',
+    artifactType: 'phase',
+    title: 'Phase 2',
+    schemaVersion: 3,
+    status: 'planned',
+    lifecycle: 'active',
+    path: '.work-bundle/orchestration/plan/active/plan-node/phase-2.phase.yaml',
+    data: {artifact_type: 'phase', schema_version: 3, id: 'phase-2', plan_id: 'plan-node'},
+    references: [],
+  };
+  const ws = buildWorkspaceFixture({
+    specifications: [nodeCenteredSpec],
+    artifacts: [nodeCenteredSpec, planArt, phaseArt, taskFallbackArtifact],
+    relationships: [
+      {source: planArt.path, target: nodeCenteredSpec.path, field: 'source_spec_id'},
+      {source: phaseArt.path, target: planArt.path, field: 'plan_id'},
+      {source: taskFallbackArtifact.path, target: phaseArt.path, field: 'phase_id'},
+      {source: taskFallbackArtifact.path, target: planArt.path, field: 'plan_id'},
+    ],
+    specLifecycles: [],
+    timelines: [],
+    latestSpec: nodeCenteredSpec,
+  });
+
+  const specReqHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {
+      workspace: ws,
+      selection: {
+        ...initialSelection,
+        view: 'workspace',
+        workspaceId: ws.id,
+        operation: 'specifications',
+        specificationId: nodeCenteredSpec.id,
+        specificationPath: nodeCenteredSpec.path,
+        specificationFamily: nodeCenteredSpec.family,
+        breadcrumbs: [nodeCenteredSpec.path],
+      },
+      section: 'requirements',
+      navigate: () => {},
+      onRead: () => {},
+    }),
+  );
+  assert.match(specReqHtml, /REQ-008/);
+  assert.match(specReqHtml, /REQ-IF-002/);
+  assert.match(specReqHtml, /DEC-014/);
+  assert.match(specReqHtml, /DEC-IF-002/);
+  assert.match(specReqHtml, /bf-compat/);
+  assert.match(specReqHtml, /if-compat/);
+  assertNoJsonLeak(specReqHtml, 'SpecificationExplorer node-centered requirements');
+
+  const taskReqHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {
+      workspace: ws,
+      selection: {
+        ...initialSelection,
+        view: 'workspace',
+        workspaceId: ws.id,
+        operation: 'specifications',
+        specificationId: nodeCenteredSpec.id,
+        specificationPath: nodeCenteredSpec.path,
+        specificationFamily: nodeCenteredSpec.family,
+        artifactPath: taskFallbackArtifact.path,
+        artifactFamily: taskFallbackArtifact.family,
+        breadcrumbs: [nodeCenteredSpec.path, taskFallbackArtifact.path],
+      },
+      section: 'requirements',
+      navigate: () => {},
+      onRead: () => {},
+    }),
+  );
+  assert.match(taskReqHtml, /REQ-008/);
+  assert.match(taskReqHtml, /Collect node-centered obligations and decisions in SpecificationExplorer\./);
+  assert.match(taskReqHtml, /REQ-IF-002/);
+  assert.match(taskReqHtml, /CON-001/);
+  assertNoJsonLeak(taskReqHtml, 'SpecificationExplorer task parent-spec fallback requirements');
 });

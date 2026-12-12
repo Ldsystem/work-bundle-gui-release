@@ -626,3 +626,270 @@ test('normalizeAdvisedOptions, buildSpecAttributeIndex, and SemanticFlowDetail n
   assert.match(html, /Delays failure feedback\./);
   assert.match(html, /Plain fallback option/);
 });
+
+test('indexSpecAuthority resolves node-centered obligations, decisions, and questions across implementation_flow, seed projection, and task-plan-v3 with zero unresolvedIds while keeping unattached root-only', () => {
+  const nodeCenteredSpec: Artifact = {
+    id: 'spec-node-centered',
+    family: 'specification',
+    artifactType: 'specification',
+    title: 'Flowchart-Centered Node Authority Spec',
+    schemaVersion: 3,
+    status: 'verified',
+    lifecycle: 'active',
+    path: '.work-bundle/orchestration/spec/active/spec-node-centered.spec.yaml',
+    contentRef: 'c'.repeat(32),
+    data: {
+      artifact_type: 'specification',
+      schema_version: 3,
+      id: 'spec-node-centered',
+      title: 'Flowchart-Centered Node Authority Spec',
+      purpose: 'Center local obligations, decisions, and questions on flowchart nodes.',
+      status: 'verified',
+      date_created: '2026-12-12',
+      last_updated: '2026-12-12',
+      repository_ids: ['work-bundle-main', 'work-bundle-gui'],
+      obligations: [
+        {id: 'CON-GLOBAL', kind: 'constraint', text: 'Keep work-bundle-gui strictly read-only.'},
+        {id: 'REQ-ROOT-UNATTACHED', kind: 'requirement', text: 'Root-only unattached obligation.'},
+      ],
+      context: {
+        decisions: [
+          {id: 'DEC-ROOT-UNATTACHED', title: 'Root unattached decision', rationale: 'Recorded only at root.'},
+        ],
+        questions: [
+          {id: 'OQ-ROOT-UNATTACHED', uncertainty: 'Root unattached question?', blocking: false},
+        ],
+      },
+      business_flow: {
+        source_basis: {
+          kind: 'authored',
+          availability: 'available',
+          summary: 'Node-centered business breakdown.',
+          repository_ids: ['work-bundle-main', 'work-bundle-gui'],
+        },
+        nodes: [
+          {
+            id: 'bf-compile',
+            kind: 'capability',
+            title: 'Brief Compiler Contract',
+            summary: 'Produce slim v2 compiled task briefs.',
+            repository_ids: ['work-bundle-main'],
+            obligation_ids: ['REQ-BF-001', 'IFACE-BF-001'],
+            obligations: [
+              {id: 'REQ-BF-001', kind: 'requirement', text: 'Compile flowchart-sliced slim v2 brief.'},
+              {id: 'IFACE-BF-001', kind: 'interface', text: 'Freeze compiled-task-brief-v2.schema.json.'},
+            ],
+            context: {
+              decisions: [
+                {
+                  id: 'DEC-BF-001',
+                  title: 'Slim v2 Brief Shape',
+                  rationale: 'Eliminate redundant authority copies.',
+                  obligation_ids: ['REQ-BF-001', 'IFACE-BF-001'],
+                },
+              ],
+              questions: [
+                {
+                  id: 'OQ-BF-001',
+                  uncertainty: 'How should brief v2 carry obligations?',
+                  scope: 'Applies to REQ-BF-001 and IFACE-BF-001.',
+                  source: 'Design review',
+                  blocking: true,
+                  status: 'resolved',
+                  resolved: true,
+                  resolution: 'Use flat obligations[] with optional origin_node_id.',
+                  decision_id: 'DEC-BF-001',
+                },
+              ],
+            },
+          },
+          {
+            id: 'bf-local-only',
+            kind: 'capability',
+            title: 'Local-Only Business Node',
+            summary: 'Node with attributes unreferenced by other nodes.',
+            repository_ids: ['work-bundle-gui'],
+            obligations: [
+              {id: 'REQ-BF-LOCAL', kind: 'requirement', text: 'Stay attached only to bf-local-only.'},
+            ],
+            context: {
+              decisions: [
+                {id: 'DEC-BF-LOCAL', title: 'Local-Only Decision', rationale: 'Scoped strictly to bf-local-only.'},
+              ],
+              questions: [
+                {id: 'OQ-BF-LOCAL', uncertainty: 'Local-only question?', blocking: false},
+              ],
+            },
+          },
+        ],
+        relations: [],
+      },
+      implementation_flow: {
+        nodes: [
+          {
+            id: 'if-compiler',
+            kind: 'action',
+            title: 'Implement Slim v2 Compiler',
+            summary: 'Build compiled-task-brief-v2 payloads.',
+            repository_ids: ['work-bundle-main'],
+            business_target_ids: ['bf-compile'],
+            obligation_ids: ['REQ-BF-001', 'IFACE-BF-001', 'CON-GLOBAL'],
+            obligations: [
+              {id: 'REQ-IF-001', kind: 'requirement', text: 'Include phase_id in compiled brief.'},
+            ],
+            outputs: [
+              {id: 'out-brief-v2', description: 'Slim v2 compiled brief', obligation_ids: ['IFACE-BF-001']},
+            ],
+            context: {
+              decisions: [
+                {
+                  id: 'DEC-IF-001',
+                  title: 'Carry phase_id on brief & binding',
+                  rationale: 'Direct phase locator resolution.',
+                  obligation_ids: ['REQ-IF-001'],
+                },
+              ],
+            },
+          },
+          {
+            id: 'if-consumer',
+            kind: 'action',
+            title: 'GUI Brief Reader',
+            summary: 'Render slim v2 briefs read-only.',
+            repository_ids: ['work-bundle-gui'],
+            obligation_ids: ['REQ-IF-001', 'CON-GLOBAL'],
+            inputs: [
+              {
+                description: 'Frozen v2 brief schema',
+                from: {node_id: 'if-compiler', output_id: 'out-brief-v2'},
+                obligation_ids: ['IFACE-BF-001'],
+              },
+            ],
+          },
+        ],
+        relations: [
+          {id: 'rel-if-1', source_id: 'if-compiler', target_id: 'if-consumer', kind: 'consumed_by'},
+        ],
+      },
+    },
+    references: [],
+  };
+
+  // 1. buildSpecAttributeIndex cross-view resolution + root-only unattached
+  const index = buildSpecAttributeIndex(nodeCenteredSpec.data);
+
+  const ifCompiler = index.byNodeId.get('if-compiler')!;
+  assert.deepEqual(ifCompiler.unresolvedIds, []);
+  assert.deepEqual(
+    ifCompiler.obligations.map(o => o.id),
+    ['REQ-BF-001', 'IFACE-BF-001', 'CON-GLOBAL', 'REQ-IF-001'],
+  );
+  assert.equal(ifCompiler.obligations.find(o => o.id === 'REQ-BF-001')?.origin, 'node');
+  assert.equal(ifCompiler.obligations.find(o => o.id === 'REQ-BF-001')?.originNodeId, 'bf-compile');
+  assert.equal(ifCompiler.obligations.find(o => o.id === 'CON-GLOBAL')?.origin, 'root');
+  assert.deepEqual(
+    ifCompiler.decisions.map(d => d.id),
+    ['DEC-IF-001', 'DEC-BF-001'],
+  );
+  assert.deepEqual(
+    ifCompiler.questions.map(q => q.id),
+    ['OQ-BF-001'],
+  );
+
+  const ifConsumer = index.byNodeId.get('if-consumer')!;
+  assert.deepEqual(ifConsumer.unresolvedIds, []);
+  assert.deepEqual(
+    ifConsumer.obligations.map(o => o.id),
+    ['REQ-IF-001', 'CON-GLOBAL', 'IFACE-BF-001'],
+  );
+  assert.equal(ifConsumer.obligations.find(o => o.id === 'REQ-IF-001')?.originNodeId, 'if-compiler');
+  assert.deepEqual(
+    ifConsumer.decisions.map(d => d.id),
+    ['DEC-BF-001', 'DEC-IF-001'],
+  );
+  assert.equal(ifConsumer.decisions.some(d => d.id === 'DEC-BF-LOCAL'), false);
+  assert.equal(ifConsumer.questions.some(q => q.id === 'OQ-BF-LOCAL'), false);
+
+  // Reverse node indexes include both declaring and cross-view consuming nodes
+  assert.deepEqual(
+    index.nodeIdsByObligationId.get('REQ-BF-001')?.map(n => n.id),
+    ['bf-compile', 'if-compiler'],
+  );
+  assert.deepEqual(
+    index.nodeIdsByDecisionId.get('DEC-BF-001')?.map(n => n.id),
+    ['bf-compile', 'if-compiler', 'if-consumer'],
+  );
+
+  // unattached remains strictly root-only (node-local items never leak into unattached)
+  assert.deepEqual(index.unattached.obligations.map(o => o.id), ['REQ-ROOT-UNATTACHED']);
+  assert.deepEqual(index.unattached.decisions.map(d => d.id), ['DEC-ROOT-UNATTACHED']);
+  assert.deepEqual(index.unattached.questions.map(q => q.id), ['OQ-ROOT-UNATTACHED']);
+
+  // 2. buildSpecFlowProjection (seed projection) carries node-anchored obligations so detail resolution has zero unresolvedIds even without specIndex
+  const implProjection = buildSpecFlowProjection('wb-1', nodeCenteredSpec, 'implementation')!;
+  const detailProjection: FlowProjection = {
+    ...implProjection,
+    scope: {...implProjection.scope, operation: 'detail', node_id: 'if-compiler'},
+    selected_detail: implProjection.nodes.find(n => n.id === 'if-compiler'),
+  };
+  const seedResolved = resolveProjectionNodeAttributes(detailProjection)!;
+  assert.deepEqual(seedResolved.unresolvedIds, []);
+  assert.deepEqual(
+    seedResolved.obligations.map(o => o.id).sort(),
+    ['CON-GLOBAL', 'IFACE-BF-001', 'REQ-BF-001', 'REQ-IF-001'],
+  );
+
+  // 3. Linked task-plan-v3 steps resolve node-anchored obligations, decisions, and questions with zero unresolvedIds
+  const linkedTaskPlan: Artifact = {
+    ...buildLightweightPlanArtifact(nodeCenteredSpec.id),
+    id: 'task-plan-node-centered',
+    schemaVersion: 3,
+    data: {
+      ...buildLightweightPlanArtifact(nodeCenteredSpec.id).data,
+      schema_version: 3,
+      id: 'task-plan-node-centered',
+      source_spec_id: nodeCenteredSpec.id,
+      steps: [
+        {
+          id: 'step-compile',
+          summary: 'Implement brief v2 compiler and phase_id.',
+          source_ids: ['REQ-BF-001', 'REQ-IF-001', 'CON-GLOBAL'],
+          source_node_ids: ['if-compiler'],
+        },
+        {
+          id: 'step-gui',
+          summary: 'Render brief v2 in GUI.',
+          source_ids: ['IFACE-BF-001', 'CON-GLOBAL'],
+          source_node_ids: ['if-consumer'],
+        },
+      ],
+    },
+  };
+  const planModel = buildTaskPlanFlowModel('wb-1', linkedTaskPlan, nodeCenteredSpec);
+  const stepCompile = planModel.attributesByNodeId.get('step-compile')!;
+  assert.deepEqual(stepCompile.unresolvedIds, []);
+  assert.deepEqual(
+    stepCompile.obligations.map(o => o.id),
+    ['REQ-BF-001', 'REQ-IF-001', 'CON-GLOBAL'],
+  );
+  assert.deepEqual(
+    stepCompile.decisions.map(d => d.id),
+    ['DEC-BF-001', 'DEC-IF-001'],
+  );
+  assert.deepEqual(
+    stepCompile.questions.map(q => q.id),
+    ['OQ-BF-001'],
+  );
+
+  const stepGui = planModel.attributesByNodeId.get('step-gui')!;
+  assert.deepEqual(stepGui.unresolvedIds, []);
+  assert.deepEqual(
+    stepGui.obligations.map(o => o.id),
+    ['IFACE-BF-001', 'CON-GLOBAL'],
+  );
+  assert.deepEqual(
+    stepGui.decisions.map(d => d.id),
+    ['DEC-BF-001'],
+  );
+  assert.equal(stepGui.decisions.some(d => d.id === 'DEC-BF-LOCAL'), false);
+});

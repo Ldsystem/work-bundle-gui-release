@@ -1,10 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {existsSync, readFileSync} from 'node:fs';
+import {join, resolve} from 'node:path';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 import {stringify} from 'yaml';
+import {resolveTestToolkitRoot} from './fixtures.ts';
 import {
   ORCHESTRATION_ARTIFACT_FAMILIES,
   StructuredYamlView,
@@ -280,6 +283,7 @@ const ARTIFACT_FIXTURES: Record<KnownOrchestrationFamily, {data: Record<string, 
       truth_basis: {conflict_status: 'clear', purpose: 'Human-first readers'},
       source_files: ['work-bundle-gui/src/components/ReadOnlyViewer.tsx'],
       target_files: ['work-bundle-gui/src/components/StructuredYamlView.tsx'],
+      forbidden_files: ['work-bundle-main/scripts/orch.py'],
       target_symbols: ['StructuredYamlView', 'SpecLifecycleBanner'],
       interfaces: {consumes: ['SpecLifecycleSummary'], produces: ['StructuredYamlView']},
       steps: ['Implement SpecLifecycleBanner.tsx', 'Implement StructuredYamlView.tsx'],
@@ -298,7 +302,219 @@ const ARTIFACT_FIXTURES: Record<KnownOrchestrationFamily, {data: Record<string, 
       'Render all 10 artifact families cleanly.',
       'Implement SpecLifecycleBanner.tsx',
       'StructuredYamlView',
+      'work-bundle-main/scripts/orch.py',
       'executor-result-v2',
+    ],
+  },
+  'compiled-task-brief': {
+    data: {
+      task_brief: {
+        schema_version: 2,
+        plan_id: 'plan-20261212-focus',
+        phase_id: 'phase-2-gui-compat',
+        task_id: 'task-6-gui-artifact-compatibility',
+        depends_on: ['task-1-schemas-and-stage-metrics'],
+        accepted_dependencies: [
+          {
+            task_id: 'task-1-schemas-and-stage-metrics',
+            accepted_result_id: 'accepted-task-1',
+            product_sha256: 'a'.repeat(64),
+            executor_result: {id: 'result-task-1', sha256: 'b'.repeat(64)},
+            summary: 'Frozen compiled-task-brief-v2 and Catalog v16 schemas.',
+            changes: [{path: 'references/assets/orchestration/contract/compiled-task-brief-v2.schema.json', summary: 'Added v2 brief schema.'}],
+            validation_outcomes: [{id: 'VAL-T1', result: 'passed', summary: 'Schema tests passed.'}],
+          },
+        ],
+        source_ids: ['REQ-008', 'CON-001'],
+        source_node_ids: ['if-gui-artifact-compatibility'],
+        source_flow_context: [
+          {
+            specification_id: 'spec-20261210-focus',
+            role: 'context',
+            selected_node_ids: ['if-gui-artifact-compatibility'],
+            source_basis: {
+              kind: 'semantic-model',
+              availability: 'available',
+              summary: 'Grounded in model-work-bundle.',
+              repository_ids: ['work-bundle-gui'],
+              model_id: 'model-work-bundle',
+            },
+            nodes: [
+              {
+                id: 'if-gui-artifact-compatibility',
+                kind: 'action',
+                title: 'Lockstep WorkBundle GUI Compatibility',
+                summary: 'Adapt GUI readers read-only to v2 brief and node-centered specs.',
+                repository_ids: ['work-bundle-gui'],
+                obligation_ids: ['REQ-008', 'CON-001'],
+                business_target_ids: ['bf-gui-compat'],
+                gap_ids: ['gap-007'],
+              },
+            ],
+            business_targets: [
+              {
+                id: 'bf-gui-compat',
+                kind: 'capability',
+                title: 'Flowchart-Centered GUI Compatibility',
+                summary: 'Render slim v2 briefs and node-centered specs cleanly.',
+              },
+            ],
+            target_gaps: [
+              {
+                id: 'gap-007',
+                kind: 'redundancy-reduction',
+                summary: 'GUI must detect compiled-task-brief ahead of task-v5.',
+                obligation_ids: ['REQ-008'],
+              },
+            ],
+            upstream_contracts: [
+              {
+                node_id: 'if-schemas',
+                node_title: 'Frozen Producer Schemas',
+                output_id: 'out-schemas',
+                description: 'Frozen compiled-task-brief-v2.schema.json and task-v5.schema.json.',
+                obligation_ids: ['REQ-008'],
+              },
+            ],
+            relations: [
+              {id: 'rel-1', source_id: 'if-schemas', target_id: 'if-gui-artifact-compatibility', kind: 'consumed_by', label: 'consumes frozen schemas'},
+            ],
+          },
+        ],
+        goal: 'Update WorkBundle GUI readers for slim v2 briefs and node-centered specs.',
+        steps: ['Detect compiled-task-brief ahead of task-v5', 'Render slim v2 sections cleanly'],
+        completion_criteria: ['Zero raw JSON leaks across wrapped and unwrapped briefs.'],
+        truth_basis: {
+          purpose: 'Synchronize read-only GUI readers.',
+          as_is_evidence: ['StructuredYamlView misclassifies unwrapped brief as task-v5.'],
+          decision_authority: ['AUTH-001'],
+          expected_delta: ['Detect compiled-task-brief before task-v5 and render all v2 sections.'],
+          conflict_status: 'clear',
+        },
+        obligations: [
+          {
+            id: 'REQ-008',
+            kind: 'requirement',
+            text: 'Render slim v2 compiled-task-brief sections cleanly.',
+            digest: 'c'.repeat(64),
+            origin_node_id: 'bf-gui-compat',
+          },
+        ],
+        decisions: [
+          {
+            id: 'DEC-014',
+            title: 'Flowchart-Centered Node Authority',
+            rationale: 'Center local obligations and decisions on flowchart nodes.',
+            obligation_ids: ['REQ-008'],
+            origin_node_id: 'bf-gui-compat',
+          },
+        ],
+        interfaces: {
+          consumes: ['if-schemas:out-schemas'],
+          produces: [{id: 'out-gui-compat', contract: 'REQ-008'}],
+          external_targets: [],
+        },
+        files: {
+          path_base: 'execution_root',
+          read: ['src/components/StructuredYamlView.tsx'],
+          write: ['src/components/StructuredYamlView.tsx'],
+          forbidden: ['work-bundle-main/scripts/orch.py'],
+        },
+        target_symbols: ['detectOrchestrationFamily', 'buildStructuredSections'],
+        methodology: {primary: 'dev-test-driven-development', skills: ['orch-execute-plan', 'dev-test-driven-development']},
+        allocated_rules: [{id: 'wb-truth-basis-evidence', requirement: 'Verify commands directly.'}],
+        executor_profile: {capability: 'judgment', context_mode: 'compiled-brief'},
+        evidence_applicability: {
+          metadata: {required: false, reasons: []},
+          repository: {required: true, reasons: ['source-editing']},
+          codegraph: {required: true, reasons: ['source-analysis']},
+        },
+        workspace: {root: '/tmp/work-bundle-workspace', repository_id: 'work-bundle-gui'},
+        runtime_context: {authority: 'compiled', histories: 'runtime_lazy', executor_retrieval: 'forbidden'},
+        validation: [
+          {
+            id: 'VAL-T6-GUI-COMPAT',
+            kind: 'process',
+            process: {argv: ['pnpm', 'run', 'typecheck'], repository_id: 'work-bundle-gui', working_directory: '.', timeout_seconds: 240},
+          },
+        ],
+        evidence_capability: {
+          result: 'mapped',
+          reason: 'Direct GUI test suite.',
+          invariants: [
+            {
+              id: 'INV-T6',
+              task_id: 'task-6-gui-artifact-compatibility',
+              source_ids: ['REQ-008'],
+              boundary: 'integration',
+              invariant: 'Brief v2 renders cleanly.',
+              oracle: 'VAL-T6-GUI-COMPAT',
+              evidence_ids: ['VAL-T6-GUI-COMPAT'],
+              capability_reason: 'Tests run directly.',
+              freshness: 'current_task_batch',
+              closure_result: 'pending',
+            },
+          ],
+        },
+        handoff_contract: 'executor-result-v2',
+        review_required: true,
+        outline_context: {
+          outline_id: 'outline-20261210-focus',
+          stage_id: 'stage-gui-compat',
+          stage_title: 'GUI Compatibility Stage',
+          intended_outcome: 'Keep GUI read-only readers synchronized.',
+          contracts: [
+            {
+              id: 'CTR-BRIEF-V2',
+              kind: 'schema',
+              owner_stage_id: 'stage-core',
+              statement: 'Frozen slim v2 task brief contract.',
+            },
+          ],
+        },
+        remote_execution: {
+          selected_targets: [
+            {
+              target_id: 'remote.work-bundle-gui.linux',
+              repository_id: 'work-bundle-gui',
+              environment: 'linux',
+              selection: 'explicit',
+              machine_id: 'build-box-1',
+              os_family: 'linux',
+              mirror_slug: 'wbg-linux',
+              preferred_sync: 'rsync',
+            },
+          ],
+          repositories: {
+            'work-bundle-gui': {
+              mode: 'preferred',
+              default_environment: 'linux',
+              environments: {
+                linux: {
+                  os_family: 'linux',
+                  preferred_sync: 'rsync',
+                  bound: true,
+                  machine_id: 'build-box-1',
+                  mirror_slug: 'wbg-linux',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    expectedText: [
+      'Update WorkBundle GUI readers for slim v2 briefs',
+      'execution_root',
+      'work-bundle-main/scripts/orch.py',
+      'bf-gui-compat',
+      'DEC-014',
+      'Flowchart-Centered GUI Compatibility',
+      'GUI must detect compiled-task-brief ahead of task-v5.',
+      'Frozen Producer Schemas',
+      'accepted-task-1',
+      'CTR-BRIEF-V2',
+      'build-box-1',
     ],
   },
   'executor-result': {
@@ -518,7 +734,7 @@ test('StructuredYamlView renders all orchestration artifact families cleanly wit
   assert.doesNotMatch(visualSectionsSource, /\bJSON\.stringify\b/, 'SpecVisualSections must never call JSON.stringify');
   assert.doesNotMatch(tabPanelsSource, /\bJSON\.stringify\b/, 'SpecTabPanels must never call JSON.stringify');
   assert.doesNotMatch(graphicSectionsSource, /\bJSON\.stringify\b/, 'ArtifactGraphicSections must never call JSON.stringify');
-  assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 14);
+  assert.equal(ORCHESTRATION_ARTIFACT_FAMILIES.length, 15);
 
   for (const family of ORCHESTRATION_ARTIFACT_FAMILIES) {
     const fixture = ARTIFACT_FIXTURES[family];
@@ -1240,4 +1456,152 @@ test('outline-specification-v3 preserves v1/v2/v3 aliases, custom visuals, typed
   assert.match(explorerHtml, /consumes CTR-outline-v3-schema/);
   assert.match(explorerHtml, /data-section-id="business-flow-outline"/);
   assertNoJsonLeak(explorerHtml, 'SpecificationExplorerView outline-specification-v3');
+});
+
+test('StructuredYamlView detects wrapped & unwrapped compiled-task-brief strictly ahead of task-v5, respects artifact_type + historical v1..v5 aliases, and renders task-v5 forbidden_files cleanly', async () => {
+  const wrappedBrief = ARTIFACT_FIXTURES['compiled-task-brief'].data;
+  const unwrappedBrief = wrappedBrief.task_brief as Record<string, unknown>;
+
+  // Validate slim v2 compiled-task-brief fixture directly against frozen compiled-task-brief-v2.schema.json
+  const toolkitRoot =
+    process.env.WB_GUI_TEST_TOOLKIT_ROOT ??
+    (existsSync(resolve('../work-bundle-main')) ? resolve('../work-bundle-main') : await resolveTestToolkitRoot());
+  const briefSchemaPath = join(
+    toolkitRoot,
+    'references/assets/orchestration/contract/compiled-task-brief-v2.schema.json',
+  );
+  assert.ok(existsSync(briefSchemaPath), 'compiled-task-brief-v2.schema.json must exist in toolkit');
+  const briefSchema = JSON.parse(readFileSync(briefSchemaPath, 'utf8'));
+  const ajv = new (Ajv2020 as unknown as new (options: unknown) => any)({strict: false, allErrors: true});
+  (addFormats as unknown as (ajv: any) => void)(ajv);
+  const validateBrief = ajv.compile(briefSchema);
+  assert.equal(
+    validateBrief(wrappedBrief),
+    true,
+    `compiled-task-brief fixture must validate against compiled-task-brief-v2.schema.json: ${JSON.stringify(validateBrief.errors)}`,
+  );
+
+  // Both wrapped and unwrapped slim v2 compiled-task-briefs (which carry phase_id & steps!) detect strictly ahead of task-v5
+  assert.equal(detectOrchestrationFamily(wrappedBrief), 'compiled-task-brief');
+  assert.equal(detectOrchestrationFamily(unwrappedBrief), 'compiled-task-brief');
+  assert.equal(
+    detectOrchestrationFamily({
+      plan_id: 'plan-1',
+      phase_id: 'phase-2',
+      task_id: 'task-6',
+      goal: 'Slim unwrapped brief snippet',
+      steps: ['Step 1'],
+    }),
+    'compiled-task-brief',
+  );
+
+  // Genuine partial task-v5 without compiled brief markers still classifies as task-v5
+  assert.equal(
+    detectOrchestrationFamily({id: 'task-6', phase_id: 'phase-2', steps: ['Step 1']}),
+    'task-v5',
+  );
+
+  // Explicit artifact_type always wins over familyHint and structural heuristics
+  assert.equal(
+    detectOrchestrationFamily(
+      {artifact_type: 'task', phase_id: 'phase-2', task_id: 'task-6', steps: ['Step 1']},
+      'compiled-task-brief',
+    ),
+    'task-v5',
+  );
+
+  // Historical v1..v5 family aliases remain preserved
+  const aliasCases: Array<[string, KnownOrchestrationFamily]> = [
+    ['specification-v1', 'specification-v3'],
+    ['specification-v2', 'specification-v3'],
+    ['specification-v3', 'specification-v3'],
+    ['plan-v1', 'plan-v2'],
+    ['plan-v2', 'plan-v2'],
+    ['phase-v1', 'phase-v3'],
+    ['phase-v2', 'phase-v3'],
+    ['phase-v3', 'phase-v3'],
+    ['task-v1', 'task-v5'],
+    ['task-v2', 'task-v5'],
+    ['task-v3', 'task-v5'],
+    ['task-v4', 'task-v5'],
+    ['task-v5', 'task-v5'],
+    ['task-plan-v1', 'task-plan-v3'],
+    ['task-plan-v2', 'task-plan-v3'],
+    ['task-plan-v3', 'task-plan-v3'],
+    ['compiled-task-brief', 'compiled-task-brief'],
+    ['compiled-task-brief-v1', 'compiled-task-brief'],
+    ['compiled-task-brief-v2', 'compiled-task-brief'],
+    ['task-brief', 'compiled-task-brief'],
+  ];
+  for (const [alias, expected] of aliasCases) {
+    assert.equal(detectOrchestrationFamily({id: 'alias-check'}, alias), expected, `hint alias ${alias}`);
+    assert.equal(detectOrchestrationFamily({artifact_type: alias, id: 'alias-check'}), expected, `artifact_type alias ${alias}`);
+  }
+
+  // Both wrapped and unwrapped slim v2 compiled-task-briefs produce identical typed sections with zero additional-fields or JSON leaks
+  const wrappedSections = buildStructuredSections(wrappedBrief, 'compiled-task-brief');
+  const unwrappedSections = buildStructuredSections(unwrappedBrief, 'compiled-task-brief');
+  assert.deepEqual(
+    wrappedSections.map(s => s.id),
+    unwrappedSections.map(s => s.id),
+  );
+  assert.equal(wrappedSections.some(s => s.id === 'additional-fields'), false);
+
+  for (const [label, payload] of [
+    ['wrapped compiled-task-brief', wrappedBrief],
+    ['unwrapped compiled-task-brief', unwrappedBrief],
+  ] as const) {
+    const html = renderToStaticMarkup(createElement(StructuredYamlView, {data: payload}));
+    assert.match(html, /data-artifact-family="compiled-task-brief"/);
+    assert.match(html, /Compiled Task Brief/);
+    assert.match(html, /data-section-id="goal-overview"/);
+    assert.match(html, /data-section-id="files-interfaces"/);
+    assert.match(html, /data-component="scope-visual"/);
+    assert.match(html, /execution_root/);
+    assert.match(html, /work-bundle-main\/scripts\/orch\.py/);
+    assert.match(html, /data-section-id="obligations-decisions"/);
+    assert.match(html, /bf-gui-compat/);
+    assert.match(html, /DEC-014/);
+    assert.match(html, /data-section-id="source-flow-context"/);
+    assert.match(html, /Flowchart-Centered GUI Compatibility/);
+    assert.match(html, /GUI must detect compiled-task-brief ahead of task-v5\./);
+    assert.match(html, /Frozen Producer Schemas/);
+    assert.match(html, /data-section-id="accepted-dependencies"/);
+    assert.match(html, /accepted-task-1/);
+    assert.match(html, /data-section-id="outline-context"/);
+    assert.match(html, /CTR-BRIEF-V2/);
+    assert.match(html, /data-section-id="validation"/);
+    assert.match(html, /VAL-T6-GUI-COMPAT/);
+    assert.match(html, /data-section-id="remote-execution"/);
+    assert.match(html, /build-box-1/);
+    assert.doesNotMatch(html, /data-section-id="additional-fields"/);
+    assertNoJsonLeak(html, label);
+  }
+
+  // task-v5 renders forbidden_files inside files-interfaces (not additional-fields) and escapes XSS
+  const taskV5Data = {
+    ...ARTIFACT_FIXTURES['task-v5'].data,
+    forbidden_files: ['work-bundle-main/scripts/orch.py', 'forbidden/<script>alert(1)</script>'],
+  };
+  const taskV5Sections = buildStructuredSections(taskV5Data, 'task-v5');
+  assert.equal(taskV5Sections.some(s => s.id === 'additional-fields'), false);
+  const filesSection = taskV5Sections.find(s => s.id === 'files-interfaces');
+  assert.ok(filesSection?.fields.some(f => f.key === 'forbidden_files'));
+  const taskV5Html = renderToStaticMarkup(createElement(StructuredYamlView, {data: taskV5Data}));
+  assert.match(taskV5Html, /data-field-key="forbidden_files"/);
+  assert.match(taskV5Html, /Forbidden files/);
+  assert.match(taskV5Html, /work-bundle-main\/scripts\/orch\.py/);
+  assert.doesNotMatch(taskV5Html, /<script>/);
+  assert.match(taskV5Html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assertNoJsonLeak(taskV5Html, 'task-v5 with forbidden_files');
+
+  // Slim v2 compiled-task-brief escapes XSS strings across goal, files.forbidden, obligations, decisions, and source_flow_context
+  const xssBrief = structuredClone(wrappedBrief) as {task_brief: Record<string, unknown>};
+  xssBrief.task_brief.goal = 'Safe goal <script>alert("brief-xss")</script>';
+  (xssBrief.task_brief.files as Record<string, unknown>).forbidden = ['<img src=x onerror=alert(1)>'];
+  const xssBriefHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: xssBrief}));
+  assert.doesNotMatch(xssBriefHtml, /<script>/);
+  assert.doesNotMatch(xssBriefHtml, /<img\b/);
+  assert.match(xssBriefHtml, /&lt;script&gt;alert\(&quot;brief-xss&quot;\)&lt;\/script&gt;/);
+  assertNoJsonLeak(xssBriefHtml, 'compiled-task-brief XSS');
 });

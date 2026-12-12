@@ -42,8 +42,8 @@ export function buildRelationships(artifacts:Artifact[],catalog:Catalog):{relati
  const relationships:Relationship[]=[],unresolved:Unresolved[]=[];
  function link(a:Artifact,family:string,id:unknown,field:string,scope:Record<string,unknown>={},digest?:unknown,stageId?:string){if(typeof id!=='string')return;const matches=artifacts.filter(t=>t.family===family&&t.id===id&&Object.entries(scope).every(([key,val])=>t.data[key]===val));const t=matches.length===1?matches[0]:undefined;if(!t||digest&&t.data.__digest!==digest){unresolved.push({source:a.path,field,targetId:id,reason:t?'Referenced digest does not match':'Referenced artifact unavailable or ambiguous'});return}relationships.push({source:a.path,target:t.path,field,...(stageId?{stageId}: {})});}
  for(const a of artifacts){const f=catalog.families.find(f=>f.name===a.family);for(const b of f?.relationships.bindings??[]){const scope=['phase','task'].includes(b.name)?{plan_id:a.data.plan_id}:{};link(a,parentFamily[b.name],a.data[b.field],b.field,scope)}
- if(a.family==='root-plan')for(const row of a.data.phase_index as Record<string,unknown>[]??[])link(a,'phase',row.id,'phase_index',{plan_id:a.id});
- if(a.family==='phase')for(const row of a.data.task_index as Record<string,unknown>[]??[])link(a,'task',row.id,'task_index',{plan_id:a.data.plan_id,phase_id:a.id});
+ if(a.family==='root-plan'&&Array.isArray(a.data.phase_index))for(const row of a.data.phase_index as Record<string,unknown>[])if(row&&typeof row==='object')link(a,'phase',row.id,'phase_index',{plan_id:a.id});
+ if(a.family==='phase'&&Array.isArray(a.data.task_index))for(const row of a.data.task_index as Record<string,unknown>[])if(row&&typeof row==='object')link(a,'task',row.id,'task_index',{plan_id:a.data.plan_id,phase_id:a.id});
  if(a.family==='task')for(const id of a.data.depends_on as unknown[]??[])link(a,'task',id,'depends_on',{plan_id:a.data.plan_id});
  if(a.family==='outline-specification'){for(const stage of a.data.stages as Record<string,unknown>[]??[]){const target=artifacts.find(t=>t.family==='specification'&&t.id===stage.specification_id);if(target&&target.data.project!==a.data.project){unresolved.push({source:a.path,field:'stages.specification_id',targetId:target.id,reason:'Project mismatch'});continue}link(a,'specification',stage.specification_id,'stages.specification_id',{},undefined,String(stage.id));const closure=stage.closure as Record<string,unknown>|null;if(closure&&typeof closure.plan_id==='string'){link(a,'root-plan',closure.plan_id,'stages.closure.plan_id',{source_spec_id:stage.specification_id},undefined,String(stage.id));const final=closure.final_review as Record<string,unknown>;link(a,'final-workflow-review',final?.id,'stages.closure.final_review',{plan_id:closure.plan_id},final?.sha256,String(stage.id))}}}
  if(['implementation-review','final-workflow-review'].includes(a.family))link(a,'specification',a.data.specification_id,'specification_id');
@@ -76,7 +76,7 @@ export async function readOrchestration(root:string,toolkit:string,loaded:{catal
   const paths:{path:string;kind?:string}[]=[];
   for(const value of artifact.data.source_knowledge as unknown[]??[]){const p=typeof value==='string'?value:(value as Record<string,unknown>)?.path;if(typeof p==='string')paths.push({path:p,kind:'note'})}
   for(const p of artifact.data.related_handoffs as unknown[]??[])if(typeof p==='string')paths.push({path:p,kind:'executor-result'});
-  for(const field of ['source_files','target_files'])for(const p of artifact.data[field] as unknown[]??[])if(typeof p==='string')paths.push({path:p});
+  for(const field of ['source_files','target_files','forbidden_files'])for(const p of artifact.data[field] as unknown[]??[])if(typeof p==='string')paths.push({path:p});
   const declaredEvidence=(value:unknown):void=>{if(!value||typeof value!=='object')return;if(Array.isArray(value)){value.forEach(declaredEvidence);return;}const row=value as Record<string,unknown>;if(row.type==='source_code'&&typeof row.path==='string')paths.push({path:row.path});for(const child of Object.values(row))declaredEvidence(child);};
   for(const field of ['nodes','business_flow','implementation_flow','context','obligations'])declaredEvidence(artifact.data[field]);
   for(const {path:p,kind} of paths){const canonical=unique.find(a=>a.path===p);
@@ -320,7 +320,9 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
    if(byTarget)byTarget.push(relationship);else taskIdEdgesByTarget.set(relationship.target,[relationship]);
   }
  }
- const ordered=(items:Artifact[],index:unknown)=>{const rows=Array.isArray(index)?index:[];const order=(a:Artifact)=>Number(rows.find(r=>r?.id===a.id)?.order??a.data.order??0);return items.sort((a,b)=>order(a)-order(b)||a.path.localeCompare(b.path));};
+ const numericOrder=(value:unknown):number|undefined=>{const n=typeof value==='number'?value:typeof value==='string'&&value.trim()?Number(value):NaN;return Number.isFinite(n)?n:undefined;};
+ const itemOrder=(a:Artifact,index:unknown):number=>{const rows=Array.isArray(index)?index:[];const match=rows.find(r=>r&&typeof r==='object'&&(r as Record<string,unknown>).id===a.id) as Record<string,unknown>|undefined;return numericOrder(match?.order)??numericOrder(a.data.order)??0;};
+ const ordered=(items:Artifact[],index:unknown)=>items.sort((a,b)=>itemOrder(a,index)-itemOrder(b,index)||a.path.localeCompare(b.path));
  const parentFields:Record<string,string[]>={'specification':['source_spec_id','specification_id'],'root-plan':['plan_id'],'phase':['phase_id'],'task':['task_id']};
  const parent=(a:Artifact,family:string)=>(bySource.get(a.path)??[]).filter(r=>parentFields[family]?.includes(r.field)).map(r=>byPath.get(r.target)).find(p=>p?.family===family);
  const boundByTask=new Map<string,Artifact[]>();
@@ -404,10 +406,11 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
     const dependsOn=stringList(task.data.depends_on);
     const targetFiles=stringList(task.data.target_files);
     const sourceFiles=stringList(task.data.source_files);
+    const forbiddenFiles=stringList(task.data.forbidden_files);
     return {
      ...(Array.isArray(task.data.repository_ids)?{repositoryIds:task.data.repository_ids as string[]}:{}),
-     id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose,objective:purpose,status:task.status,order:Number(task.data.order),
-     steps,acceptance,completionCriteria:acceptance,validation,dependsOn,targetFiles,sourceFiles,
+     id:task.id,path:task.path,planId:plan.id,phaseId:phase.id,title:task.title,purpose,objective:purpose,status:task.status,order:numericOrder(task.data.order)??itemOrder(task,phase.data.task_index),
+     steps,acceptance,completionCriteria:acceptance,validation,dependsOn,targetFiles,sourceFiles,...(Array.isArray(task.data.forbidden_files)?{forbiddenFiles}:{}),
      reviewStatus:latestReviewSummary?.verdict??null,reviewSummary:latestReviewSummary?.summary??null,reviews,
      acceptanceStatus,acceptedResult,executionBinding,bindingSummary,...(runtimeProgress?{runtimeProgress}:{}),
      timing:aggregateTaskTiming(task.id,plan.id,[],metadata),
@@ -415,7 +418,7 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
      categories,
     };
    });
-   return {id:phase.id,path:phase.path,title:phase.title,status:phase.status,order:Number(phase.data.order),stageCounts:phaseCounts,tasks};
+   return {id:phase.id,path:phase.path,title:phase.title,status:phase.status,order:numericOrder(phase.data.order)??itemOrder(phase,plan.data.phase_index),stageCounts:phaseCounts,tasks};
   });
   return [{id:plan.id,path:plan.path,specificationId:specification.id,title:plan.title,status:plan.status,ordering:'canonical' as const,stageCounts:planCounts,phases}];
  });

@@ -92,6 +92,7 @@ interface RawPlanExecutionStatus {
     active_task_id: string | null;
     bindings: Array<{
       task_id: string;
+      phase_id?: string | null;
       execution_id: string;
       repository_id: string;
       ownership_state: OwnershipState;
@@ -184,6 +185,7 @@ export async function validatePlanExecutionStatus(
       activeTaskId: plan.active_task_id,
       bindings: plan.bindings.map(binding => ({
         taskId: binding.task_id,
+        ...(binding.phase_id !== undefined ? { phaseId: binding.phase_id } : {}),
         executionId: binding.execution_id,
         repositoryId: binding.repository_id,
         ownershipState: binding.ownership_state,
@@ -279,18 +281,46 @@ export async function readPlanExecutionStatusWith(
 export const readPlanExecutionStatus: PlanExecutionStatusReader = async (context, signal) =>
   readPlanExecutionStatusWith(context, signal);
 
+function collectFlowNodeQuestions(flow: unknown): unknown[] {
+  if (!flow || typeof flow !== 'object' || Array.isArray(flow)) return [];
+  const nodes = (flow as Record<string, unknown>).nodes;
+  if (!Array.isArray(nodes)) return [];
+  const out: unknown[] = [];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
+    const ctx = (node as Record<string, unknown>).context;
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) continue;
+    const questions = (ctx as Record<string, unknown>).questions;
+    if (Array.isArray(questions)) out.push(...questions);
+  }
+  return out;
+}
+
 export function countBlockingOpenQuestions(data: Record<string, unknown> | undefined): number {
   if (!data || typeof data !== 'object') return 0;
   const ctx = data.context;
-  const questions =
-    ctx && typeof ctx === 'object' && !Array.isArray(ctx)
-      ? (ctx as Record<string, unknown>).questions
-      : data.open_questions;
-  if (!Array.isArray(questions)) return 0;
+  const rootContextQuestions =
+    ctx && typeof ctx === 'object' && !Array.isArray(ctx) && Array.isArray((ctx as Record<string, unknown>).questions)
+      ? ((ctx as Record<string, unknown>).questions as unknown[])
+      : [];
+  const rootOpenQuestions = Array.isArray(data.open_questions) ? (data.open_questions as unknown[]) : [];
+  const questions = [
+    ...rootContextQuestions,
+    ...rootOpenQuestions,
+    ...collectFlowNodeQuestions(data.business_flow),
+    ...collectFlowNodeQuestions(data.implementation_flow),
+  ];
+  if (!questions.length) return 0;
   let count = 0;
+  const seenIds = new Set<string>();
   for (const item of questions) {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
       const row = item as Record<string, unknown>;
+      const idKey = typeof row.id === 'string' ? row.id.trim().toUpperCase() : '';
+      if (idKey) {
+        if (seenIds.has(idKey)) continue;
+        seenIds.add(idKey);
+      }
       const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
       const hasResolution =
         typeof row.resolution === 'string' ? row.resolution.trim().length > 0 : Boolean(row.resolution);
@@ -635,6 +665,10 @@ export function buildSpecLifecycles(
       );
       const phaseTaskOrder = new Map<string, Map<string, number>>();
       for (const ph of orderedPhases) {
+        if (!phaseOrder.has(ph.id)) {
+          const fallbackOrder = Number(ph.data.order);
+          phaseOrder.set(ph.id, Number.isFinite(fallbackOrder) ? fallbackOrder : 9999);
+        }
         const orderMap = new Map<string, number>();
         if (Array.isArray(ph.data.task_index)) {
           for (const [idx, row] of (ph.data.task_index as Record<string, unknown>[]).entries()) {

@@ -48,6 +48,7 @@ export const ORCHESTRATION_ARTIFACT_FAMILIES = [
   'plan-v2',
   'phase-v3',
   'task-v5',
+  'compiled-task-brief',
   'executor-result',
   'implementation-review',
   'accepted-task-result',
@@ -114,6 +115,7 @@ const FAMILY_LABELS: Record<OrchestrationArtifactFamily, string> = {
   'plan-v2': 'Root Plan',
   'phase-v3': 'Phase',
   'task-v5': 'Task',
+  'compiled-task-brief': 'Compiled Task Brief',
   'executor-result': 'Executor Result',
   'implementation-review': 'Implementation Review',
   'accepted-task-result': 'Accepted Task Result',
@@ -170,6 +172,11 @@ const FAMILY_ALIASES: Record<string, KnownOrchestrationFamily> = {
   'task-v3': 'task-v5',
   'task-v4': 'task-v5',
   'task-v5': 'task-v5',
+  'compiled-task-brief': 'compiled-task-brief',
+  'compiled-task-brief-v1': 'compiled-task-brief',
+  'compiled-task-brief-v2': 'compiled-task-brief',
+  'task-brief': 'compiled-task-brief',
+  task_brief: 'compiled-task-brief',
   'executor-result': 'executor-result',
   'executor-result-v1': 'executor-result',
   'executor-result-v2': 'executor-result',
@@ -229,7 +236,7 @@ const ACRONYMS: Record<string, string> = {
   cot: 'CoT',
 };
 
-const COPYABLE_FIELD_RE = /^(?:id|path|plan_id|phase_id|task_id|specification_id|source_spec_id|outline_id|owner_stage_id|producer_module_id|repository_id|target_sha256|product_sha256|lightweight_plan_sha256|sha256|commit|commit_id|head|reviewed_head|implementor_agent_id|[a-z_]+_path)$/;
+const COPYABLE_FIELD_RE = /^(?:id|path|plan_id|phase_id|task_id|specification_id|source_spec_id|outline_id|owner_stage_id|producer_module_id|repository_id|origin_node_id|node_id|output_id|stage_id|target_id|machine_id|mirror_slug|accepted_result_id|accepted_result_sha256|digest|target_sha256|product_sha256|lightweight_plan_sha256|sha256|commit|commit_id|head|reviewed_head|implementor_agent_id|[a-z_]+_path)$/;
 const ISO_STAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -296,19 +303,60 @@ export function parseStructuredYaml(rawYaml: string): ParsedYamlResult {
   }
 }
 
-/** Resolve one of the 10 canonical orchestration families (or 'unknown' for safe fallback). */
+function unwrapCompiledTaskBrief(data: Record<string, unknown>): Record<string, unknown> | null {
+  if (isRecord(data.task_brief)) {
+    const inner = data.task_brief;
+    if (
+      'task_id' in inner ||
+      'runtime_context' in inner ||
+      'files' in inner ||
+      'goal' in inner ||
+      'obligations' in inner ||
+      'steps' in inner
+    ) {
+      return inner;
+    }
+  }
+  return null;
+}
+
+function isCompiledTaskBriefData(data: Record<string, unknown>): boolean {
+  if (unwrapCompiledTaskBrief(data) !== null) return true;
+  if ('artifact_type' in data) return false;
+  const hasBriefMarker =
+    'runtime_context' in data ||
+    'accepted_dependencies' in data ||
+    'evidence_applicability' in data ||
+    'source_flow_context' in data ||
+    'compiled_context_metrics' in data ||
+    'review_required' in data ||
+    (isRecord(data.files) &&
+      ('path_base' in data.files || 'read' in data.files || 'write' in data.files || 'forbidden' in data.files));
+  if ('task_id' in data && hasBriefMarker) return true;
+  if ('task_id' in data && 'plan_id' in data && 'goal' in data && 'steps' in data && !('id' in data)) return true;
+  return false;
+}
+
+/** Resolve one of the canonical orchestration families (or 'unknown' for safe fallback). */
 export function detectOrchestrationFamily(
   data: Record<string, unknown>,
   familyHint?: string,
 ): OrchestrationArtifactFamily {
-  const candidates = [
-    asNonEmptyString(data.artifact_type)?.toLowerCase(),
-    asNonEmptyString(familyHint)?.toLowerCase(),
-  ].filter((v): v is string => Boolean(v));
+  // Prioritize explicit artifact_type before caller hints and structural heuristics.
+  const explicitType = asNonEmptyString(data.artifact_type)?.toLowerCase();
+  if (explicitType && FAMILY_ALIASES[explicitType]) {
+    return FAMILY_ALIASES[explicitType];
+  }
 
-  for (const candidate of candidates) {
-    const mapped = FAMILY_ALIASES[candidate];
-    if (mapped) return mapped;
+  const hintKey = asNonEmptyString(familyHint)?.toLowerCase();
+  if (hintKey && FAMILY_ALIASES[hintKey]) {
+    return FAMILY_ALIASES[hintKey];
+  }
+
+  // Detect wrapped ({task_brief: ...}) and unwrapped slim v2 compiled-task-briefs
+  // strictly BEFORE the phase_id && steps task-v5 heuristic.
+  if (isCompiledTaskBriefData(data)) {
+    return 'compiled-task-brief';
   }
 
   // Structural heuristics for partial YAML snippets lacking explicit artifact_type
@@ -378,25 +426,30 @@ export function extractArtifactHeader(
   family: OrchestrationArtifactFamily,
   fallbackTitle?: string,
 ): ArtifactHeaderModel {
-  const id = asNonEmptyString(data.id);
+  const effective = family === 'compiled-task-brief' ? (unwrapCompiledTaskBrief(data) ?? data) : data;
+  const id =
+    asNonEmptyString(effective.id) ??
+    (family === 'compiled-task-brief' ? asNonEmptyString(effective.task_id) : null);
   const title =
-    asNonEmptyString(data.title) ??
-    asNonEmptyString(data.name) ??
-    asNonEmptyString(data.goal) ??
+    asNonEmptyString(effective.title) ??
+    asNonEmptyString(effective.name) ??
+    asNonEmptyString(effective.goal) ??
     fallbackTitle ??
     id ??
     FAMILY_LABELS[family];
 
-  const artifactType = asNonEmptyString(data.artifact_type);
+  const artifactType = asNonEmptyString(effective.artifact_type) ?? asNonEmptyString(data.artifact_type);
   const schemaVersion =
-    typeof data.schema_version === 'number' || typeof data.schema_version === 'string'
-      ? data.schema_version
-      : null;
+    typeof effective.schema_version === 'number' || typeof effective.schema_version === 'string'
+      ? effective.schema_version
+      : typeof data.schema_version === 'number' || typeof data.schema_version === 'string'
+        ? data.schema_version
+        : null;
 
   const status =
-    asNonEmptyString(data.status) ??
-    asNonEmptyString(data.result_state) ??
-    asNonEmptyString(data.verdict) ??
+    asNonEmptyString(effective.status) ??
+    asNonEmptyString(effective.result_state) ??
+    asNonEmptyString(effective.verdict) ??
     null;
 
   const parentRefFields: [string, string][] = [
@@ -410,9 +463,13 @@ export function extractArtifactHeader(
   ];
   const parentRefs: {label: string; value: string}[] = [];
   for (const [field, label] of parentRefFields) {
-    const val = asNonEmptyString(data[field]);
+    const val = asNonEmptyString(effective[field]);
     if (val) parentRefs.push({label, value: val});
   }
+
+  const declaredRepos = asStringArray(effective.repository_ids);
+  const workspaceRepo =
+    !declaredRepos.length && isRecord(effective.workspace) ? asNonEmptyString(effective.workspace.repository_id) : null;
 
   return {
     id,
@@ -422,9 +479,9 @@ export function extractArtifactHeader(
     artifactType,
     schemaVersion,
     status,
-    dateCreated: asNonEmptyString(data.date_created),
-    lastUpdated: asNonEmptyString(data.last_updated),
-    repositoryIds: asStringArray(data.repository_ids),
+    dateCreated: asNonEmptyString(effective.date_created),
+    lastUpdated: asNonEmptyString(effective.last_updated),
+    repositoryIds: declaredRepos.length ? declaredRepos : workspaceRepo ? [workspaceRepo] : [],
     parentRefs,
   };
 }
@@ -480,9 +537,21 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
     {id: 'overview', title: 'Task Overview & Truth Basis', keys: ['plan_id', 'phase_id', 'order', 'task_type', 'depends_on', 'source_ids', 'source_node_ids', 'truth_basis']},
     {id: 'obligations', title: 'Source Obligations', keys: ['source_obligations']},
     {id: 'steps', title: 'Steps', keys: ['steps']},
-    {id: 'files-interfaces', title: 'Files, Symbols & Interfaces', keys: ['source_files', 'target_files', 'target_symbols', 'interfaces']},
+    {id: 'files-interfaces', title: 'Files, Symbols & Interfaces', keys: ['source_files', 'target_files', 'forbidden_files', 'target_symbols', 'interfaces']},
     {id: 'validation', title: 'Validation, Evidence & Completion', keys: ['validation', 'evidence_capability', 'completion_criteria']},
     {id: 'governance', title: 'Methodology, Profile & Acceptance', keys: ['methodology', 'executor_profile', 'acceptance_review', 'handoff_contract', 'allocated_rules', 'allocated_skills']},
+  ],
+  'compiled-task-brief': [
+    {id: 'goal-overview', title: 'Goal & Truth Basis', keys: ['goal', 'plan_id', 'phase_id', 'task_id', 'depends_on', 'source_ids', 'source_node_ids', 'truth_basis']},
+    {id: 'steps', title: 'Steps & Completion Criteria', keys: ['steps', 'completion_criteria']},
+    {id: 'files-interfaces', title: 'File Scope, Symbols & Interfaces', keys: ['files', 'target_symbols', 'interfaces']},
+    {id: 'obligations-decisions', title: 'Obligations & Decisions', keys: ['obligations', 'decisions']},
+    {id: 'source-flow-context', title: 'Flowchart Context', keys: ['source_flow_context']},
+    {id: 'accepted-dependencies', title: 'Accepted Dependencies', keys: ['accepted_dependencies']},
+    {id: 'outline-context', title: 'Outline Context', keys: ['outline_context']},
+    {id: 'validation', title: 'Validation & Evidence Capability', keys: ['validation', 'evidence_capability']},
+    {id: 'remote-execution', title: 'Remote Execution', keys: ['remote_execution']},
+    {id: 'governance', title: 'Methodology, Rules & Runtime', keys: ['methodology', 'allocated_rules', 'executor_profile', 'evidence_applicability', 'workspace', 'runtime_context', 'handoff_contract', 'review_required']},
   ],
   'executor-result': [
     {id: 'summary', title: 'Execution Summary', keys: ['plan_id', 'phase_id', 'task_id', 'summary', 'task_fit']},
@@ -526,11 +595,13 @@ const FAMILY_SECTION_BLUEPRINTS: Record<KnownOrchestrationFamily, readonly Secti
   ],
 };
 
-/** Build ordered typed sections for any of the 10 orchestration artifact families plus safe fallback for extra/unknown keys. */
+/** Build ordered typed sections for canonical orchestration artifact families plus safe fallback for extra/unknown keys. */
 export function buildStructuredSections(
   data: Record<string, unknown>,
   family: OrchestrationArtifactFamily,
 ): StructuredSectionModel[] {
+  const unwrapped = family === 'compiled-task-brief' ? unwrapCompiledTaskBrief(data) : null;
+  const effective = unwrapped ?? data;
   const sections: StructuredSectionModel[] = [];
   const consumed = new Set<string>(HEADER_CONSUMED_KEYS);
 
@@ -538,9 +609,9 @@ export function buildStructuredSections(
     for (const blueprint of FAMILY_SECTION_BLUEPRINTS[family]) {
       const fields: StructuredFieldEntry[] = [];
       for (const key of blueprint.keys) {
-        if (Object.prototype.hasOwnProperty.call(data, key) && data[key] !== undefined) {
+        if (Object.prototype.hasOwnProperty.call(effective, key) && effective[key] !== undefined) {
           consumed.add(key);
-          fields.push({key, label: formatFieldLabel(key), value: data[key]});
+          fields.push({key, label: formatFieldLabel(key), value: effective[key]});
         }
       }
       if (fields.length > 0) {
@@ -550,9 +621,15 @@ export function buildStructuredSections(
   }
 
   const remaining: StructuredFieldEntry[] = [];
-  for (const [key, value] of Object.entries(data)) {
+  for (const [key, value] of Object.entries(effective)) {
     if (consumed.has(key) || key.startsWith('__') || value === undefined) continue;
     remaining.push({key, label: formatFieldLabel(key), value});
+  }
+  if (unwrapped) {
+    for (const [key, value] of Object.entries(data)) {
+      if (key === 'task_brief' || consumed.has(key) || key.startsWith('__') || value === undefined) continue;
+      remaining.push({key, label: formatFieldLabel(key), value});
+    }
   }
 
   if (remaining.length > 0) {
@@ -629,7 +706,7 @@ const SINGLE_FIELD_GRAPHIC_KEYS = new Set([
 function isTagListKey(key: string | undefined): boolean {
   return (
     key !== undefined &&
-    /(?:^tags$|^repository_ids$|^depends_on$|_ids$|^target_symbols$|^proves$|^allocated_rules$|^allocated_skills$)/.test(key)
+    /(?:^tags$|^repository_ids$|^depends_on$|_ids$|^target_symbols$|^proves$|^allocated_rules$|^allocated_skills$|^skills$|^permitted_actions$)/.test(key)
   );
 }
 
@@ -822,6 +899,66 @@ function FlowSummaryView({
   );
 }
 
+function SourceFlowContextCard({
+  record,
+  depth,
+  ancestors,
+}: {
+  record: Record<string, unknown>;
+  depth: number;
+  ancestors: readonly unknown[];
+}) {
+  const specId = asNonEmptyString(record.specification_id);
+  const roleVal = asNonEmptyString(record.role);
+  const selectedNodes = asStringArray(record.selected_node_ids);
+  const hasFlowGraph = Array.isArray(record.nodes) && record.nodes.length > 0;
+  const flowSubset: Record<string, unknown> = {
+    nodes: Array.isArray(record.nodes) ? record.nodes : [],
+    relations: Array.isArray(record.relations) ? record.relations : [],
+  };
+
+  const orderedSubFields: StructuredFieldEntry[] = [];
+  const subKeys = ['business_targets', 'target_gaps', 'upstream_contracts', 'source_basis'] as const;
+  const handled = new Set<string>(['specification_id', 'role', 'selected_node_ids', 'nodes', 'relations', ...subKeys]);
+  for (const key of subKeys) {
+    const val = record[key];
+    if (val !== undefined && (!Array.isArray(val) || val.length > 0)) {
+      orderedSubFields.push({key, label: formatFieldLabel(key), value: val});
+    }
+  }
+  for (const [key, val] of Object.entries(record)) {
+    if (handled.has(key) || key.startsWith('__') || val === undefined) continue;
+    orderedSubFields.push({key, label: formatFieldLabel(key), value: val});
+  }
+
+  return (
+    <div className="structured-item-card" data-component="source-flow-context-card">
+      {(specId || roleVal || selectedNodes.length > 0) && (
+        <div className="structured-item-head">
+          {specId && <Copyable value={specId} className="mono" label="Copy specification ID" />}
+          {roleVal && <Badge tone={statusTone(roleVal)}>{roleVal}</Badge>}
+          {selectedNodes.map(nodeId => (
+            <Chip key={nodeId} mono>
+              {nodeId}
+            </Chip>
+          ))}
+        </div>
+      )}
+      {hasFlowGraph && <FlowSummaryView flow={flowSubset} depth={depth + 1} ancestors={ancestors} />}
+      {orderedSubFields.length > 0 && (
+        <div className="structured-subblock-wrap">
+          <StructuredFieldStack
+            entries={orderedSubFields}
+            depth={depth + 1}
+            ancestors={ancestors}
+            tileClassName="structured-inline-tiles"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Recursively render any YAML value into clean typed HTML without ever calling JSON.stringify. */
 export function StructuredValue({
   value,
@@ -895,6 +1032,10 @@ export function StructuredValue({
       fieldKey !== 'phase_index' &&
       fieldKey !== 'task_index' &&
       fieldKey !== 'findings' &&
+      fieldKey !== 'obligations' &&
+      fieldKey !== 'decisions' &&
+      fieldKey !== 'source_flow_context' &&
+      fieldKey !== 'accepted_dependencies' &&
       detectHomogeneousTable(value)
     ) {
       return (
@@ -931,7 +1072,11 @@ export function StructuredValue({
     if (fieldKey === 'truth_basis') {
       return <TruthBasisVisual data={value} formatLabel={formatFieldLabel} />;
     }
-    if (fieldKey === 'scope') {
+    if (
+      fieldKey === 'scope' ||
+      (fieldKey === 'files' &&
+        ('path_base' in value || 'read' in value || 'write' in value || 'forbidden' in value))
+    ) {
       return (
         <ScopeBoundariesVisual
           scope={value}
@@ -947,6 +1092,13 @@ export function StructuredValue({
           renderValue={(v, k) => <StructuredValue value={v} fieldKey={k} depth={depth + 1} ancestors={nextAncestors} />}
         />
       );
+    }
+    if (
+      fieldKey === 'source_flow_context' ||
+      ('specification_id' in value &&
+        ('business_targets' in value || 'target_gaps' in value || 'upstream_contracts' in value))
+    ) {
+      return <SourceFlowContextCard record={value} depth={depth} ancestors={nextAncestors} />;
     }
     if (
       (fieldKey === 'business_flow' ||
@@ -1089,7 +1241,7 @@ function renderGraphicSection(
       );
     }
   }
-  if (section.id === 'steps' && (family === 'task-v5' || family === 'task-plan-v3')) {
+  if (section.id === 'steps' && (family === 'task-v5' || family === 'task-plan-v3' || family === 'compiled-task-brief')) {
     const stepsVal = section.fields.find(f => f.key === 'steps')?.value;
     if (Array.isArray(stepsVal)) {
       return (
@@ -1231,9 +1383,10 @@ export function StructuredYamlView({
   const sections = excludeSectionIds?.length
     ? allSections.filter(section => !excludeSectionIds.includes(section.id))
     : allSections;
-  const rootData = parsed.data;
+  const unwrappedBrief = family === 'compiled-task-brief' ? unwrapCompiledTaskBrief(parsed.data) : null;
+  const rootAncestors: readonly unknown[] = unwrappedBrief ? [parsed.data, unwrappedBrief] : [parsed.data];
   const renderRootValue = (val: unknown, key?: string) => (
-    <StructuredValue value={val} fieldKey={key} depth={0} ancestors={[rootData]} />
+    <StructuredValue value={val} fieldKey={key} depth={0} ancestors={rootAncestors} />
   );
   const sectionSummaries = sections.map(s => ({id: s.id, title: s.title, count: sectionItemCount(s)}));
 
@@ -1347,7 +1500,7 @@ export function StructuredYamlView({
                   <StructuredFieldStack
                     entries={section.fields}
                     depth={0}
-                    ancestors={[rootData]}
+                    ancestors={rootAncestors}
                     tileClassName="structured-meta-tiles"
                   />
                 )}

@@ -14,15 +14,28 @@ import {
   readPlanExecutionStatusWith,
   validatePlanExecutionStatus,
 } from '../server/execution-status.ts';
-import { buildRelationships, buildTimelines, readPlanIndexSummary } from '../server/orchestration.ts';
+import { validateExecutionInventory } from '../server/execution-inventory.ts';
+import { buildRelationships, buildTimelines, loadCatalog, readPlanIndexSummary } from '../server/orchestration.ts';
 import type { Catalog } from '../server/orchestration.ts';
 import { ObservationFacade } from '../server/facade.ts';
 import { WorkspaceWatcher } from '../server/workspace-watcher.ts';
-import { artifact, createTaskPlanIntegrationFixture, familyCatalog, plan, phase, specification, task } from './fixtures.ts';
+import {
+  artifact,
+  createTaskPlanIntegrationFixture,
+  familyCatalog,
+  plan,
+  phase,
+  resolveTestToolkitRoot,
+  specification,
+  task,
+} from './fixtures.ts';
 import type { PlanExecutionStatusSnapshot } from '../shared/contracts.ts';
 
-function toolkitRoot(): string {
-  return process.env.WB_GUI_TEST_TOOLKIT_ROOT ?? resolve('../work-bundle-main');
+async function toolkitRoot(): Promise<string> {
+  if (process.env.WB_GUI_TEST_TOOLKIT_ROOT) return process.env.WB_GUI_TEST_TOOLKIT_ROOT;
+  const sibling = resolve('../work-bundle-main');
+  if (existsSync(sibling)) return sibling;
+  return resolveTestToolkitRoot();
 }
 
 test('readPlanExecutionStatus degrades cleanly without spawning uv when schema is absent in toolkit', async () => {
@@ -47,7 +60,7 @@ test('readPlanExecutionStatus degrades cleanly without spawning uv when schema i
 });
 
 test('validatePlanExecutionStatus enforces closed schema, workspace identity, unique plan IDs, and stage_counts sum', async () => {
-  const toolkit = toolkitRoot();
+  const toolkit = await toolkitRoot();
   const hasSchema = existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA));
   if (!hasSchema) return;
 
@@ -113,7 +126,7 @@ test('validatePlanExecutionStatus enforces closed schema, workspace identity, un
 });
 
 test('readPlanExecutionStatus runs real orch.py plan-execution-status and preserves stable snapshot revision', async () => {
-  const toolkit = toolkitRoot();
+  const toolkit = await toolkitRoot();
   if (!existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA))) return;
 
   const f = await createTaskPlanIntegrationFixture();
@@ -702,7 +715,7 @@ test('superseded specs, root-plans, and terminal task-plans do not inflate spans
 });
 
 test('readPlanExecutionStatus and ObservationFacade project advisory runtime task-progress.json into timelines and specLifecycles', async () => {
-  const toolkit = toolkitRoot();
+  const toolkit = await toolkitRoot();
   if (!existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA))) return;
 
   const f = await createTaskPlanIntegrationFixture();
@@ -816,5 +829,359 @@ test('readPlanExecutionStatus and ObservationFacade project advisory runtime tas
     });
   } finally {
     await f.clean();
+  }
+});
+
+test('validatePlanExecutionStatus projects optional binding phase_id (string, null, omitted) and rejects malformed phase_id', async () => {
+  const toolkit = await toolkitRoot();
+  assert.ok(existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA)), 'plan-execution-status-v1.schema.json must exist');
+
+  const payload = {
+    schema_version: 1,
+    workspace_id: 'wb-phase-id',
+    observed_at: '2026-12-12T10:00:00Z',
+    plans: [
+      {
+        plan_id: 'plan-phase-id',
+        state: 'active',
+        plan_status: 'verified',
+        source_spec_id: 'spec-phase-id',
+        spec_status: 'verified',
+        spec_state: 'active',
+        lifecycle_stage: 'executing',
+        blocking_open_questions: 0,
+        stage_counts: { total: 3, planned: 0, in_progress: 3, completed: 0, blocked: 0, accepted: 0 },
+        active_phase_id: 'phase-2',
+        active_task_id: 'task-1',
+        bindings: [
+          {
+            task_id: 'task-1',
+            phase_id: 'phase-2',
+            execution_id: 'exec-with-phase',
+            repository_id: 'work-bundle-gui',
+            ownership_state: 'active',
+            current_owner: 't6-gui',
+            checkout_presence: 'present',
+            lifecycle_status: 'active',
+          },
+          {
+            task_id: 'task-2',
+            phase_id: null,
+            execution_id: 'exec-null-phase',
+            repository_id: 'work-bundle-gui',
+            ownership_state: 'active',
+            current_owner: 't6-gui',
+            checkout_presence: 'present',
+            lifecycle_status: 'active',
+          },
+          {
+            task_id: 'task-3',
+            execution_id: 'exec-legacy-no-phase',
+            repository_id: 'work-bundle-gui',
+            ownership_state: 'active',
+            current_owner: 'legacy-worker',
+            checkout_presence: 'present',
+            lifecycle_status: 'active',
+          },
+        ],
+        amendment_divergence: false,
+      },
+    ],
+    diagnostics: [],
+  };
+
+  const ctx = { toolkit, workspaceRoot: toolkit, configRoot: toolkit, workspaceId: 'wb-phase-id' };
+  const parsed = await validatePlanExecutionStatus(payload, ctx);
+  assert.equal(parsed.plans[0].bindings[0].phaseId, 'phase-2');
+  assert.equal(parsed.plans[0].bindings[1].phaseId, null);
+  assert.equal(parsed.plans[0].bindings[2].phaseId, undefined);
+  assert.equal('phaseId' in parsed.plans[0].bindings[2], false);
+
+  // Invalid phase_id fails closed schema check
+  const invalid = structuredClone(payload);
+  invalid.plans[0].bindings[0].phase_id = '../escape';
+  await assert.rejects(() => validatePlanExecutionStatus(invalid, ctx), /PLAN_EXECUTION_STATUS_INVALID/);
+});
+
+test('countBlockingOpenQuestions scans root + business_flow + implementation_flow nodes deduplicated by ID', () => {
+  const nodeCenteredSpec: Record<string, unknown> = {
+    context: {
+      questions: [
+        { id: 'OQ-ROOT-OPEN', blocking: true, uncertainty: 'Root blocking question' },
+        { id: 'OQ-SHARED', blocking: true, uncertainty: 'Shared blocking question' },
+        { id: 'OQ-ROOT-RESOLVED', blocking: true, status: 'resolved', resolution: 'Settled' },
+      ],
+    },
+    business_flow: {
+      nodes: [
+        {
+          id: 'bf-a',
+          context: {
+            questions: [
+              { id: 'oq-shared', blocking: true, uncertainty: 'Duplicate in business_flow' },
+              { id: 'OQ-BF-OPEN', blocking: true, uncertainty: 'Business node blocking question' },
+              { id: 'OQ-BF-NONBLOCK', blocking: false, uncertainty: 'Non-blocking note' },
+              { id: 'OQ-BF-RESOLVED', blocking: true, resolved: true, resolution: 'Decided in DEC-1' },
+            ],
+          },
+        },
+      ],
+    },
+    implementation_flow: {
+      nodes: [
+        {
+          id: 'if-a',
+          context: {
+            questions: [
+              { id: 'OQ-BF-OPEN', blocking: true, uncertainty: 'Duplicate in implementation_flow' },
+              { id: 'OQ-IF-OPEN', blocking: true, uncertainty: 'Implementation node blocking question' },
+              { id: 'OQ-IF-ANSWERED', blocking: true, status: 'answered' },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  // Unique unresolved blocking IDs: OQ-ROOT-OPEN, OQ-SHARED, OQ-BF-OPEN, OQ-IF-OPEN => 4
+  assert.equal(countBlockingOpenQuestions(nodeCenteredSpec), 4);
+
+  // Purely node-centered spec with empty/omitted root context
+  const onlyNodeBlocking: Record<string, unknown> = {
+    business_flow: {
+      nodes: [
+        {
+          id: 'bf-only',
+          context: { questions: [{ id: 'OQ-NODE-1', blocking: true, uncertainty: 'Must decide' }] },
+        },
+      ],
+    },
+    implementation_flow: {
+      nodes: [
+        {
+          id: 'if-only',
+          context: { questions: [{ id: 'OQ-NODE-2', blocking: true, resolved: true, resolution: 'Done' }] },
+        },
+      ],
+    },
+  };
+  assert.equal(countBlockingOpenQuestions(onlyNodeBlocking), 1);
+
+  const specArtifact = {
+    ...artifact('specification', 'spec-node-blocked', {
+      status: 'draft',
+      last_updated: '2026-12-12',
+      ...onlyNodeBlocking,
+    }),
+    status: 'draft',
+  };
+  const lifecycles = buildSpecLifecycles([specArtifact]);
+  assert.equal(lifecycles[0]?.blockingOpenQuestions, 1);
+  assert.equal(lifecycles[0]?.stage, 'blocked');
+});
+
+test('buildTimelines projects forbiddenFiles and falls back cleanly on empty/omitted draft phase_index and task_index', () => {
+  const spec = artifact('specification', 'spec-draft-idx');
+  const draftPlan = artifact('root-plan', 'plan-draft-idx', {
+    source_spec_id: 'spec-draft-idx',
+    status: 'draft',
+    phase_index: [],
+  });
+  const ph2 = artifact('phase', 'phase-2', { plan_id: 'plan-draft-idx', order: 2, task_index: [] });
+  const ph1 = artifact('phase', 'phase-1', { plan_id: 'plan-draft-idx', order: 1 });
+  const t2 = artifact('task', 'task-2', {
+    plan_id: 'plan-draft-idx',
+    phase_id: 'phase-1',
+    order: 2,
+    target_files: ['src/b.ts'],
+    forbidden_files: ['work-bundle-main/scripts/orch.py'],
+  });
+  const t1 = artifact('task', 'task-1', {
+    plan_id: 'plan-draft-idx',
+    phase_id: 'phase-1',
+    order: 1,
+    target_files: ['src/a.ts'],
+  });
+  const tNoOrder = artifact('task', 'task-3', {
+    plan_id: 'plan-draft-idx',
+    phase_id: 'phase-2',
+    target_files: ['src/c.ts'],
+    forbidden_files: [],
+  });
+
+  const rows = [spec, draftPlan, ph2, ph1, t2, t1, tNoOrder];
+  const graph = buildRelationships(rows, familyCatalog);
+  assert.equal(graph.unresolved.length, 0);
+
+  const timelines = buildTimelines(rows, graph.relationships);
+  assert.equal(timelines.length, 1);
+  assert.deepEqual(
+    timelines[0].phases.map(p => p.id),
+    ['phase-1', 'phase-2'],
+  );
+  assert.deepEqual(
+    timelines[0].phases[0].tasks.map(t => t.id),
+    ['task-1', 'task-2'],
+  );
+  assert.equal(timelines[0].phases[0].tasks[0].forbiddenFiles, undefined);
+  assert.deepEqual(timelines[0].phases[0].tasks[1].forbiddenFiles, ['work-bundle-main/scripts/orch.py']);
+  assert.equal(timelines[0].phases[1].tasks[0].order, 0);
+  assert.deepEqual(timelines[0].phases[1].tasks[0].forbiddenFiles, []);
+
+  // buildSpecLifecycles also orders tasks across phases cleanly when phase_index is empty
+  const lifecycles = buildSpecLifecycles(rows);
+  const lc = lifecycles.find(s => s.specificationId === 'spec-draft-idx');
+  assert.ok(lc);
+  assert.equal(lc.stageCounts.total, 3);
+});
+
+test('validateExecutionInventory remains cleanly compatible with phase_id-bearing bindings against execution-inventory-v2.schema.json', async () => {
+  const toolkit = await toolkitRoot();
+  const { catalog } = await loadCatalog(toolkit);
+  const inventory = {
+    schema_version: 2,
+    workspace_id: 'wb-inv',
+    repository_id: 'work-bundle-gui',
+    observed_at: '2026-12-12T10:00:00Z',
+    detail: 'owners',
+    repository_git_common_dir: { state: 'known', value: '/tmp/repo/.git' },
+    coverage: {
+      runtime_records: { state: 'complete', reason: null },
+      bindings: { state: 'complete', reason: null },
+      owner_chains: { state: 'complete', reason: null },
+      accepted_results: { state: 'complete', reason: null },
+    },
+    records: [
+      {
+        execution_id: 'exec-phase-bound',
+        repository_id: 'work-bundle-gui',
+        record_sources: ['binding'],
+        kind: { state: 'known', value: 'worktree' },
+        owner: { state: 'known', value: 'work-bundle' },
+        lifecycle_status: { state: 'known', value: 'active' },
+        checkout_path: '/tmp/worktree/work-bundle-gui',
+        checkout_presence: { state: 'known', value: 'present' },
+        recorded_identity: {
+          source_repository: { state: 'known', value: 'work-bundle-gui' },
+          git_common_dir: { state: 'known', value: '/tmp/repo/.git' },
+          git_dir: { state: 'known', value: '/tmp/repo/.git/worktrees/exec-phase-bound' },
+          branch_ref: { state: 'known', value: 'refs/heads/work/t6' },
+          creation_head: { state: 'known', value: '46fb2cb02a29df8e5708c428be980eceb2f82a6b' },
+        },
+        observed_binding_count: 1,
+        binding_coverage: { state: 'complete', reason: null },
+        owner_chains: {
+          items: [
+            {
+              outline: { state: 'known', value: null },
+              specification: {
+                state: 'known',
+                value: {
+                  type: 'specification',
+                  id: 'spec-1',
+                  state: 'active',
+                  plan_id: null,
+                  phase_id: null,
+                  path: '.work-bundle/orchestration/spec/active/spec-1.spec.yaml',
+                },
+              },
+              plan: {
+                state: 'known',
+                value: {
+                  type: 'root-plan',
+                  id: 'plan-1',
+                  state: 'active',
+                  plan_id: null,
+                  phase_id: null,
+                  path: '.work-bundle/orchestration/plan/active/plan-1.plan.yaml',
+                },
+              },
+              phase: {
+                state: 'known',
+                value: {
+                  type: 'phase',
+                  id: 'phase-2',
+                  state: 'active',
+                  plan_id: 'plan-1',
+                  phase_id: null,
+                  path: '.work-bundle/orchestration/plan/active/plan-1/phase-2.phase.yaml',
+                },
+              },
+              task: {
+                state: 'known',
+                value: {
+                  type: 'task',
+                  id: 'task-6',
+                  state: 'active',
+                  plan_id: 'plan-1',
+                  phase_id: 'phase-2',
+                  path: '.work-bundle/orchestration/plan/active/plan-1/phase-2/task-6.task.yaml',
+                },
+              },
+              ownership: {
+                state: 'known',
+                value: {
+                  state: 'active',
+                  original_owner: 't6-gui',
+                  current_owner: 't6-gui',
+                  repair_owner: null,
+                  rereview_owner: null,
+                },
+              },
+              executor_results: {
+                items: [
+                  {
+                    type: 'executor-result',
+                    id: 'result-1',
+                    state: 'active',
+                    plan_id: 'plan-1',
+                    phase_id: 'phase-2',
+                    path: '.work-bundle/orchestration/result/executor/active/plan-1/task-6/result-1.executor-result.yaml',
+                  },
+                ],
+                coverage: { state: 'complete', reason: null },
+              },
+              accepted_results: { items: [], coverage: { state: 'complete', reason: null } },
+              activity_at: {
+                state: 'known',
+                value: {
+                  at: '2026-12-12T10:00:00Z',
+                  source: 'binding-transition',
+                  binding_id: 'exec-phase-bound',
+                  transition_id: 'tr-1',
+                },
+              },
+            },
+          ],
+          coverage: { state: 'complete', reason: null },
+        },
+      },
+    ],
+    counts: {
+      observed_records: 1,
+      observed_missing: 0,
+      observed_retired: 0,
+      invalid_candidates: 0,
+      coverage: { state: 'complete', reason: null },
+    },
+    diagnostics: [],
+  };
+
+  const validated = await validateExecutionInventory(
+    inventory,
+    {
+      toolkit,
+      workspaceRoot: toolkit,
+      configRoot: toolkit,
+      workspaceId: 'wb-inv',
+      repositoryId: 'work-bundle-gui',
+      catalog,
+    },
+    'owners',
+  );
+  assert.equal(validated.schema_version, 2);
+  assert.equal(validated.records[0].owner_chains.items[0].task.state, 'known');
+  if (validated.records[0].owner_chains.items[0].task.state === 'known') {
+    assert.equal(validated.records[0].owner_chains.items[0].task.value.phase_id, 'phase-2');
   }
 });
