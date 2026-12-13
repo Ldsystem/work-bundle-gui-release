@@ -4,6 +4,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { parse, stringify } from 'yaml';
 import { ObservationFacade, type RecordSummary } from '../server/facade.ts';
 import { registerMcpTools, type RuntimeToolClient } from '../server/mcp-tools.ts';
 import { frontmatter } from '../server/safe-read.ts';
@@ -12,7 +13,7 @@ import type { Artifact, Observation } from '../shared/contracts.ts';
 import type { PresentationData } from '../shared/presentation.ts';
 import {
  createTaskPlanIntegrationFixture, outline, outlineStage, phase, plan, specification, task,
- taskPlanBody, type NativeTaskPlanRecord, type TaskPlanOutcome, type TaskPlanStatus,
+ taskPlanBody, taskPlanSemantic, type NativeTaskPlanRecord, type TaskPlanOutcome, type TaskPlanStatus,
 } from './fixtures.ts';
 
 const outcome: TaskPlanOutcome = {
@@ -63,7 +64,7 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
    const terminal = ['stopped', 'completed'].includes(row.status);
    const record = await f.writeTaskPlan(row.id, {sourceSpecId: row.linked ? 'spec-one' : undefined, status: row.status, outcome: terminal ? outcome : null});
    assert.equal(record.family, 'task-plan'); assert.equal(record.identity, row.id);
-   assert.equal(record.body, taskPlanBody); assert.equal(record.state, 'active');
+   assert.equal(record.data.schema_version, 3); assert.equal(record.data.goal, taskPlanSemantic.goal); assert.equal(record.state, 'active');
    assert.equal(record.data.source_spec_id, row.linked ? 'spec-one' : null);
    assert.deepEqual(record.validated_bindings, row.linked ? {source_spec: 'spec-one'} : {});
    assert.deepEqual(record.data.outcome, terminal ? outcome : null);
@@ -93,8 +94,9 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
    assert.equal('categories' in detail.data, false, 'a compact plan does not manufacture full task categories');
    assert.equal(detail.data.relationships.items.length, item.linked ? 1 : 0);
    const content = await sdk.call<ContentResult>('wb_gui_get_content', {workspaceId: f.workspaceId, contentRef: row.contentRef});
-   assert.equal(frontmatter(content.data.text).body, produced.body);
-   assert.deepEqual(frontmatter(content.data.text).data.outcome, produced.data.outcome);
+   const parsedContent = parse(content.data.text) as Record<string, unknown>;
+   assert.equal(parsedContent.goal, taskPlanSemantic.goal);
+   assert.deepEqual(parsedContent.outcome, produced.data.outcome);
    const destination = await sdk.call<Observation<PresentationData>>('wb_gui_present', {workspaceId: f.workspaceId, view: 'specifications', recordKey: row.recordKey, pageHandle:'a'.repeat(32)});
    assert.deepEqual(destination.data.delivery, {status: 'not_delivered', reason: 'PUBLISHER_UNAVAILABLE'});
    const resolved = await resolvePresentation(destination.data.selection, await facade.snapshot(f.workspaceId), {
@@ -122,7 +124,7 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
    const old = initial.get(item.id)!, original = await readFile(native.get(item.id)!.path, 'utf8');
    await f.native('archive-task-plan', '--id', item.id);
    const retained = await f.native('read-task-plan', '--id', item.id);
-   assert.equal(retained.state, 'archived'); assert.equal(retained.body, taskPlanBody);
+   assert.equal(retained.state, 'archived'); assert.equal(retained.data.goal, taskPlanSemantic.goal);
    assert.deepEqual(retained.data.outcome, outcome); assert.equal(await readFile(retained.path, 'utf8'), original);
    const detail = await sdk.call<RecordResult>('wb_gui_get_record', {workspaceId: f.workspaceId, recordKey: old.recordKey});
    const moved = detail.data.record;
@@ -132,7 +134,7 @@ test('native linked/unbound draft, active and terminal plans traverse facade and
    const oldContent = await sdk.client.callTool({name: 'wb_gui_get_content', arguments: {workspaceId: f.workspaceId, contentRef: old.contentRef}});
    assert.equal(oldContent.isError, true); assert.equal((oldContent.content[0] as {text: string}).text, 'CONTENT_UNAVAILABLE');
    const content = await sdk.call<ContentResult>('wb_gui_get_content', {workspaceId: f.workspaceId, contentRef: moved.contentRef});
-   assert.equal(frontmatter(content.data.text).body, taskPlanBody);
+   assert.equal((parse(content.data.text) as Record<string, unknown>).goal, taskPlanSemantic.goal);
    const linked = await sdk.call<Awaited<ReturnType<ObservationFacade['deepLink']>>>('wb_gui_deep_link', {workspaceId: f.workspaceId, recordKey: old.recordKey});
    assert.equal(linked.data.selection.recordKey, old.recordKey);
    const resolved = await resolvePresentation(linked.data.selection, await facade.snapshot(f.workspaceId), {
@@ -155,15 +157,15 @@ test('fresh task-plan resolution rejects absent, duplicate, changed and rebound 
   const record = await f.writeTaskPlan('task-plan-identity', {status: 'completed', outcome});
   const original = await readFile(record.path, 'utf8');
   const row = (await facade.listRecords(f.workspaceId, 'artifacts', {family: 'task-plan'})).data.items[0]; assert.ok(row);
-  const duplicate = join(f.workspace, '.work-bundle/orchestration/plan/archived/task-plan-identity.task-plan.md');
+  const duplicate = join(f.workspace, '.work-bundle/orchestration/plan/archived/task-plan-identity.task-plan.yaml');
   await f.write(duplicate, original);
   assert.equal((await facade.listRecords(f.workspaceId, 'artifacts', {family: 'task-plan'})).data.items.length, 0);
   await assert.rejects(() => facade.getRecord(f.workspaceId, row.recordKey), /RECORD_UNAVAILABLE/);
   await assert.rejects(() => facade.deepLink(f.workspaceId, {recordKey: row.recordKey}), /RECORD_UNAVAILABLE/);
   await rm(duplicate);
   assert.equal((await facade.getRecord(f.workspaceId, row.recordKey)).data.record.id, record.identity);
-  const metadata = frontmatter(original).data;
-  await f.write(record.path, '---\n' + JSON.stringify({...metadata, id: 'task-plan-rebound'}) + '\n---\n' + taskPlanBody);
+  const metadata = parse(original) as Record<string, unknown>;
+  await f.write(record.path, stringify({...metadata, id: 'task-plan-rebound'}));
   await assert.rejects(() => facade.getRecord(f.workspaceId, row.recordKey), /RECORD_UNAVAILABLE/);
   await f.write(record.path, original);
   await rm(record.path);
@@ -234,4 +236,48 @@ test('native presentation metadata traverses root catalog and exact declared pro
   const catalog=(await facade.observe({view:'workspace',workspaceId:f.workspaceId,operation:'specifications'})).workspaces[0];
   const root=catalog.artifacts.find(a=>a.id===record.identity)!;assert.deepEqual(root.data.repository_ids,[f.repositoryId]);assert.deepEqual(root.references,[]);assert.equal(root.data.products,undefined);
  }finally{await f.clean();}
+});
+
+test('archived legacy Markdown task-plan and direct outline-v4 stage task_plan_id remain readable with zero false diagnostics', async () => {
+ const f = await createTaskPlanIntegrationFixture();
+ const facade = new ObservationFacade({configRoot: f.config, allowedWorkspaceIds: [f.workspaceId], deviceBoundOnly: true, ttlMs: 0});
+ try {
+  const legacyData = {
+   artifact_type: 'task-plan', schema_version: 1, id: 'task-plan-legacy-md', project: 'test',
+   title: 'Archived Legacy Markdown Plan', source_spec_id: null, status: 'completed',
+   date_created: '2026-10-01', last_updated: '2026-10-02', outcome,
+  };
+  const legacyWritten = await f.writeArtifact('task-plan', legacyData, taskPlanBody, 'archived');
+  const directOutline = await f.writeArtifact(
+   'outline-specification',
+   outline('outline-direct-tp', 4, [outlineStage('stage-direct', null, {execution_path: 'lightweight', task_plan_id: 'task-plan-direct-v4'})]),
+  );
+  const directPlan = await f.writeTaskPlan('task-plan-direct-v4', {status: 'active'});
+  assert.equal(directPlan.data.source_spec_id, null);
+
+  const snapshot = await facade.snapshot(f.workspaceId);
+  const w = snapshot.workspaces[0]!;
+  assert.equal(w.diagnostics.filter(d => d.code === 'ARTIFACT_UNSUPPORTED').length, 0);
+  assert.ok(w.artifacts.some(a => a.id === 'task-plan-legacy-md' && a.lifecycle === 'archived'));
+  assert.ok(w.artifacts.some(a => a.id === 'task-plan-direct-v4' && a.schemaVersion === 3));
+  assert.ok(w.relationships.some(r => r.source === directOutline.path && r.target === relative(f.workspace, directPlan.path) && r.field === 'stages.task_plan_id'));
+
+  const listed = (await facade.listRecords(f.workspaceId, 'artifacts', {family: 'task-plan'})).data.items;
+  const legacyRow = listed.find(r => r.id === 'task-plan-legacy-md')!;
+  const directRow = listed.find(r => r.id === 'task-plan-direct-v4')!;
+  assert.ok(legacyRow && directRow);
+  const legacyContent = await facade.getContent(f.workspaceId, legacyRow.contentRef!);
+  assert.equal(frontmatter(legacyContent.data.text).body, taskPlanBody);
+  assert.equal(await readFile(legacyWritten.absolutePath, 'utf8'), legacyWritten.bytes, 'legacy .task-plan.md bytes remain untouched');
+
+  const dest = await facade.deepLink(f.workspaceId, {recordKey: directRow.recordKey});
+  const resolved = await resolvePresentation(dest.data.selection, snapshot, {
+   record: (workspaceId, key) => facade.getRecord(workspaceId, key),
+   content: (ref, _signal, workspaceId) => facade.browserContent(ref, workspaceId),
+  }, new AbortController().signal);
+  assert.equal(resolved.selection.specificationId, 'outline-direct-tp');
+  assert.equal(resolved.selection.specificationFamily, 'outline-specification');
+  assert.equal(resolved.selection.artifactPath, relative(f.workspace, directPlan.path));
+  assert.deepEqual(resolved.selection.breadcrumbs, [directOutline.path, relative(f.workspace, directPlan.path)]);
+ } finally { await f.clean(); }
 });

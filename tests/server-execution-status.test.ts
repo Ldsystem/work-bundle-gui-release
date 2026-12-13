@@ -1185,3 +1185,84 @@ test('validateExecutionInventory remains cleanly compatible with phase_id-bearin
     assert.equal(validated.records[0].owner_chains.items[0].task.value.phase_id, 'phase-2');
   }
 });
+
+test('buildTimelines resolves alias-free accepted-task-result-v4 nested identity/knowledge and elapsed estimate alongside legacy v3/v2 fallback', () => {
+  const spec = artifact('specification', 'spec-v4-acc');
+  const p = artifact('root-plan', 'plan-v4-acc', { source_spec_id: 'spec-v4-acc', phase_index: [{ id: 'phase-1', order: 1 }] });
+  const ph = artifact('phase', 'phase-1', {
+    plan_id: 'plan-v4-acc',
+    order: 1,
+    task_index: [
+      { id: 'task-v4', order: 1 },
+      { id: 'task-v3', order: 2 },
+      { id: 'task-v2', order: 3 },
+    ],
+  });
+  const t4 = artifact('task', 'task-v4', { plan_id: 'plan-v4-acc', phase_id: 'phase-1', order: 1 });
+  const t3 = artifact('task', 'task-v3', { plan_id: 'plan-v4-acc', phase_id: 'phase-1', order: 2 });
+  const t2 = artifact('task', 'task-v2', { plan_id: 'plan-v4-acc', phase_id: 'phase-1', order: 3 });
+  const accV4 = {
+    ...artifact('accepted-task-result', 'accepted-v4', {
+      plan_id: 'plan-v4-acc',
+      task_id: 'task-v4',
+      executor_result: { id: 'result-v4', sha256: 'e'.repeat(64) },
+      implementation_review: null,
+      product_identity: { kind: 'commit', sha256: '4'.repeat(64) },
+      knowledge_disposition: { action: 'update', reason: 'Updated architecture note.' },
+      started_at: '2026-12-13T10:00:00Z',
+      accepted_at: '2026-12-13T10:00:30Z',
+    }),
+    schemaVersion: 4,
+    contentRef: '4'.repeat(32),
+  };
+  const accV3 = {
+    ...artifact('accepted-task-result', 'accepted-v3', {
+      plan_id: 'plan-v4-acc',
+      task_id: 'task-v3',
+      executor_result: { id: 'result-v3', sha256: 'e'.repeat(64) },
+      implementation_review: null,
+      product_sha256: '3'.repeat(64),
+      knowledge_action: 'none',
+      started_at: '2026-12-13T10:00:00Z',
+      accepted_at: '2026-12-13T10:00:15Z',
+    }),
+    schemaVersion: 3,
+    contentRef: '3'.repeat(32),
+  };
+  const accV2 = {
+    ...artifact('accepted-task-result', 'accepted-v2', {
+      plan_id: 'plan-v4-acc',
+      task_id: 'task-v2',
+      executor_result: { id: 'result-v2', sha256: 'e'.repeat(64) },
+      implementation_review: null,
+      product_sha256: '2'.repeat(64),
+      knowledge_action: 'none',
+      started_at: '2026-12-13T10:00:00Z',
+      accepted_at: '2026-12-13T10:00:10Z',
+    }),
+    schemaVersion: 2,
+    contentRef: '2'.repeat(32),
+  };
+  const rows = [spec, p, ph, t4, t3, t2, accV4, accV3, accV2];
+  const graph = buildRelationships(rows, familyCatalog);
+  graph.relationships.push(
+    { source: accV4.path, target: t4.path, field: 'task_id' },
+    { source: accV3.path, target: t3.path, field: 'task_id' },
+    { source: accV2.path, target: t2.path, field: 'task_id' },
+  );
+
+  const timelines = buildTimelines(rows, graph.relationships);
+  const [resV4, resV3, resV2] = timelines[0]!.phases[0]!.tasks;
+  assert.equal(resV4!.acceptedResult?.productSha256, '4'.repeat(64));
+  assert.equal(resV4!.acceptedResult?.knowledgeAction, 'update');
+  assert.equal(resV4!.elapsedEstimate?.state, 'available');
+  assert.equal(resV4!.elapsedEstimate?.totalMs, 30000);
+
+  assert.equal(resV3!.acceptedResult?.productSha256, '3'.repeat(64));
+  assert.equal(resV3!.acceptedResult?.knowledgeAction, 'none');
+  assert.equal(resV3!.elapsedEstimate?.state, 'available');
+  assert.equal(resV3!.elapsedEstimate?.totalMs, 15000);
+
+  assert.equal(resV2!.acceptedResult?.productSha256, '2'.repeat(64));
+  assert.equal(resV2!.elapsedEstimate?.state, 'unavailable');
+});

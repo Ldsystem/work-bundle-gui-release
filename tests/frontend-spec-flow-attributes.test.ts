@@ -893,3 +893,105 @@ test('indexSpecAuthority resolves node-centered obligations, decisions, and ques
   );
   assert.equal(stepGui.decisions.some(d => d.id === 'DEC-BF-LOCAL'), false);
 });
+
+test('buildSpecAttributeIndex and buildTaskPlanFlowModel sort questions in natural ID order and omit "0 stopping conditions" on slim task-plan-v4', () => {
+  const spec = buildRichSpecArtifact();
+  (spec.data.context as Record<string, unknown>).questions = [
+    {id: 'OQ-010', uncertainty: 'Node tenth?', scope: 'REQ-001', blocking: false},
+    {uncertainty: 'First unattached unnumbered?', blocking: false},
+    {id: 'OQ-100', uncertainty: 'Unattached hundredth?', blocking: false},
+    {id: 'OQ-002', uncertainty: 'Node second?', scope: 'REQ-001', blocking: true},
+    {id: 'OQ-020', uncertainty: 'Unattached twentieth?', blocking: false},
+    {uncertainty: 'Second unattached unnumbered?', blocking: false},
+    {id: 'OQ-001', uncertainty: 'Node first?', scope: 'REQ-001', blocking: true},
+    {id: 'OQ-003', uncertainty: 'Unattached third?', blocking: false},
+  ];
+  const index = buildSpecAttributeIndex(spec.data);
+  const cfgQuestions = index.byNodeId.get('bf-configure')!.questions;
+  assert.deepEqual(
+    cfgQuestions.map(q => q.id ?? null),
+    ['OQ-001', 'OQ-002', 'OQ-010'],
+  );
+  assert.deepEqual(
+    index.unattached.questions.map(q => q.id ?? null),
+    ['OQ-003', 'OQ-020', 'OQ-100', null, null],
+  );
+  assert.deepEqual(
+    index.unattached.questions.slice(-2).map(q => q.uncertainty),
+    ['First unattached unnumbered?', 'Second unattached unnumbered?'],
+  );
+
+  // Slim task-plan-v4 without stopping_conditions and without outcome omits "0 stopping conditions"
+  // and sorts goal + step questions naturally
+  const slimV4Plan: Artifact = {
+    ...buildLightweightPlanArtifact(null),
+    id: 'task-plan-slim-v4',
+    schemaVersion: 3,
+    status: 'active',
+    lifecycle: 'active',
+    data: {
+      artifact_type: 'task-plan',
+      schema_version: 3,
+      id: 'task-plan-slim-v4',
+      project: 'work-bundle',
+      title: 'Slim Task Plan V4',
+      source_spec_id: null,
+      status: 'active',
+      date_created: '2026-12-13',
+      last_updated: '2026-12-13',
+      outcome: null,
+      goal: 'Ship bounded adaptation without stopping conditions.',
+      methodology: {method: 'direct', capabilities: ['tests']},
+      scope: {read: ['src/'], write: ['src/a.ts'], effects: []},
+      context: {
+        questions: [
+          {id: 'OQ-010', uncertainty: 'Goal tenth?', blocking: false},
+          {uncertainty: 'Goal unnumbered?', blocking: false},
+          {id: 'OQ-002', uncertainty: 'Goal second?', blocking: false},
+          {id: 'OQ-001', uncertainty: 'Goal first?', blocking: true},
+        ],
+      },
+      steps: [
+        {
+          id: 'step-only',
+          summary: 'Update reader.',
+          context: {
+            questions: [
+              {id: 'OQ-012', uncertainty: 'Step twelfth?', blocking: false},
+              {id: 'OQ-002', uncertainty: 'Step second?', blocking: false},
+              {id: 'OQ-003', uncertainty: 'Step third?', blocking: false},
+            ],
+          },
+        },
+      ],
+      essential_checks: ['pnpm run typecheck', 'pnpm run test:frontend'],
+    },
+  };
+
+  const slimModel = buildTaskPlanFlowModel('wb-1', slimV4Plan);
+  const outcomeNode = slimModel.projection.nodes.find(n => n.id === 'plan-outcome')!;
+  assert.equal(outcomeNode.summary, '2 essential checks');
+  assert.doesNotMatch(outcomeNode.summary ?? '', /0 stopping conditions/);
+  assert.deepEqual(
+    slimModel.attributesByNodeId.get('plan-goal')!.questions.map(q => q.id ?? null),
+    ['OQ-001', 'OQ-002', 'OQ-010', null],
+  );
+  assert.deepEqual(
+    slimModel.attributesByNodeId.get('step-only')!.questions.map(q => q.id ?? null),
+    ['OQ-002', 'OQ-003', 'OQ-012'],
+  );
+
+  // When stopping_conditions is non-empty, both counts render cleanly
+  const withGuardrails: Artifact = {
+    ...slimV4Plan,
+    data: {
+      ...slimV4Plan.data,
+      stopping_conditions: ['Stop on contract mismatch'],
+    },
+  };
+  const guardModel = buildTaskPlanFlowModel('wb-1', withGuardrails);
+  assert.equal(
+    guardModel.projection.nodes.find(n => n.id === 'plan-outcome')!.summary,
+    '2 essential checks · 1 stopping condition',
+  );
+});

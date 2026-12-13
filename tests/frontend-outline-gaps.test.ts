@@ -430,3 +430,154 @@ test('OutlineFlow gracefully renders minimal stage-only outline with sequential 
   assert.match(html, /First Stage/);
   assert.match(html, /Second Stage/);
 });
+
+test('outline-specification-v4 projects stages[].task_plan_id into OutlineNodeMeta, SemanticFlowDetail, and OutlineFlow while sorting open_questions naturally', () => {
+  const directTaskPlan: Artifact = {
+    id: 'task-plan-20261213-direct',
+    family: 'task-plan',
+    artifactType: 'task-plan',
+    title: 'Direct Stage Task Plan',
+    schemaVersion: 3,
+    status: 'active',
+    lifecycle: 'active',
+    path: '.work-bundle/orchestration/plan/active/task-plan-20261213-direct.task-plan.yaml',
+    contentRef: 'b'.repeat(32),
+    data: {
+      artifact_type: 'task-plan',
+      schema_version: 3,
+      id: 'task-plan-20261213-direct',
+      project: 'work-bundle',
+      title: 'Direct Stage Task Plan',
+      source_spec_id: null,
+      status: 'active',
+      date_created: '2026-12-13',
+      last_updated: '2026-12-13',
+      outcome: null,
+      goal: 'Deliver direct lightweight stage.',
+      methodology: {method: 'direct', capabilities: ['tests']},
+      scope: {read: ['src/'], write: ['src/a.ts'], effects: []},
+      steps: [{id: 'step-1', summary: 'Deliver change.'}],
+      essential_checks: ['pnpm run typecheck'],
+    },
+    references: [],
+  };
+
+  const outlineV4: Artifact = {
+    ...buildOutlineV3Fixture(),
+    id: 'outline-20261213-v4-direct',
+    schemaVersion: 4,
+    path: '.work-bundle/orchestration/outline/active/outline-20261213-v4-direct.outline.yaml',
+    data: {
+      ...buildOutlineV3Fixture().data,
+      schema_version: 4,
+      id: 'outline-20261213-v4-direct',
+      open_questions: [
+        {
+          id: 'OUT-OQ-10',
+          uncertainty: 'Tenth outline question?',
+          scope: 'stage-direct',
+          blocking: false,
+          status: 'open',
+        },
+        {
+          uncertainty: 'Unnumbered outline question?',
+          scope: 'stage-direct',
+          blocking: false,
+          status: 'open',
+        },
+        {
+          id: 'OUT-OQ-2',
+          uncertainty: 'Second outline question?',
+          scope: 'stage-direct',
+          blocking: true,
+          status: 'open',
+        },
+        {
+          id: 'OUT-OQ-1',
+          uncertainty: 'First outline question?',
+          scope: 'stage-direct',
+          blocking: true,
+          status: 'open',
+        },
+      ],
+      stages: [
+        {
+          id: 'stage-direct',
+          title: 'Direct Lightweight Stage',
+          intended_outcome: 'Deliver bounded work via direct task_plan_id.',
+          source_ids: ['OUT-taxonomy'],
+          disposition: 'selected',
+          specification_id: null,
+          task_plan_id: directTaskPlan.id,
+          execution_path: 'lightweight',
+          closure: null,
+          reason: null,
+        },
+      ],
+    },
+  };
+
+  const model = buildOutlineFlowModel('wb-outline-test', outlineV4);
+  const stageAttrs = model.views.stages!.attributesByNodeId.get('stage-direct')!;
+  assert.equal(stageAttrs.outlineMeta?.kind, 'stage');
+  assert.equal(stageAttrs.outlineMeta?.specificationId, null);
+  assert.equal(stageAttrs.outlineMeta?.taskPlanId, directTaskPlan.id);
+  assert.deepEqual(
+    stageAttrs.questions.map(q => q.id ?? null),
+    ['OUT-OQ-1', 'OUT-OQ-2', 'OUT-OQ-10', null],
+  );
+  assert.deepEqual(
+    extractQuestions(outlineV4).map(q => q.id ?? null),
+    ['OUT-OQ-1', 'OUT-OQ-2', 'OUT-OQ-10', null],
+  );
+
+  // SemanticFlowDetail renders clickable Linked task plan button when onOpenTaskPlan is wired
+  const detailWithHandler = renderToStaticMarkup(
+    createElement(SemanticFlowDetail, {
+      projection: model.views.stages!.detailProjections.get('stage-direct')!,
+      references: [],
+      attributes: stageAttrs,
+      canBrowseChildren: false,
+      onTasks: () => {},
+      onTask: () => {},
+      onFollow: () => {},
+      onBrowse: () => {},
+      onSelect: () => {},
+      onView: () => {},
+      onEntity: () => {},
+      onOpenTaskPlan: () => {},
+    }),
+  );
+  assert.match(detailWithHandler, /Linked task plan/);
+  assert.match(detailWithHandler, /class="link-button mono"[^>]*>task-plan-20261213-direct<\/button>/);
+
+  // SpecificationExplorerView wires onOpenTaskPlan into OutlineFlow and renders the linked task plan
+  const workspace: Workspace = {
+    ...buildWorkspaceWithOutline(outlineV4),
+    artifacts: [outlineV4, directTaskPlan],
+    relationships: [
+      {source: outlineV4.path, target: directTaskPlan.path, field: 'stages.task_plan_id'},
+    ],
+  };
+  const explorerHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorerView, {
+      workspace,
+      selection: {
+        ...initialSelection,
+        workspaceId: workspace.id,
+        view: 'workspace',
+        operation: 'specifications',
+        specificationId: outlineV4.id,
+        specificationPath: outlineV4.path,
+        specificationFamily: outlineV4.family,
+        nodeId: 'stage-direct',
+      },
+      navigate: () => {},
+      onRead: () => {},
+      activeTab: 'flows',
+    }),
+  );
+  assert.match(explorerHtml, /Direct Lightweight Stage/);
+  assert.match(explorerHtml, /Linked task plan/);
+  assert.match(explorerHtml, /task-plan-20261213-direct/);
+});

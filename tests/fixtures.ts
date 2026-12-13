@@ -36,6 +36,25 @@ export interface TaskPlanOutcome {
  knowledge_disposition: string; advice?: string[];
 }
 export type TaskPlanStatus = 'draft' | 'active' | 'completed' | 'stopped' | 'superseded';
+export const taskPlanSemantic = {
+ goal: 'Retain the exact requested work and its material limitations.',
+ truth_basis: {
+  purpose: 'Read retained plans.',
+  as_is_evidence: ['Synthetic temporary workspace.'],
+  decision_authority: ["This test's explicit input."],
+  expected_delta: ['One compact record.'],
+  conflict_status: 'clear',
+ },
+ methodology: { method: 'direct', capabilities: ['source-reading'] },
+ scope: { read: ['member/source.ts'], write: ['member/source.ts'], effects: ['Local temporary workspace only.'] },
+ steps: [
+  { id: 'step-observe', summary: 'Observe the source.' },
+  { id: 'step-record', summary: 'Make the bounded change and record the actual result.' },
+ ],
+ essential_checks: ['Read the canonical record.'],
+ stopping_conditions: ['Stop after the scoped observation.'],
+ knowledge_disposition: { disposition: 'not-needed', rationale: 'This fixture supplies no reusable product conclusion.' },
+} as const;
 export const taskPlanBody = `# Bounded native integration
 
 ## Goal
@@ -111,7 +130,9 @@ export async function createTaskPlanIntegrationFixture() {
      ? family.read_variants?.find(v => v.schema.id === 'specification-v2')
      : familyName === 'outline-specification' && (data.schema_version === 1 || data.schema_version === 2)
       ? family.read_variants?.find(v => v.schema.id === 'outline-specification-v2')
-      : family;
+      : familyName === 'task-plan' && data.schema_version === 1
+       ? family.read_variants?.find(v => v.schema.id === 'task-plan-v2')
+       : family;
    assert.ok(variant,'maintained catalog declares the fixture representation');
    const bindings: Record<string, unknown> = { id: data.id, state };
    for (const binding of family.relationships.bindings) bindings[binding.name] = data[binding.field];
@@ -120,9 +141,9 @@ export async function createTaskPlanIntegrationFixture() {
    await write(join(workspace, path), bytes);
    return { path, absolutePath: join(workspace, path), bytes };
   };
-  const writeTaskPlan = async (id: string, options: { sourceSpecId?: string; status?: TaskPlanStatus; outcome?: TaskPlanOutcome | null; presentation?:Record<string,unknown>; body?: string } = {}) => {
-   const input = join(root, 'inputs', id + '.md');
-   await write(input, '---\n' + yamlText({ outcome: options.outcome ?? null,...options.presentation }) + '---\n' + (options.body ?? taskPlanBody));
+  const writeTaskPlan = async (id: string, options: { sourceSpecId?: string; status?: TaskPlanStatus; outcome?: TaskPlanOutcome | null; presentation?:Record<string,unknown>; semantic?: Record<string, unknown> } = {}) => {
+   const input = join(root, 'inputs', id + '.yaml');
+   await yaml(input, { ...taskPlanSemantic, outcome: options.outcome ?? null, ...options.presentation, ...options.semantic });
    await native('write-task-plan', '--id', id, '--title', 'Native ' + id, '--status', options.status ?? 'draft', '--content-file', input, ...(options.sourceSpecId ? ['--source-spec-id', options.sourceSpecId] : []));
    return native('read-task-plan', '--id', id);
   };
@@ -133,8 +154,8 @@ export async function createTaskPlanIntegrationFixture() {
 export const familyCatalog:Catalog={catalog_id:'test-current',families:[{name:'specification',schema:{id:'specification-v1',path:''},representation:'markdown-front-matter',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active','archived']},relationships:{bindings:[]}},{name:'root-plan',schema:{id:'plan-v1',path:''},representation:'yaml',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active']},relationships:{bindings:[{name:'source_spec',field:'source_spec_id',required:true}]}},{name:'task',schema:{id:'task-v3',path:''},representation:'yaml',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active']},relationships:{bindings:[{name:'plan',field:'plan_id',required:true},{name:'phase',field:'phase_id',required:true}]}},{name:'phase',schema:{id:'phase-v2',path:''},representation:'yaml',anchor:'workspace_root',locator:{template:'',variables:[]},identity:{field:'id',pattern:''},lifecycle:{states:['active']},relationships:{bindings:[{name:'plan',field:'plan_id',required:true}]}}]};
 export function artifact(family:string,id:string,data:Record<string,unknown>={}):Artifact{return {family,id,artifactType:family,title:id,path:family+'/'+id,schemaVersion:1,status:null,lifecycle:'active',data,references:[]}}
 export function specification(id:string){return {artifact_type:'specification',schema_version:1,id,title:id,project:'test',status:'verified',date_created:'2026-10-01',last_updated:'2026-10-02',purpose:'Fixture purpose',component:'test',version:'1',source_knowledge:[],related_handoffs:[],tags:[],execution_workspace:{isolation:'existing',profile:'default',cleanup:'manual'}}}
-export function outline(id:string,version:1|2|3,stages:Record<string,unknown>[],extra:Record<string,unknown>={}){return {artifact_type:'outline-specification',schema_version:version,id,project:'test',title:id,purpose:'Fixture outline',status:'verified',date_created:'2026-10-01',last_updated:'2026-10-02',source_knowledge:[],outcomes:[{id:'OUT-001',statement:'Example'}],boundaries:[],stages,completion:{state:'open',summary:null},...extra}}
-export function outlineStage(id:string,specification_id:string,extra:Record<string,unknown>={}){return {id,title:id,intended_outcome:'Example',source_ids:['OUT-001'],disposition:'selected',specification_id,closure:null,reason:null,...extra}}
+export function outline(id:string,version:1|2|3|4,stages:Record<string,unknown>[],extra:Record<string,unknown>={}){return {artifact_type:'outline-specification',schema_version:version,id,project:'test',title:id,purpose:'Fixture outline',status:'verified',date_created:'2026-10-01',last_updated:'2026-10-02',source_knowledge:[],outcomes:[{id:'OUT-001',statement:'Example'}],boundaries:[],stages,completion:{state:'open',summary:null},...extra}}
+export function outlineStage(id:string,specification_id:string|null,extra:Record<string,unknown>={}){return {id,title:id,intended_outcome:'Example',source_ids:['OUT-001'],disposition:'selected',specification_id,closure:null,reason:null,...extra}}
 export function plan(id:string,spec:string){return {artifact_type:'root-plan',schema_version:1,id,goal:'Example goal',purpose:'Example purpose',component:'example',version:'1',source_spec_id:spec,status:'verified',date_created:'2026-10-01',last_updated:'2026-10-02',source_coverage:[{source_id:'REQ-001',obligation_kind:'behavior',phase_ids:['phase-one']}],authority:{owner:'fixture'},strategy:{approach:'fixture'},phase_index:[{id:'phase-one',order:1}],dependency_graph:{},risks:[],validation_strategy:[{id:'VAL-ONE',kind:'inspection'}],completion_criteria:['Fixture done'],knowledge_base_update:{action:'none'},semantic_loop:{result:'converged'},execution_workspace:{isolation:'existing',profile:'default',cleanup:'manual'}}}
 export function phase(id:string,plan_id:string,order:number,tasks:string[]){return {artifact_type:'phase',schema_version:2,id,plan_id,name:id,status:'planned',order,date_created:'2026-10-01',last_updated:'2026-10-02',source_ids:['REQ-001'],depends_on:[],task_index:tasks.map((id,i)=>({id,order:i+1})),barriers:[],validation:[{kind:'inspection'}],completion_criteria:['Fixture done'],allocated_rules:[],allocated_skills:[],delivery:{mode:'final',task_id:null,snapshot:null,bridges:{},test_catalog:[]}}}
 export function task(id:string,plan_id:string,phase_id:string,order:number,source_files:string[]=[]){return {artifact_type:'task',schema_version:3,id,plan_id,phase_id,name:id,status:'planned',order,task_type:'implementation',date_created:'2026-10-01',last_updated:'2026-10-02',source_ids:['REQ-001'],source_obligations:[{source_id:'REQ-001',semantic:'Fixture obligation'}],truth_basis:{purpose:'Fixture purpose',as_is_evidence:['Fixture'],decision_authority:['none-relevant'],expected_delta:['Example'],conflict_status:'clear'},depends_on:[],source_files,target_files:['member/source.ts'],target_symbols:['Example'],interfaces:{external_targets:[]},steps:['Example'],validation:[{id:'VAL-ONE',kind:'inspection',mechanism:'Example'}],evidence_capability:{result:'mapped',reason:'Example',invariants:[]},completion_criteria:['Example'],methodology:{primary:'tdd'},executor_profile:{capability:'judgment',context_mode:'compiled-brief',review_capability:'judgment'},acceptance_review:{required:false},allocated_rules:[],allocated_skills:[],handoff_contract:'executor-result-v2'}}

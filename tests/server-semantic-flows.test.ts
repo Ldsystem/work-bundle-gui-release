@@ -129,20 +129,27 @@ test('workspace MCP destinations need no specification and exact node targets ar
   await assert.rejects(()=>f.facade.presentDestination(workspaceId,'overview',{modelId:'model-ordering'}),/TARGET_UNAVAILABLE/);
  }finally{await rm(f.root,{recursive:true,force:true})}
 });
-test('mixed-format readers preserve old bytes and reject duplicate family identity across representations',async()=>{
+test('mixed-format readers preserve old bytes, emit zero false ARTIFACT_UNSUPPORTED across legacy and v17 variants, and reject duplicate family identity',async()=>{
  const toolkit=await resolveTestToolkitRoot(),root=await mkdtemp(join(tmpdir(),'wb-flow-format-'));
  try{
-  const path='references/assets/orchestration/contract/artifact-family-catalog-v16.yaml',catalog=parse(await readFile(join(toolkit,path),'utf8')) as Catalog;
+  const loaded=await loadCatalog(toolkit);
   const oldPath=join(root,'.work-bundle/orchestration/spec/archived/spec-legacy.spec.md');await mkdir(dirname(oldPath),{recursive:true});const bytes='---\n'+stringify(specification('spec-legacy'))+'---\n# Historical body\n';await writeFile(oldPath,bytes);
-  const newPath=join(root,'.work-bundle/orchestration/spec/active/spec-ordering.spec.yaml');await mkdir(dirname(newPath),{recursive:true});await writeFile(newPath,stringify(semanticExample.specification));
+  const v3SpecPath=join(root,'.work-bundle/orchestration/spec/active/spec-ordering.spec.yaml');await mkdir(dirname(v3SpecPath),{recursive:true});await writeFile(v3SpecPath,stringify(semanticExample.specification));
+  const v4SpecPath=join(root,'.work-bundle/orchestration/spec/active/spec-v4.spec.yaml');const v4Spec={...semanticExample.specification,schema_version:3,id:'spec-v4',semantic_model_disposition:{disposition:'not-needed',rationale:'Coexistence fixture.'}};await writeFile(v4SpecPath,stringify(v4Spec));
   const oldOutlinePath=join(root,'.work-bundle/orchestration/outline/archived/outline-legacy.outline.md');await mkdir(dirname(oldOutlinePath),{recursive:true});const oldOutlineBytes='---\n'+stringify(outline('outline-legacy',2,[outlineStage('stage-legacy','spec-legacy',{execution_path:'lightweight'})]))+'---\n# Historical outline\n';await writeFile(oldOutlinePath,oldOutlineBytes);
-  const newOutlinePath=join(root,'.work-bundle/orchestration/outline/active/outline-v3.outline.yaml');await mkdir(dirname(newOutlinePath),{recursive:true});const v3Outline=outline('outline-v3',3,[outlineStage('stage-v3','spec-ordering',{execution_path:'full',produces_contract_ids:['CTR-FLOW-1']})],{business_flow_outline:[{id:'FLOW-1',kind:'primary',steps:['Admit v3 outline'],stage_ids:['stage-v3']}],modules:[{id:'MOD-1',responsibility:'Own flow view',owns:['Flow view'],excludes:['Schema edits']}],contracts:[{id:'CTR-FLOW-1',kind:'schema',owner_stage_id:'stage-v3',statement:'Contract statement.'}],allocated_rules:['wb-truth-basis-evidence'],allocated_skills:['dev-test-driven-development'],notes:'Coexistence test note.'});await writeFile(newOutlinePath,stringify(v3Outline));
-  const read=()=>readOrchestration(root,toolkit,{catalog,path},new ContentStore(),[],workspaceId,{catalogOnly:true});
+  const v3OutlinePath=join(root,'.work-bundle/orchestration/outline/active/outline-v3.outline.yaml');await mkdir(dirname(v3OutlinePath),{recursive:true});const v3Outline=outline('outline-v3',3,[outlineStage('stage-v3','spec-ordering',{execution_path:'full',produces_contract_ids:['CTR-FLOW-1']})],{business_flow_outline:[{id:'FLOW-1',kind:'primary',steps:['Admit v3 outline'],stage_ids:['stage-v3']}],modules:[{id:'MOD-1',responsibility:'Own flow view',owns:['Flow view'],excludes:['Schema edits']}],contracts:[{id:'CTR-FLOW-1',kind:'schema',owner_stage_id:'stage-v3',statement:'Contract statement.'}],allocated_rules:['wb-truth-basis-evidence'],allocated_skills:['dev-test-driven-development'],notes:'Coexistence test note.'});await writeFile(v3OutlinePath,stringify(v3Outline));
+  const v4OutlinePath=join(root,'.work-bundle/orchestration/outline/active/outline-v4.outline.yaml');const v4Outline=outline('outline-v4',4,[outlineStage('stage-v4',null,{execution_path:'lightweight',task_plan_id:'task-plan-direct'})]);await writeFile(v4OutlinePath,stringify(v4Outline));
+  const read=()=>readOrchestration(root,toolkit,loaded,new ContentStore(),[],workspaceId,{catalogOnly:true});
+  const clean=await read();
+  assert.deepEqual(clean.artifacts.filter(a=>a.family==='specification').map(a=>a.id).sort(),['spec-legacy','spec-ordering','spec-v4']);
+  assert.deepEqual(clean.artifacts.filter(a=>a.family==='outline-specification').map(a=>a.id).sort(),['outline-legacy','outline-v3','outline-v4']);
+  assert.equal(clean.diagnostics.filter(d=>d.code==='ARTIFACT_UNSUPPORTED').length,0,'mixed legacy + v17 variants must emit zero false ARTIFACT_UNSUPPORTED diagnostics');
   await writeFile(join(dirname(oldPath),'spec-ancient.spec.md'),'---\n'+stringify({...specification('spec-ancient'),schema_version:0})+'---\nUnsupported\n');
-  const first=await read();assert.deepEqual(first.artifacts.filter(a=>a.family==='specification').map(a=>a.id).sort(),['spec-legacy','spec-ordering']);
-  assert.deepEqual(first.artifacts.filter(a=>a.family==='outline-specification').map(a=>a.id).sort(),['outline-legacy','outline-v3']);
-  const duplicate={...semanticExample.specification,id:'spec-legacy'};await writeFile(join(dirname(newPath),'spec-legacy.spec.yaml'),stringify(duplicate));
-  const duplicateOutline={...v3Outline,id:'outline-legacy'};await writeFile(join(dirname(newOutlinePath),'outline-legacy.outline.yaml'),stringify(duplicateOutline));
+  const first=await read();assert.deepEqual(first.artifacts.filter(a=>a.family==='specification').map(a=>a.id).sort(),['spec-legacy','spec-ordering','spec-v4']);
+  assert.deepEqual(first.artifacts.filter(a=>a.family==='outline-specification').map(a=>a.id).sort(),['outline-legacy','outline-v3','outline-v4']);
+  assert.equal(first.diagnostics.filter(d=>d.code==='ARTIFACT_UNSUPPORTED').length,1,'unsupported artifact emits exactly one ARTIFACT_UNSUPPORTED diagnostic');
+  const duplicate={...semanticExample.specification,id:'spec-legacy'};await writeFile(join(dirname(v3SpecPath),'spec-legacy.spec.yaml'),stringify(duplicate));
+  const duplicateOutline={...v3Outline,id:'outline-legacy'};await writeFile(join(dirname(v3OutlinePath),'outline-legacy.outline.yaml'),stringify(duplicateOutline));
   const second=await read();assert.ok(!second.artifacts.some(a=>a.id==='spec-legacy'));assert.ok(!second.artifacts.some(a=>a.id==='outline-legacy'));assert.ok(second.diagnostics.some(d=>d.code==='ARTIFACT_DUPLICATE'&&d.source?.includes('spec-legacy')));assert.ok(second.diagnostics.some(d=>d.code==='ARTIFACT_DUPLICATE'&&d.source?.includes('outline-legacy')));assert.equal(await readFile(oldPath,'utf8'),bytes);assert.equal(await readFile(oldOutlinePath,'utf8'),oldOutlineBytes);
  }finally{await rm(root,{recursive:true,force:true})}
 });

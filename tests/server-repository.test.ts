@@ -25,7 +25,8 @@ async function fixture(repository?: RepositoryServiceOptions, installedSchema=fa
  let selectedToolkit = toolkit;
  if(installedSchema){
   selectedToolkit=join(root,'toolkit');const loaded=await loadCatalog(toolkit);
-  await mkdir(join(selectedToolkit,'scripts/orchestration'),{recursive:true});await writeFile(join(selectedToolkit,'scripts/orchestration/documents.py'),JSON.stringify(loaded.path));
+  await mkdir(join(selectedToolkit,'references/assets/orchestration/contract'),{recursive:true});
+  await writeFile(join(selectedToolkit,'references/assets/orchestration/contract/active-catalog.json'),JSON.stringify({schema_version:1,catalog_id:loaded.catalog.catalog_id,active_catalog_path:loaded.path}));
   await yaml(join(selectedToolkit,loaded.path),loaded.catalog);
   await mkdir(join(selectedToolkit,'references'),{recursive:true});await copyFile(new URL('./fixtures/execution-inventory-v1.schema.json',import.meta.url),join(selectedToolkit,'references/execution-inventory-v1.schema.json'));
  }

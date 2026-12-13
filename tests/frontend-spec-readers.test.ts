@@ -1172,3 +1172,55 @@ test('SpecificationExplorer extractObligations and extractDecisions collect root
   assert.match(taskReqHtml, /CON-001/);
   assertNoJsonLeak(taskReqHtml, 'SpecificationExplorer task parent-spec fallback requirements');
 });
+
+test('extractQuestions sorts root, node-anchored, and decision-derived questions in deterministic natural ID order while keeping ID-less questions stably at the end', () => {
+  const unsortedSpec: Artifact = {
+    ...buildSpecFixture(),
+    id: 'spec-oq-order',
+    data: {
+      artifact_type: 'specification',
+      schema_version: 3,
+      id: 'spec-oq-order',
+      title: 'Natural OQ Order Spec',
+      status: 'draft',
+      context: {
+        questions: [
+          {id: 'OQ-010', uncertainty: 'Tenth question?', blocking: false},
+          {uncertainty: 'First unnumbered question?', blocking: false},
+          {id: 'OQ-002', uncertainty: 'Second question?', blocking: true},
+        ],
+        decisions: [
+          {id: 'DEC-9', title: 'Derived decision (OQ-009: A)', rationale: 'Resolved ninth question.'},
+        ],
+      },
+      business_flow: {
+        nodes: [
+          {
+            id: 'bf-a',
+            title: 'Node A',
+            summary: 'Owns OQ-003 and OQ-001.',
+            context: {
+              questions: [
+                {id: 'OQ-003', uncertainty: 'Third question?', blocking: true},
+                {uncertainty: 'Second unnumbered question?', blocking: false},
+                {id: 'OQ-001', uncertainty: 'First question?', blocking: true},
+              ],
+            },
+          },
+        ],
+        relations: [],
+      },
+      implementation_flow: {nodes: [], relations: []},
+    },
+  };
+
+  const ordered = extractQuestions(unsortedSpec);
+  assert.deepEqual(
+    ordered.map(q => q.id ?? null),
+    ['OQ-001', 'OQ-002', 'OQ-003', 'OQ-009', 'OQ-010', null, null],
+  );
+  assert.deepEqual(
+    ordered.slice(-2).map(q => q.uncertainty),
+    ['First unnumbered question?', 'Second unnumbered question?'],
+  );
+});

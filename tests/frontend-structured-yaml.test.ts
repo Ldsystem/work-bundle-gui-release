@@ -21,6 +21,7 @@ import {
 import {SpecificationExplorerView} from '../src/components/workspace/SpecificationExplorer.tsx';
 import {initialSelection} from '../src/state.ts';
 import type {Artifact, Workspace} from '../shared/contracts.ts';
+import {ExecutionOutcomeVisual} from '../src/components/ArtifactGraphicSections.tsx';
 import {TruthBasisVisual} from '../src/components/TruthBasisVisual.tsx';
 import {
   SpecLifecycleBanner,
@@ -1604,4 +1605,115 @@ test('StructuredYamlView detects wrapped & unwrapped compiled-task-brief strictl
   assert.doesNotMatch(xssBriefHtml, /<img\b/);
   assert.match(xssBriefHtml, /&lt;script&gt;alert\(&quot;brief-xss&quot;\)&lt;\/script&gt;/);
   assertNoJsonLeak(xssBriefHtml, 'compiled-task-brief XSS');
+});
+
+test('StructuredYamlView and ArtifactGraphicSections handle Catalog v17 family aliases, alias-free accepted-task-result-v4, slim task-plan-v4, and stage task_plan_id', () => {
+  // Generic /-v\d+$/ normalization handles Catalog v17 primary schemas alongside legacy versions
+  const v17AliasCases: Array<[string, KnownOrchestrationFamily]> = [
+    ['outline-specification-v4', 'outline-specification-v3'],
+    ['specification-v4', 'specification-v3'],
+    ['task-plan-v4', 'task-plan-v3'],
+    ['phase-v4', 'phase-v3'],
+    ['task-v6', 'task-v5'],
+    ['implementation-review-v4', 'implementation-review'],
+    ['accepted-task-result-v4', 'accepted-task-result'],
+    ['final-workflow-review-v3', 'final-workflow-review'],
+  ];
+  for (const [alias, expected] of v17AliasCases) {
+    assert.equal(detectOrchestrationFamily({id: 'v17-check'}, alias), expected, `hint alias ${alias}`);
+    assert.equal(detectOrchestrationFamily({artifact_type: alias, id: 'v17-check'}), expected, `artifact_type alias ${alias}`);
+  }
+
+  // Structural detection works WITHOUT artifact_type for alias-free accepted-task-result-v4 and slim task-plan-v4
+  assert.equal(
+    detectOrchestrationFamily({
+      id: 'accepted-v4-only',
+      plan_id: 'plan-1',
+      task_id: 'task-1',
+      product_identity: {kind: 'commit', sha256: 'a'.repeat(64)},
+      executor_result: {id: 'result-1', sha256: 'b'.repeat(64)},
+      knowledge_disposition: {action: 'none', reason: 'No durable note update.'},
+    }),
+    'accepted-task-result',
+  );
+  assert.equal(
+    detectOrchestrationFamily({
+      id: 'task-plan-slim-v4',
+      goal: 'Slim task plan without stopping_conditions or truth_basis.',
+      steps: [{id: 'step-1', summary: 'Implement compact check.'}],
+      essential_checks: ['pnpm run typecheck'],
+    }),
+    'task-plan-v3',
+  );
+
+  // Alias-free accepted-task-result-v4 renders product_identity.sha256 in ExecutionOutcomeVisual with zero JSON leaks
+  const aliasFreeAccepted = {
+    artifact_type: 'accepted-task-result',
+    schema_version: 4,
+    id: 'accepted-v4-clean',
+    plan_id: 'plan-20261213-s1',
+    task_id: 'task-5-gui',
+    started_at: '2026-12-13T10:00:00Z',
+    accepted_at: '2026-12-13T10:15:00Z',
+    authority_identity: {id: 'task-5-gui', sha256: '1'.repeat(64)},
+    product_identity: {kind: 'commit', sha256: 'deadbeef'.repeat(8)},
+    executor_result: {id: 'result-5', sha256: '2'.repeat(64)},
+    implementation_review: {id: 'review-5', sha256: '3'.repeat(64)},
+    validation_outcomes: [{id: 'VAL-T5', result: 'passed', summary: 'Build passed.'}],
+    unresolved_material_defects: [],
+    knowledge_disposition: {action: 'update', reason: 'Updated GUI lockstep note.'},
+    date_created: '2026-12-13',
+    last_updated: '2026-12-13',
+  };
+  const acceptedHtml = renderToStaticMarkup(createElement(StructuredYamlView, {data: aliasFreeAccepted}));
+  assert.match(acceptedHtml, /data-artifact-family="accepted-task-result"/);
+  assert.match(acceptedHtml, /deadbeefdead/);
+  assert.match(acceptedHtml, /Updated GUI lockstep note\./);
+  assert.doesNotMatch(acceptedHtml, /data-section-id="additional-fields"/);
+  assertNoJsonLeak(acceptedHtml, 'alias-free accepted-task-result-v4');
+
+  // ExecutionOutcomeVisual falls back to product_identity.sha256 when legacy product_sha256 is absent
+  const outcomeVisualHtml = renderToStaticMarkup(
+    createElement(ExecutionOutcomeVisual, {
+      mode: 'accepted',
+      fields: [
+        {key: 'executor_result', label: 'Executor result', value: {id: 'result-5', sha256: '2'.repeat(64)}},
+        {key: 'product_identity', label: 'Product identity', value: {kind: 'commit', sha256: 'deadbeef'.repeat(8)}},
+        {key: 'knowledge_disposition', label: 'Knowledge disposition', value: {action: 'update', reason: 'Updated GUI lockstep note.'}},
+      ],
+      renderValue: value => String((value as Record<string, unknown>)?.id ?? ''),
+    }),
+  );
+  assert.match(outcomeVisualHtml, /Product SHA-256/);
+  assert.match(outcomeVisualHtml, /Copy product SHA-256/);
+  assert.match(outcomeVisualHtml, /deadbeefdead/);
+  assert.doesNotMatch(outcomeVisualHtml, /data-field-key="product_identity"/);
+
+  // outline-specification-v4 stage with task_plan_id renders copyable task_plan_id badge in GraphicPipelineVisual
+  const v4Outline = {
+    ...ARTIFACT_FIXTURES['outline-specification-v3'].data,
+    schema_version: 4,
+    id: 'outline-20261213-v4',
+    stages: [
+      {
+        id: 'stage-light-direct',
+        title: 'Direct Lightweight Stage',
+        intended_outcome: 'Deliver bounded change via direct task_plan_id.',
+        source_ids: ['OUT-gui-v3'],
+        disposition: 'selected',
+        specification_id: null,
+        task_plan_id: 'task-plan-20261213-direct',
+        execution_path: 'lightweight',
+        closure: null,
+        reason: null,
+      },
+    ],
+  };
+  const outlineV4Html = renderToStaticMarkup(
+    createElement(StructuredYamlView, {data: v4Outline, family: 'outline-specification-v4'}),
+  );
+  assert.match(outlineV4Html, /data-artifact-family="outline-specification-v3"/);
+  assert.match(outlineV4Html, /task-plan-20261213-direct/);
+  assert.match(outlineV4Html, /Copy task plan ID/);
+  assertNoJsonLeak(outlineV4Html, 'outline-specification-v4 with stage task_plan_id');
 });

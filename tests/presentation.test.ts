@@ -13,7 +13,7 @@ import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { presentationSelectionSchema,presentationDeliverySchema } from '../shared/presentation.ts';
 import { CHANNEL_BOOT_PROOF_META } from '../shared/interaction.ts';
 import { encodeSelection,decodeSelection,encodeSelectionQuery,decodeSelectionQuery,PRESENTATION_SECTIONS } from '../shared/navigation.ts';
-import { connectPresentationPage,resolvePresentation } from '../src/presentation.ts';
+import { connectPresentationPage,resolvePresentation,taskPlanContext } from '../src/presentation.ts';
 import { readSelection,selectionHash,initialSelection } from '../src/state.ts';
 import { InteractionStatus } from '../src/components/InteractionStatus.tsx';
 import { createElement } from 'react';
@@ -631,4 +631,73 @@ test('remote view round-trips through navigation hash and presentation publishin
   assert.equal(out.data.delivery.status,'applied');
   assert.deepEqual(presented,{workspaceId:'wb-a',workspaceView:'remote'});
  }finally{await f.close();}
+});
+
+test('taskPlanContext and resolvePresentation treat null/undefined source_spec_id uniformly and resolve incoming stages.task_plan_id outline parents',async()=>{
+ const outlineArt={
+  id:'outline-direct',family:'outline-specification',artifactType:'outline-specification',title:'Direct Outline',
+  schemaVersion:4,status:'verified',lifecycle:'active',
+  path:'.work-bundle/orchestration/outline/active/outline-direct.outline.yaml',
+  recordKey:'1'.repeat(64),contentRef:'a'.repeat(32),
+  data:{artifact_type:'outline-specification',schema_version:4,id:'outline-direct',project:'wb',stages:[{id:'stage-1',execution_path:'lightweight',specification_id:null,task_plan_id:'task-plan-direct'}]},
+  references:[],
+ };
+ const planNull={
+  id:'task-plan-direct',family:'task-plan',artifactType:'task-plan',title:'Direct Task Plan',
+  schemaVersion:3,status:'active',lifecycle:'active',
+  path:'.work-bundle/orchestration/plan/active/task-plan-direct.task-plan.yaml',
+  recordKey:'2'.repeat(64),contentRef:'b'.repeat(32),
+  data:{artifact_type:'task-plan',schema_version:3,id:'task-plan-direct',project:'wb',source_spec_id:null},
+  references:[],
+ };
+ const planUndefined={
+  ...planNull,
+  id:'task-plan-absent-source',
+  path:'.work-bundle/orchestration/plan/active/task-plan-absent-source.task-plan.yaml',
+  recordKey:'3'.repeat(64),
+  data:{artifact_type:'task-plan',schema_version:3,id:'task-plan-absent-source',project:'wb'},
+ };
+ const baseWorkspace={
+  id:'wb-a',slug:'A',available:true,specifications:[outlineArt],artifacts:[outlineArt,planNull,planUndefined],
+  relationships:[
+   {source:outlineArt.path,target:planNull.path,field:'stages.task_plan_id'},
+   {source:outlineArt.path,target:planUndefined.path,field:'stages.task_plan_id'},
+  ],
+  unresolved:[],timelines:[],notes:[],rules:[],repositories:[],metadata:{},
+  counts:{specifications:1,notes:0,rules:0,credentials:0},specificationCounts:null,
+  latestSpec:outlineArt,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'',entries:[]},diagnostics:[],
+ } as any;
+
+ const ctxNull=taskPlanContext(baseWorkspace,planNull);
+ assert.equal(ctxNull.root?.id,'outline-direct');
+ assert.equal(ctxNull.source,null);
+ assert.deepEqual(ctxNull.breadcrumbs,[outlineArt.path,planNull.path]);
+
+ const ctxUndefined=taskPlanContext(baseWorkspace,planUndefined);
+ assert.equal(ctxUndefined.root?.id,'outline-direct');
+ assert.equal(ctxUndefined.source,null);
+ assert.deepEqual(ctxUndefined.breadcrumbs,[outlineArt.path,planUndefined.path]);
+
+ const standaloneWorkspace={...baseWorkspace,relationships:[]};
+ assert.deepEqual(taskPlanContext(standaloneWorkspace,planNull),{root:null,source:null,breadcrumbs:[planNull.path]});
+ assert.deepEqual(taskPlanContext(standaloneWorkspace,planUndefined),{root:null,source:null,breadcrumbs:[planUndefined.path]});
+
+ const conflictingWorkspace={...baseWorkspace,relationships:[{source:planNull.path,target:'.work-bundle/orchestration/spec/active/spec-ghost.spec.yaml',field:'source_spec_id'}]};
+ assert.throws(()=>taskPlanContext(conflictingWorkspace,planNull),/TARGET_UNAVAILABLE/);
+
+ const snapshot={revision:'r',capturedAt:'now',workspaces:[baseWorkspace],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]} as any;
+ for(const target of [planNull,planUndefined]){
+  const resolved=await resolvePresentation(
+   {workspaceId:'wb-a',workspaceView:'specifications',recordKey:target.recordKey},
+   snapshot,
+   {record:async()=>{throw Error('should resolve from fresh snapshot');},content:async()=>{throw Error('unexpected');}},
+   new AbortController().signal,
+  );
+  assert.equal(resolved.selection.operation,'specifications');
+  assert.equal(resolved.selection.specificationId,'outline-direct');
+  assert.equal(resolved.selection.specificationFamily,'outline-specification');
+  assert.equal(resolved.selection.artifactPath,target.path);
+  assert.equal(resolved.selection.artifactFamily,'task-plan');
+  assert.deepEqual(resolved.selection.breadcrumbs,[outlineArt.path,target.path]);
+ }
 });

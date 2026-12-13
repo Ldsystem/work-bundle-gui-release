@@ -59,27 +59,25 @@ async function fixture() {
   const artifact = async (familyName: string, data: Record<string, unknown>, body = '') => {
    const family = loaded.catalog.families.find(family => family.name === familyName)!;
    assert.ok(family, 'actual maintained catalog declares ' + familyName);
-   const variant =
-    familyName === 'specification' && data.schema_version === 1
-     ? family.read_variants?.find(v => v.schema.id === 'specification-v2')
-     : familyName === 'outline-specification' && (data.schema_version === 1 || data.schema_version === 2)
-      ? family.read_variants?.find(v => v.schema.id === 'outline-specification-v2')
-      : family;
-   assert.ok(variant, 'actual maintained catalog declares representation for ' + familyName);
-   const schemaRelPath = dirname(loaded.path) + '/' + variant.schema.path;
-   let validate = schemaCache.get(schemaRelPath);
-   if (!validate) { validate = await contractValidator(toolkit, schemaRelPath); schemaCache.set(schemaRelPath, validate); }
-   assert.ok(validate(data), 'synthetic ' + familyName + ' satisfies the maintained artifact schema');
+   const variants = [family, ...(family.read_variants ?? [])];
+   let matched: (typeof variants)[number] | undefined;
+   for (const candidate of variants) {
+    const schemaRelPath = dirname(loaded.path) + '/' + candidate.schema.path;
+    let validate = schemaCache.get(schemaRelPath);
+    if (!validate) { validate = await contractValidator(toolkit, schemaRelPath); schemaCache.set(schemaRelPath, validate); }
+    if (validate(data)) { matched = candidate; break; }
+   }
+   assert.ok(matched, 'synthetic ' + familyName + ' satisfies a maintained catalog schema variant');
    const bindings: Record<string, string> = { id: String(data.id), state: 'active', plan: planId, phase: phaseId, task: taskId };
-   const path = variant.locator.template.replace(/\{([a-z_]+)\}/g, (_, key: string) => bindings[key]);
-   const bytes = variant.representation === 'markdown-front-matter' ? '---\n' + yamlText(data) + '---\n' + body : yamlText(data);
+   const path = matched.locator.template.replace(/\{([a-z_]+)\}/g, (_, key: string) => bindings[key]);
+   const bytes = matched.representation === 'markdown-front-matter' ? '---\n' + yamlText(data) + '---\n' + body : yamlText(data);
    await write(join(workspace, path), bytes);
    return { path: join(workspace, path), digest: digest(bytes), data };
   };
   await artifact('specification', specification('spec-one'), '# Synthetic integration\n\n- **REQ-001:** Observe exact synthetic records.\n');
   await artifact('root-plan', plan(planId, 'spec-one'));
-  await artifact('phase', phase(phaseId, planId, 1, [taskId]));
-  const taskData = task(taskId, planId, phaseId, 1, [repositoryId + '/src/current.ts']); taskData.target_files = [repositoryId + '/src/current.ts'];
+  await artifact('phase', { ...phase(phaseId, planId, 1, [taskId]), schema_version: 3 });
+  const taskData = { ...task(taskId, planId, phaseId, 1, [repositoryId + '/src/current.ts']), schema_version: 5, target_files: [repositoryId + '/src/current.ts'] };
   await artifact('task', taskData);
   const executor = await artifact('executor-result', {
    artifact_type: 'executor-result', schema_version: 2, id: 'result-one', plan_id: planId, phase_id: phaseId, task_id: taskId,
@@ -92,14 +90,14 @@ async function fixture() {
   for (const kind of ['commit', 'worktree'] as const) {
    const product = { kind, sha256: (kind === 'commit' ? 'c' : 'd').repeat(64) };
    const review = await artifact('implementation-review', {
-    artifact_type: 'implementation-review', schema_version: 3, id: 'review-' + kind, plan_id: planId, task_id: taskId, scope: 'task', specification_id: 'spec-one', authority_identity: authority,
-    target: { ...product, base_commit: head, manifest: [{ path: 'src/current.ts', state: 'present', sha256: 'e'.repeat(64) }] }, target_sha256: product.sha256,
+    artifact_type: 'implementation-review', schema_version: 4, id: 'review-' + kind, plan_id: planId, task_id: taskId, scope: 'task', specification_id: 'spec-one', authority_identity: authority,
+    target: { ...product, base_commit: head, manifest: [{ path: 'src/current.ts', state: 'present', sha256: 'e'.repeat(64) }] },
     implementor_agent_id: 'synthetic-worker', reviewer: { agent_id: 'synthetic-reviewer' }, reviewed_obligations: [{ source_id: 'REQ-001', status: 'satisfied', summary: 'Synthetic stored review.' }], focused_observations: [], verdict: 'accept', findings: [], date_created: date, last_updated: date,
    });
    accepted.push(await artifact('accepted-task-result', {
-    artifact_type: 'accepted-task-result', schema_version: 3, id: 'accepted-' + kind, plan_id: planId, task_id: taskId, authority_identity: authority,
-    product_identity: product, product_sha256: product.sha256, executor_result: { id: 'result-one', sha256: executor.digest }, implementation_review: { id: 'review-' + kind, sha256: review.digest },
-    validation_outcomes: [], unresolved_material_defects: [], knowledge_disposition: { action: 'none', reason: 'Synthetic stored history.' }, knowledge_action: 'none', date_created: date, last_updated: date, started_at: null, accepted_at: acceptedAt,
+    artifact_type: 'accepted-task-result', schema_version: 4, id: 'accepted-' + kind, plan_id: planId, task_id: taskId, authority_identity: authority,
+    product_identity: product, executor_result: { id: 'result-one', sha256: executor.digest }, implementation_review: { id: 'review-' + kind, sha256: review.digest },
+    validation_outcomes: [], unresolved_material_defects: [], knowledge_disposition: { action: 'none', reason: 'Synthetic stored history.' }, date_created: date, last_updated: date, started_at: null, accepted_at: acceptedAt,
    }));
   }
   const ownership = { binding_id: `binding:${planId}:${taskId}`, target_kind: 'isolated_worktree', state: 'active', original_owner: taskId, current_owner: taskId, reason: 'Synthetic task binding.', repair_owner: null, rereview_owner: null, releasable: false, history: [{ transition_id: 'transition-one', from: 'active', to: 'active', owner: taskId, reason: 'Synthetic task binding.', timestamp: '2026-10-26T00:00:00Z' }] };

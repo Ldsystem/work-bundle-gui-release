@@ -1,7 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {existsSync} from 'node:fs';import {mkdtemp,mkdir,writeFile,rm,readFile,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';import {artifact,familyCatalog,resolveTestToolkitRoot,specification} from './fixtures.ts';import {buildRelationships,loadCatalog,readOrchestration} from '../server/orchestration.ts';import {ContentStore} from '../server/safe-read.ts';import {readNotes,readRules,markDuplicateRules,readDefects} from '../server/indexes.ts';
 async function testToolkitRoot():Promise<string>{if(process.env.WB_GUI_TEST_TOOLKIT_ROOT)return process.env.WB_GUI_TEST_TOOLKIT_ROOT;const sibling=resolve('../work-bundle-main');if(existsSync(sibling))return sibling;return resolveTestToolkitRoot();}
 test('exact parent bindings, lightweight/standalone paths and explicit result digests',()=>{const rows=[artifact('specification','spec-one',{project:'p'}),artifact('specification','spec-two',{project:'p'}),artifact('root-plan','plan-one',{source_spec_id:'spec-one'}),artifact('root-plan','plan-unrelated',{source_spec_id:'spec-two'}),artifact('outline-specification','outline-mixed',{project:'p',schema_version:2,stages:[{id:'stage-light',specification_id:'spec-one',execution_path:'lightweight',closure:{summary:'done'}}]}),artifact('accepted-task-result','accepted-one',{plan_id:'plan-one',task_id:'task-one',executor_result:{id:'result-one',sha256:'expected'},implementation_review:null}),artifact('executor-result','result-one',{plan_id:'plan-one',task_id:'task-one',__digest:'actual'})];const result=buildRelationships(rows,familyCatalog);assert.ok(result.relationships.some(r=>r.source==='root-plan/plan-one'&&r.target==='specification/spec-one'));assert.ok(!result.relationships.some(r=>r.source==='outline-specification/outline-mixed'&&r.target.startsWith('root-plan')));assert.ok(result.unresolved.some(r=>r.targetId==='result-one'));assert.ok(!result.relationships.some(r=>r.source==='root-plan/plan-one'&&r.target==='specification/spec-two'))});
-test('current schema accepts canonical ordinary spec and both outline branches (v3 YAML and legacy v1/v2 MD); changes are reread',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-proj-'));try{const dir=join(root,'.work-bundle/orchestration/spec/active');await mkdir(dir,{recursive:true});const path=join(dir,'spec-one.spec.md');await writeFile(path,'---\n'+stringify(specification('spec-one'))+'---\n# One');const outlineDir=join(root,'.work-bundle/orchestration/outline/active');await mkdir(outlineDir,{recursive:true});const outlineV3Path=join(outlineDir,'outline-v3.outline.yaml');const outlineV2Path=join(outlineDir,'outline-v2.outline.md');await writeFile(outlineV3Path,stringify(outline('outline-v3',3,[outlineStage('stage-v3','spec-one',{execution_path:'full',produces_contract_ids:['CTR-V3'],allocated_rules:['wb-truth-basis-evidence'],allocated_skills:['dev-test-driven-development']})],{business_flow_outline:[{id:'FLOW-001',title:'Primary flow',kind:'primary',steps:['Admit v3 outline'],stage_ids:['stage-v3']}],modules:[{id:'MOD-GUI',responsibility:'Render v3 outlines',owns:['StructuredYamlView'],excludes:['Toolkit writes'],repository_id:'work-bundle-gui'}],contracts:[{id:'CTR-V3',kind:'schema',owner_stage_id:'stage-v3',statement:'Pure-YAML v3 outline schema.'}],allocated_rules:['wb-truth-basis-evidence'],allocated_skills:['dev-test-driven-development'],notes:'Pure YAML v3 outline note.'})));await writeFile(outlineV2Path,'---\n'+stringify(outline('outline-v2',2,[outlineStage('stage-v2','spec-one',{execution_path:'lightweight'})]))+'---\n# Legacy Outline\n');const toolkit=await testToolkitRoot();const catalog=await loadCatalog(toolkit);const store=new ContentStore();let graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts.length,3);assert.equal(graph.artifacts.find(a=>a.id==='spec-one')?.status,'verified');const v3=graph.artifacts.find(a=>a.id==='outline-v3');const v2=graph.artifacts.find(a=>a.id==='outline-v2');assert.ok(v3);assert.equal(v3.schemaVersion,3);assert.equal(v3.path,'.work-bundle/orchestration/outline/active/outline-v3.outline.yaml');assert.ok(Array.isArray(v3.data.business_flow_outline));assert.ok(Array.isArray(v3.data.modules));assert.ok(Array.isArray(v3.data.contracts));assert.ok(v2);assert.equal(v2.schemaVersion,2);assert.equal(v2.path,'.work-bundle/orchestration/outline/active/outline-v2.outline.md');await writeFile(path,'---\n'+stringify({...specification('spec-one'),title:'Changed'})+'---\n# One');graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts.find(a=>a.id==='spec-one')?.title,'Changed');const outlineFamily=catalog.catalog.families.find(f=>f.name==='outline-specification')!;assert.equal(outlineFamily.schema.id,'outline-specification-v3');assert.equal(outlineFamily.representation,'yaml');assert.ok(outlineFamily.read_variants?.some(v=>v.schema.id==='outline-specification-v2'&&v.representation==='markdown-front-matter'));const v3Schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v3.schema.json'),'utf8'));assert.equal(v3Schema.properties.schema_version.const,3);const v2Schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v2.schema.json'),'utf8'));assert.deepEqual(v2Schema.properties.schema_version.enum,[1,2]);}finally{await rm(root,{recursive:true,force:true})}});
+test('current schema accepts canonical ordinary spec and all outline branches (v4 YAML, v3 YAML, legacy v1/v2 MD); changes are reread',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-proj-'));try{const dir=join(root,'.work-bundle/orchestration/spec/active');await mkdir(dir,{recursive:true});const path=join(dir,'spec-one.spec.md');await writeFile(path,'---\n'+stringify(specification('spec-one'))+'---\n# One');const outlineDir=join(root,'.work-bundle/orchestration/outline/active');await mkdir(outlineDir,{recursive:true});const outlineV4Path=join(outlineDir,'outline-v4.outline.yaml');const outlineV3Path=join(outlineDir,'outline-v3.outline.yaml');const outlineV2Path=join(outlineDir,'outline-v2.outline.md');await writeFile(outlineV4Path,stringify(outline('outline-v4',4,[outlineStage('stage-v4',null,{execution_path:'lightweight',task_plan_id:'task-plan-direct'})])));await writeFile(outlineV3Path,stringify(outline('outline-v3',3,[outlineStage('stage-v3','spec-one',{execution_path:'full',produces_contract_ids:['CTR-V3'],allocated_rules:['wb-truth-basis-evidence'],allocated_skills:['dev-test-driven-development']})],{business_flow_outline:[{id:'FLOW-001',title:'Primary flow',kind:'primary',steps:['Admit v3 outline'],stage_ids:['stage-v3']}],modules:[{id:'MOD-GUI',responsibility:'Render v3 outlines',owns:['StructuredYamlView'],excludes:['Toolkit writes'],repository_id:'work-bundle-gui'}],contracts:[{id:'CTR-V3',kind:'schema',owner_stage_id:'stage-v3',statement:'Pure-YAML v3 outline schema.'}],allocated_rules:['wb-truth-basis-evidence'],allocated_skills:['dev-test-driven-development'],notes:'Pure YAML v3 outline note.'})));await writeFile(outlineV2Path,'---\n'+stringify(outline('outline-v2',2,[outlineStage('stage-v2','spec-one',{execution_path:'lightweight'})]))+'---\n# Legacy Outline\n');const toolkit=await testToolkitRoot();const catalog=await loadCatalog(toolkit);const store=new ContentStore();let graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts.length,4);assert.equal(graph.diagnostics.filter(d=>d.code==='ARTIFACT_UNSUPPORTED').length,0,'mixed v4/v3/v2 outlines must emit zero false ARTIFACT_UNSUPPORTED');assert.equal(graph.artifacts.find(a=>a.id==='spec-one')?.status,'verified');const v4=graph.artifacts.find(a=>a.id==='outline-v4');const v3=graph.artifacts.find(a=>a.id==='outline-v3');const v2=graph.artifacts.find(a=>a.id==='outline-v2');assert.ok(v4);assert.equal(v4.schemaVersion,4);assert.equal(v4.path,'.work-bundle/orchestration/outline/active/outline-v4.outline.yaml');assert.ok(v3);assert.equal(v3.schemaVersion,3);assert.equal(v3.path,'.work-bundle/orchestration/outline/active/outline-v3.outline.yaml');assert.ok(Array.isArray(v3.data.business_flow_outline));assert.ok(Array.isArray(v3.data.modules));assert.ok(Array.isArray(v3.data.contracts));assert.ok(v2);assert.equal(v2.schemaVersion,2);assert.equal(v2.path,'.work-bundle/orchestration/outline/active/outline-v2.outline.md');await writeFile(path,'---\n'+stringify({...specification('spec-one'),title:'Changed'})+'---\n# One');graph=await readOrchestration(root,toolkit,catalog,store);assert.equal(graph.artifacts.find(a=>a.id==='spec-one')?.title,'Changed');const outlineFamily=catalog.catalog.families.find(f=>f.name==='outline-specification')!;assert.equal(outlineFamily.schema.id,'outline-specification-v4');assert.equal(outlineFamily.representation,'yaml');assert.ok(outlineFamily.read_variants?.some(v=>v.schema.id==='outline-specification-v3'&&v.representation==='yaml'));assert.ok(outlineFamily.read_variants?.some(v=>v.schema.id==='outline-specification-v2'&&v.representation==='markdown-front-matter'));const v4Schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v4.schema.json'),'utf8'));assert.equal(v4Schema.properties.schema_version.const,4);const v3Schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v3.schema.json'),'utf8'));assert.equal(v3Schema.properties.schema_version.const,3);const v2Schema=JSON.parse(await readFile(join(toolkit,'references/assets/orchestration/contract/outline-specification-v2.schema.json'),'utf8'));assert.deepEqual(v2Schema.properties.schema_version.enum,[1,2]);}finally{await rm(root,{recursive:true,force:true})}});
 test('note reachability, declared tags/relations, rule provenance and absent defect index',async()=>{const root=await mkdtemp(join(tmpdir(),'wb-index-'));try{await mkdir(join(root,'.work-bundle/knowledge/notes'),{recursive:true});await writeFile(join(root,'.work-bundle/knowledge/notes/a.md'),'---\nid: note-a\ntitle: 中文标题\nsensitivity: normal\ntags: [tag]\nrelated_notes: [note-b]\n---\nText');await writeFile(join(root,'.work-bundle/knowledge/notes/b.md'),'---\nid: note-b\ntitle: B\nsensitivity: normal\ntags: []\n---\nText');await mkdir(join(root,'rules'));await writeFile(join(root,'rules/index.yaml'),'rules:\n  - id: sample\n    path: body.md\n    applies_when: [editing]\n');await writeFile(join(root,'rules/body.md'),'Body');const store=new ContentStore();const notes=await readNotes(root,store);assert.equal(notes.notes.length,2);assert.equal(notes.notes[0].title,'中文标题');assert.deepEqual(notes.notes[1].tags,[]);assert.deepEqual(notes.notes[0].relations,[{target:'note-b',type:'related_notes'}]);const {rules}=await readRules(root,'rules/index.yaml','toolkit',store);assert.equal(rules[0].status,null);assert.equal(markDuplicateRules([...rules,{...rules[0],scope:'global'}])[0].diagnostics.length,1);assert.equal((await readDefects(root)).diagnostics[0].code,'DEFECT_INDEX_UNAVAILABLE')}finally{await rm(root,{recursive:true,force:true})}});
 
 import { DatabaseSync } from 'node:sqlite';
@@ -50,7 +50,8 @@ test('invocations exclude non-numeric durations and malformed safe diagnostics w
  }finally{await rm(root,{recursive:true,force:true})}
 });
 
-import { outline,outlineStage,plan,phase,task } from './fixtures.ts';
+import { outline,outlineStage,plan,phase,task,taskPlanSemantic } from './fixtures.ts';
+import { planningProgress } from '../server/planning.ts';
 test('repository-relative declarations resolve only one safe bound file and preserve explicit member ownership',async()=>{
  const root=await mkdtemp(join(tmpdir(),'wb-relative-files-'));
  try{
@@ -364,4 +365,152 @@ test('readOrchestration registers task-v5 forbidden_files, admits draft plan-v2/
   assert.equal(draftTimeline.phases[0].order,1);
   assert.deepEqual(draftTimeline.phases[0].tasks,[]);
  }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('loadCatalog enforces active-catalog.json schema_version and contract containment without documents.py scraping',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-active-catalog-'));
+ try{
+  const realToolkit=await testToolkitRoot();
+  const loaded=await loadCatalog(realToolkit);
+  const pointerPath=join(root,'references/assets/orchestration/contract/active-catalog.json');
+  await mkdir(join(root,'references/assets/orchestration/contract'),{recursive:true});
+  await writeFile(join(root,loaded.path),stringify(loaded.catalog));
+  // Legacy documents.py alone must never satisfy loadCatalog
+  await mkdir(join(root,'scripts/orchestration'),{recursive:true});
+  await writeFile(join(root,'scripts/orchestration/documents.py'),`CURRENT_CATALOG_PATH = ${JSON.stringify(loaded.path)}\n`);
+  await assert.rejects(()=>loadCatalog(root),/ENOENT|CATALOG_UNAVAILABLE/);
+
+  for(const badPointer of [
+   {schema_version:2,catalog_id:loaded.catalog.catalog_id,active_catalog_path:loaded.path},
+   {schema_version:1,catalog_id:loaded.catalog.catalog_id,active_catalog_path:'../artifact-family-catalog-v17.yaml'},
+   {schema_version:1,catalog_id:loaded.catalog.catalog_id,active_catalog_path:'/etc/passwd'},
+   {schema_version:1,catalog_id:loaded.catalog.catalog_id,active_catalog_path:'references/assets/orchestration/contract/legacy/artifact-family-catalog-v16.yaml'},
+   {schema_version:1,catalog_id:loaded.catalog.catalog_id,active_catalog_path:'references/assets/orchestration/contract/not-a-catalog.yaml'},
+  ]){
+   await writeFile(pointerPath,JSON.stringify(badPointer));
+   await assert.rejects(()=>loadCatalog(root),/CATALOG_UNAVAILABLE/,JSON.stringify(badPointer));
+  }
+
+  // SnapshotReader surfaces BOOTSTRAP_UNAVAILABLE on malformed active-catalog.json
+  const config=join(root,'config');
+  await mkdir(join(config,'registry'),{recursive:true});
+  await writeFile(join(config,'bootstrap.yaml'),stringify({work_bundle_root:root,project_registry:'$work_bundle_config_root/registry/projects.yaml'}));
+  await writeFile(join(config,'registry/projects.yaml'),stringify({projects:[],device_bindings:{}}));
+  const degraded=await new SnapshotReader({configRoot:config,ttlMs:0}).snapshot();
+  assert.equal(degraded.contracts.catalog,'unavailable');
+  assert.ok(degraded.diagnostics.some(d=>d.code==='BOOTSTRAP_UNAVAILABLE'));
+
+  // Valid pointer succeeds
+  await writeFile(pointerPath,JSON.stringify({schema_version:1,catalog_id:loaded.catalog.catalog_id,active_catalog_path:loaded.path}));
+  const ok=await loadCatalog(root);
+  assert.equal(ok.catalog.catalog_id,loaded.catalog.catalog_id);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('readOrchestration deduplicates same-locator variants across mixed legacy + v17 artifacts with zero false ARTIFACT_UNSUPPORTED',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'wb-v17-mixed-'));
+ const write=async(path:string,text:string)=>{await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text);};
+ const yaml=async(path:string,data:unknown)=>write(path,stringify(data));
+ try{
+  const toolkit=await testToolkitRoot();
+  const loaded=await loadCatalog(toolkit);
+  await write('.work-bundle/orchestration/spec/active/spec-one.spec.md','---\n'+stringify(specification('spec-one'))+'---\n# Spec\n');
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix.plan.yaml',{...plan('plan-mix','spec-one'),phase_index:[{id:'phase-v3',order:1},{id:'phase-v4',order:2}]});
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v3.phase.yaml',phase('phase-v3','plan-mix',1,['task-v5']));
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v4.phase.yaml',{...phase('phase-v4','plan-mix',2,['task-v6']),schema_version:3});
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v3/task-v5.task.yaml',{...task('task-v5','plan-mix','phase-v3',1),schema_version:4,source_node_ids:['if-node-1']});
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v4/task-v6.task.yaml',{...task('task-v6','plan-mix','phase-v4',1),schema_version:5});
+  const sha='a'.repeat(64);
+  const head='b'.repeat(40);
+  await yaml('.work-bundle/orchestration/review/implementation/active/plan-mix/review-v3.implementation-review.yaml',{
+   artifact_type:'implementation-review',schema_version:3,id:'review-v3',plan_id:'plan-mix',task_id:'task-v5',scope:'task',specification_id:'spec-one',
+   authority_identity:{id:'task-v5',sha256:sha},target:{kind:'commit',sha256:sha,base_commit:head,manifest:[]},target_sha256:sha,
+   implementor_agent_id:'worker',reviewer:{agent_id:'verifier'},reviewed_obligations:[{source_id:'REQ-001',status:'satisfied',summary:'ok'}],
+   focused_observations:[],verdict:'accept',findings:[],date_created:'2026-10-01',last_updated:'2026-10-01',
+  });
+  await yaml('.work-bundle/orchestration/review/implementation/active/plan-mix/review-v4.implementation-review.yaml',{
+   artifact_type:'implementation-review',schema_version:4,id:'review-v4',plan_id:'plan-mix',task_id:'task-v6',scope:'task',specification_id:'spec-one',
+   authority_identity:{id:'task-v6',sha256:sha},target:{kind:'commit',sha256:sha,base_commit:head,manifest:[]},
+   implementor_agent_id:'worker',reviewer:{agent_id:'verifier'},reviewed_obligations:[{source_id:'REQ-001',status:'satisfied',summary:'ok'}],
+   focused_observations:[],verdict:'accept',findings:[],date_created:'2026-10-01',last_updated:'2026-10-01',
+  });
+  await yaml('.work-bundle/orchestration/result/accepted/active/plan-mix/task-v5/accepted-v3.accepted-task-result.yaml',{
+   artifact_type:'accepted-task-result',schema_version:3,id:'accepted-v3',plan_id:'plan-mix',task_id:'task-v5',authority_identity:{id:'task-v5',sha256:sha},
+   product_identity:{kind:'commit',sha256:sha},product_sha256:sha,executor_result:{id:'result-v5',sha256:sha},implementation_review:null,
+   validation_outcomes:[],unresolved_material_defects:[],knowledge_disposition:{action:'none',reason:'ok'},knowledge_action:'none',
+   date_created:'2026-10-01',last_updated:'2026-10-01',started_at:'2026-10-01T00:00:00Z',accepted_at:'2026-10-01T00:00:05Z',
+  });
+  await yaml('.work-bundle/orchestration/result/accepted/active/plan-mix/task-v6/accepted-v4.accepted-task-result.yaml',{
+   artifact_type:'accepted-task-result',schema_version:4,id:'accepted-v4',plan_id:'plan-mix',task_id:'task-v6',authority_identity:{id:'task-v6',sha256:sha},
+   product_identity:{kind:'commit',sha256:'c'.repeat(64)},executor_result:{id:'result-v6',sha256:sha},implementation_review:null,
+   validation_outcomes:[],unresolved_material_defects:[],knowledge_disposition:{action:'update',reason:'Recorded decision.'},
+   date_created:'2026-10-01',last_updated:'2026-10-01',started_at:'2026-10-01T00:00:00Z',accepted_at:'2026-10-01T00:00:12Z',
+  });
+  await yaml('.work-bundle/orchestration/plan/active/task-plan-v3.task-plan.yaml',{
+   artifact_type:'task-plan',schema_version:2,id:'task-plan-v3',project:'test',title:'Legacy YAML v3 plan',source_spec_id:null,status:'active',
+   date_created:'2026-10-01',last_updated:'2026-10-01',outcome:null,...taskPlanSemantic,
+  });
+  await yaml('.work-bundle/orchestration/plan/active/task-plan-v4.task-plan.yaml',{
+   artifact_type:'task-plan',schema_version:3,id:'task-plan-v4',project:'test',title:'Canonical YAML v4 plan',source_spec_id:null,status:'active',
+   date_created:'2026-10-01',last_updated:'2026-10-01',outcome:null,...taskPlanSemantic,
+  });
+
+  const clean=await readOrchestration(root,toolkit,loaded,new ContentStore());
+  assert.equal(clean.diagnostics.filter(d=>d.code==='ARTIFACT_UNSUPPORTED').length,0,'mixed legacy + v17 same-locator variants must emit zero false ARTIFACT_UNSUPPORTED diagnostics');
+  for(const id of ['phase-v3','phase-v4','task-v5','task-v6','review-v3','review-v4','accepted-v3','accepted-v4','task-plan-v3','task-plan-v4']){
+   assert.ok(clean.artifacts.some(a=>a.id===id),'admitted '+id);
+  }
+  const timelines=buildTimelines(clean.artifacts,clean.relationships);
+  const v6Task=timelines[0]!.phases.find(p=>p.id==='phase-v4')!.tasks[0]!;
+  assert.equal(v6Task.acceptedResult?.productSha256,'c'.repeat(64));
+  assert.equal(v6Task.acceptedResult?.knowledgeAction,'update');
+  assert.equal(v6Task.elapsedEstimate?.state,'available');
+  assert.equal(v6Task.elapsedEstimate?.totalMs,12000);
+
+  // A malformed same-locator file emits exactly one ARTIFACT_UNSUPPORTED diagnostic, never one per variant
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-bad.phase.yaml',{artifact_type:'phase',schema_version:99,id:'phase-bad',plan_id:'plan-mix'});
+  const withBad=await readOrchestration(root,toolkit,loaded,new ContentStore());
+  const badDiags=withBad.diagnostics.filter(d=>d.code==='ARTIFACT_UNSUPPORTED');
+  assert.equal(badDiags.length,1);
+  assert.match(badDiags[0]!.source??'',/phase-bad\.phase\.yaml$/);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+
+test('buildRelationships and planningProgress handle stages.task_plan_id with project-match and duplicate-owner guards',()=>{
+ const tpMatch=artifact('task-plan','task-plan-ok',{project:'proj-a',source_spec_id:null});
+ const tpOtherProj=artifact('task-plan','task-plan-other',{project:'proj-b',source_spec_id:null});
+ const tpShared=artifact('task-plan','task-plan-shared',{project:'proj-a',source_spec_id:null});
+ const outlineOk=artifact('outline-specification','outline-ok',{
+  project:'proj-a',schema_version:4,
+  stages:[
+   {id:'stage-ok',execution_path:'lightweight',specification_id:null,task_plan_id:'task-plan-ok'},
+   {id:'stage-bad-proj',execution_path:'lightweight',specification_id:null,task_plan_id:'task-plan-other'},
+   {id:'stage-missing',execution_path:'lightweight',specification_id:null,task_plan_id:'task-plan-missing'},
+  ],
+ });
+ const outlineDup1=artifact('outline-specification','outline-dup-1',{
+  project:'proj-a',schema_version:4,
+  stages:[{id:'stage-1',execution_path:'lightweight',specification_id:null,task_plan_id:'task-plan-shared'}],
+ });
+ const outlineDup2=artifact('outline-specification','outline-dup-2',{
+  project:'proj-a',schema_version:4,
+  stages:[{id:'stage-2',execution_path:'lightweight',specification_id:null,task_plan_id:'task-plan-shared'}],
+ });
+
+ const graph=buildRelationships([tpMatch,tpOtherProj,tpShared,outlineOk,outlineDup1,outlineDup2],familyCatalog);
+ assert.ok(graph.relationships.some(r=>r.source===outlineOk.path&&r.target===tpMatch.path&&r.field==='stages.task_plan_id'));
+ assert.ok(!graph.relationships.some(r=>r.target===tpOtherProj.path),'cross-project task_plan_id must not bind');
+ assert.ok(!graph.relationships.some(r=>r.target===tpShared.path),'duplicate outline owner must block stages.task_plan_id edge');
+ assert.ok(graph.unresolved.some(u=>u.source===outlineOk.path&&u.targetId==='task-plan-other'&&u.field==='stages.task_plan_id'));
+ assert.ok(graph.unresolved.some(u=>u.source===outlineOk.path&&u.targetId==='task-plan-missing'&&u.field==='stages.task_plan_id'));
+ assert.equal(graph.unresolved.filter(u=>u.targetId==='task-plan-shared'&&u.field==='stages.task_plan_id').length,2);
+
+ // planningProgress follows stages.task_plan_id alongside stages.specification_id
+ const progress=planningProgress(
+  outlineOk,
+  [outlineOk,tpMatch],
+  graph.relationships,
+  [{source:tpMatch.path,field:'related_artifacts',targetId:'task-absent',reason:'missing'}],
+ );
+ assert.equal(progress.unresolved?.some(u=>u.source===tpMatch.path&&u.targetId==='task-absent'),true);
 });

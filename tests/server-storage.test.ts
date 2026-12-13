@@ -14,7 +14,7 @@ test('selected storage is an authenticated explicit read, with disjoint byte cat
  const yaml=async(path:string,data:unknown)=>write(path,stringify(data));
  const metadata=stringify({metadata_version:4,workspace:{id:'wb-storage',slug:'Storage',mode:'multi-repository'},source_repositories:[]});
  await write(join(workspace,'.work-bundle/project.yaml'),metadata);
- await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:resolve('../work-bundle-main'),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
+ await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main'),project_registry:'$work_bundle_config_root/registry/projects.yaml'});
  await yaml(join(config,'registry/projects.yaml'),{device_bindings:{'wb-storage':{workspace_root:workspace}}});
  const files={'knowledge/notes/n.md':11,'orchestration/spec/archived/spec.md':17,'runtime/log.txt':23,'knowledge/indexes/derived.db':29,'git/member.git/objects/pack/x':31,'rules/r.md':37};
  for(const [path,size] of Object.entries(files))await write(join(workspace,'.work-bundle',path),'x'.repeat(size));
