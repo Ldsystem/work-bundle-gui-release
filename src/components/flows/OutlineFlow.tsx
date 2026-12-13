@@ -17,6 +17,7 @@ export interface OutlineFlowProps {
   selection: Selection;
   navigate: (patch: Partial<Selection>) => void;
   onOpenSpecification?: (specId: string) => void;
+  onOpenTaskPlan?: (taskPlanId: string) => void;
 }
 
 function flowKindToneClass(kind: OutlineFlowPathKind): string {
@@ -38,6 +39,7 @@ export function OutlineFlow({
   selection,
   navigate,
   onOpenSpecification,
+  onOpenTaskPlan,
 }: OutlineFlowProps) {
   const model = useMemo(
     () => buildOutlineFlowModel(workspaceId, outline),
@@ -178,7 +180,7 @@ export function OutlineFlow({
           {!activeNodeId && (
             <p className="flow-selection-hint muted">
               {effectiveView === 'stages'
-                ? 'Click any Stage to inspect its outcomes, contracts, open questions, rules, and linked specification.'
+                ? 'Click any Stage to inspect its outcomes, contracts, open questions, rules, and linked specification or task plan.'
                 : effectiveView === 'modules'
                   ? 'Click any Module to inspect its owns/excludes fence and produced or consumed contracts.'
                   : 'Click any Business Flow or Step to inspect its path kind, sequence, and traversed stages.'}
@@ -201,6 +203,7 @@ export function OutlineFlow({
               onView={() => {}}
               onEntity={() => {}}
               onOpenSpecification={onOpenSpecification}
+              onOpenTaskPlan={onOpenTaskPlan}
               onOpenOutlineStage={model.views.stages ? handleOpenStage : undefined}
               onClose={() => {
                 setSelectedNodeId('');

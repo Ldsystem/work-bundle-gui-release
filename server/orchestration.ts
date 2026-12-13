@@ -13,11 +13,127 @@ import { countBlockingOpenQuestions, emptyStageCounts, formatBindingSummary, typ
 import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference, PlanExecutionStatusSnapshot, StageCounts, TaskAcceptanceStatus, TaskAcceptedResultSummary, TaskExecutionBinding, TaskReviewSummary, TaskRuntimeState, TaskValidationEntry, WorkspaceRecentOutcome } from '../shared/contracts.ts';
 interface Family {name:string;schema:{id:string;path:string};representation:string;anchor:string;locator:{template:string;variables:string[]};read_variants?:Pick<Family,'schema'|'representation'|'locator'>[];identity:{field:string;pattern:string};lifecycle:{states:string[]};relationships:{bindings:{name:string;field:string;required:boolean}[]};index?:{path?:string}}
 export interface Catalog {catalog_id:string;families:Family[]}
-export async function loadCatalog(toolkit:string):Promise<{catalog:Catalog;path:string}> {const owner=await safeRead(toolkit,'scripts/orchestration/documents.py');const path=owner.match(/"(references\/assets\/orchestration\/contract\/artifact-family-catalog-v\d+\.yaml)"/)?.[1];if(!path)throw new Error('CATALOG_UNAVAILABLE');return {catalog:parse(await safeRead(toolkit,path)),path};}
+const ACTIVE_CATALOG_MANIFEST_PATH='references/assets/orchestration/contract/active-catalog.json';
+const ACTIVE_CATALOG_PATH_RE=/^references\/assets\/orchestration\/contract\/artifact-family-catalog-v\d+\.yaml$/;
+const ACTIVE_CATALOG_ID_RE=/^[a-z][a-z0-9-]*-v[0-9]+$/;
+export async function loadCatalog(toolkit:string):Promise<{catalog:Catalog;path:string}> {
+ const rawManifest=await safeRead(toolkit,ACTIVE_CATALOG_MANIFEST_PATH);
+ let manifest:unknown;
+ try{manifest=JSON.parse(rawManifest)}catch{throw new Error('CATALOG_UNAVAILABLE')}
+ if(!manifest||typeof manifest!=='object'||Array.isArray(manifest))throw new Error('CATALOG_UNAVAILABLE');
+ const record=manifest as Record<string,unknown>;
+ if(record.schema_version!==1||typeof record.active_catalog_path!=='string')throw new Error('CATALOG_UNAVAILABLE');
+ if(record.catalog_id!==undefined&&(typeof record.catalog_id!=='string'||!ACTIVE_CATALOG_ID_RE.test(record.catalog_id)))throw new Error('CATALOG_UNAVAILABLE');
+ const path=record.active_catalog_path;
+ if(!ACTIVE_CATALOG_PATH_RE.test(path)||isAbsolute(path)||path.includes('\\')||path.split('/').some(part=>!part||part==='.'||part==='..'))throw new Error('CATALOG_UNAVAILABLE');
+ const contractRoot=resolve(toolkit,'references/assets/orchestration/contract');
+ const resolvedPath=resolve(toolkit,path);
+ const rel=relative(contractRoot,resolvedPath);
+ if(isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep)||rel.includes(sep))throw new Error('CATALOG_UNAVAILABLE');
+ const catalog=parse(await safeRead(toolkit,path));
+ if(!catalog||typeof catalog!=='object'||Array.isArray(catalog)||typeof (catalog as Catalog).catalog_id!=='string'||!Array.isArray((catalog as Catalog).families))throw new Error('CATALOG_UNAVAILABLE');
+ return {catalog:catalog as Catalog,path};
+}
 export async function filesWithin(root:string,relative:string,depth=8):Promise<string[]> {if(depth<0)return [];let entries;try{entries=await readdir(safeDirectory(root,relative),{withFileTypes:true})}catch{return []}const result:string[]=[];for(const e of entries){if(e.isSymbolicLink())continue;const p=relative+'/'+e.name;if(e.isDirectory())result.push(...await filesWithin(root,p,depth-1));else if(e.isFile())result.push(p)}return result;}
-const compiledContracts=new Map<string,{basis:string;validate:(value:unknown)=>boolean}>();
+interface CompiledContract {basis:string;validate:(value:unknown)=>boolean;declaredVersions:Set<number>|null}
+const compiledContracts=new Map<string,CompiledContract>();
+function resolveSchemaRef(baseUrl:string,ref:string,schemasByUrl:ReadonlyMap<string,unknown>):{url:string;node:unknown}|null {
+ const hash=ref.indexOf('#');
+ const filePart=hash>=0?ref.slice(0,hash):ref;
+ const fragment=hash>=0?ref.slice(hash+1):'';
+ const url=filePart||baseUrl;
+ let node:unknown=schemasByUrl.get(url);
+ if(node===undefined)return null;
+ if(fragment){
+  if(!fragment.startsWith('/'))return null;
+  for(const rawToken of fragment.slice(1).split('/')){
+   const token=rawToken.replace(/~1/g,'/').replace(/~0/g,'~');
+   if(Array.isArray(node)&&/^\d+$/.test(token)){
+    const idx=Number(token);
+    if(idx>=node.length)return null;
+    node=node[idx];
+   }else if(node&&typeof node==='object'&&token in (node as Record<string,unknown>)){
+    node=(node as Record<string,unknown>)[token];
+   }else{
+    return null;
+   }
+  }
+ }
+ return {url,node};
+}
+function extractVersionValues(baseUrl:string,subschema:unknown,schemasByUrl:ReadonlyMap<string,unknown>,visited:Set<string>):Set<number>|null {
+ if(!subschema||typeof subschema!=='object'||Array.isArray(subschema))return null;
+ const obj=subschema as Record<string,unknown>;
+ if(typeof obj.$ref==='string'){
+  const key=baseUrl+'\0'+obj.$ref;
+  if(visited.has(key))return null;
+  const nextVisited=new Set(visited);nextVisited.add(key);
+  const target=resolveSchemaRef(baseUrl,obj.$ref,schemasByUrl);
+  return target?extractVersionValues(target.url,target.node,schemasByUrl,nextVisited):null;
+ }
+ if(typeof obj.const==='number'&&Number.isInteger(obj.const))return new Set([obj.const]);
+ if(Array.isArray(obj.enum)){
+  const ints=obj.enum.filter((v):v is number=>typeof v==='number'&&Number.isInteger(v));
+  if(ints.length)return new Set(ints);
+ }
+ for(const combinator of ['oneOf','anyOf'] as const){
+  const branches=obj[combinator];
+  if(Array.isArray(branches)&&branches.length){
+   const collected=new Set<number>();
+   for(const branch of branches){
+    const found=extractVersionValues(baseUrl,branch,schemasByUrl,new Set(visited));
+    if(!found)return null;
+    for(const v of found)collected.add(v);
+   }
+   if(collected.size)return collected;
+  }
+ }
+ return null;
+}
+function collectObjectSchemaVersions(baseUrl:string,schema:unknown,schemasByUrl:ReadonlyMap<string,unknown>,visited:Set<string>):Set<number>|null {
+ if(!schema||typeof schema!=='object'||Array.isArray(schema))return null;
+ const obj=schema as Record<string,unknown>;
+ if(typeof obj.$ref==='string'){
+  const key=baseUrl+'\0'+obj.$ref;
+  if(visited.has(key))return null;
+  const nextVisited=new Set(visited);nextVisited.add(key);
+  const target=resolveSchemaRef(baseUrl,obj.$ref,schemasByUrl);
+  return target?collectObjectSchemaVersions(target.url,target.node,schemasByUrl,nextVisited):null;
+ }
+ const props=obj.properties&&typeof obj.properties==='object'&&!Array.isArray(obj.properties)?obj.properties as Record<string,unknown>:null;
+ const direct=props&&'schema_version' in props?extractVersionValues(baseUrl,props.schema_version,schemasByUrl,new Set(visited)):null;
+ for(const combinator of ['oneOf','anyOf'] as const){
+  const branches=obj[combinator];
+  if(Array.isArray(branches)&&branches.length){
+   const collected=new Set<number>();
+   let allKnown=true;
+   for(const branch of branches){
+    const found=collectObjectSchemaVersions(baseUrl,branch,schemasByUrl,new Set(visited));
+    if(!found){allKnown=false;break;}
+    for(const v of found)collected.add(v);
+   }
+   if(allKnown&&collected.size){
+    if(!direct)return collected;
+    return new Set([...direct].filter(v=>collected.has(v)));
+   }
+  }
+ }
+ if(direct)return direct;
+ if(Array.isArray(obj.allOf)){
+  let narrowed:Set<number>|null=null;
+  for(const branch of obj.allOf){
+   const found=collectObjectSchemaVersions(baseUrl,branch,schemasByUrl,new Set(visited));
+   if(found){
+    const prev:Set<number>|null=narrowed;
+    narrowed=prev?new Set([...prev].filter((v:number)=>found.has(v))):found;
+   }
+  }
+  if(narrowed)return narrowed;
+ }
+ return null;
+}
 /** Recheck source bytes on every admission; reuse only the unchanged compiled contract. */
-export async function contractValidator(toolkit:string,path:string){
+async function compileContractValidator(toolkit:string,path:string):Promise<CompiledContract>{
  const assets=resolve(toolkit,'references/assets'),schemas=new Map<string,any>(),bytes=new Map<string,string>();
  const load=async(file:string):Promise<void>=>{
   const inside=relative(assets,file);if(isAbsolute(inside)||inside==='..'||inside.startsWith('..'+sep)||!file.endsWith('.schema.json'))throw Error('SCHEMA_UNAVAILABLE');
@@ -29,13 +145,20 @@ export async function contractValidator(toolkit:string,path:string){
  };
  const file=resolve(toolkit,path);await load(file);
  const basis=createHash('sha256').update(JSON.stringify([...bytes].sort(([a],[b])=>a.localeCompare(b)))).digest('hex'),cached=compiledContracts.get(file);
- if(cached?.basis===basis)return cached.validate;
+ if(cached?.basis===basis)return cached;
  const ajv=new (Ajv2020 as unknown as new(options:unknown)=>any)({strict:false,allErrors:false});(addFormats as unknown as (ajv:any)=>void)(ajv);
- for(const schema of schemas.values())ajv.addSchema(schema,schema.$id);
- const validate=ajv.getSchema(pathToFileURL(file).href) as (value:unknown)=>boolean;
- compiledContracts.delete(file);compiledContracts.set(file,{basis,validate});
+ const schemasByUrl=new Map<string,unknown>();
+ for(const schema of schemas.values()){ajv.addSchema(schema,schema.$id);schemasByUrl.set(schema.$id,schema);}
+ const rootUrl=pathToFileURL(file).href;
+ const validate=ajv.getSchema(rootUrl) as (value:unknown)=>boolean;
+ const declaredVersions=collectObjectSchemaVersions(rootUrl,schemas.get(file),schemasByUrl,new Set());
+ const compiled:CompiledContract={basis,validate,declaredVersions};
+ compiledContracts.delete(file);compiledContracts.set(file,compiled);
  if(compiledContracts.size>128)compiledContracts.delete(compiledContracts.keys().next().value!);
- return validate;
+ return compiled;
+}
+export async function contractValidator(toolkit:string,path:string){
+ return (await compileContractValidator(toolkit,path)).validate;
 }
 const parentFamily:Record<string,string>={source_spec:'specification',plan:'root-plan',phase:'phase',task:'task'};
 export function buildRelationships(artifacts:Artifact[],catalog:Catalog):{relationships:Relationship[];unresolved:Unresolved[]} {
@@ -45,29 +168,121 @@ export function buildRelationships(artifacts:Artifact[],catalog:Catalog):{relati
  if(a.family==='root-plan'&&Array.isArray(a.data.phase_index))for(const row of a.data.phase_index as Record<string,unknown>[])if(row&&typeof row==='object')link(a,'phase',row.id,'phase_index',{plan_id:a.id});
  if(a.family==='phase'&&Array.isArray(a.data.task_index))for(const row of a.data.task_index as Record<string,unknown>[])if(row&&typeof row==='object')link(a,'task',row.id,'task_index',{plan_id:a.data.plan_id,phase_id:a.id});
  if(a.family==='task')for(const id of a.data.depends_on as unknown[]??[])link(a,'task',id,'depends_on',{plan_id:a.data.plan_id});
- if(a.family==='outline-specification'){for(const stage of a.data.stages as Record<string,unknown>[]??[]){const target=artifacts.find(t=>t.family==='specification'&&t.id===stage.specification_id);if(target&&target.data.project!==a.data.project){unresolved.push({source:a.path,field:'stages.specification_id',targetId:target.id,reason:'Project mismatch'});continue}link(a,'specification',stage.specification_id,'stages.specification_id',{},undefined,String(stage.id));const closure=stage.closure as Record<string,unknown>|null;if(closure&&typeof closure.plan_id==='string'){link(a,'root-plan',closure.plan_id,'stages.closure.plan_id',{source_spec_id:stage.specification_id},undefined,String(stage.id));const final=closure.final_review as Record<string,unknown>;link(a,'final-workflow-review',final?.id,'stages.closure.final_review',{plan_id:closure.plan_id},final?.sha256,String(stage.id))}}}
+ if(a.family==='outline-specification'){for(const stage of a.data.stages as Record<string,unknown>[]??[]){
+  const stageId=String(stage.id);
+  const specTarget=artifacts.find(t=>t.family==='specification'&&t.id===stage.specification_id);
+  if(specTarget&&specTarget.data.project!==a.data.project){
+   unresolved.push({source:a.path,field:'stages.specification_id',targetId:specTarget.id,reason:'Project mismatch'});
+  }else{
+   link(a,'specification',stage.specification_id,'stages.specification_id',{},undefined,stageId);
+   const closure=stage.closure as Record<string,unknown>|null;
+   if(closure&&typeof closure.plan_id==='string'){
+    link(a,'root-plan',closure.plan_id,'stages.closure.plan_id',{source_spec_id:stage.specification_id},undefined,stageId);
+    const final=closure.final_review as Record<string,unknown>;
+    link(a,'final-workflow-review',final?.id,'stages.closure.final_review',{plan_id:closure.plan_id},final?.sha256,stageId);
+   }
+  }
+  const taskPlanTarget=artifacts.find(t=>t.family==='task-plan'&&t.id===stage.task_plan_id);
+  if(taskPlanTarget&&taskPlanTarget.data.project!==a.data.project){
+   unresolved.push({source:a.path,field:'stages.task_plan_id',targetId:taskPlanTarget.id,reason:'Project mismatch'});
+  }else{
+   link(a,'task-plan',stage.task_plan_id,'stages.task_plan_id',{},undefined,stageId);
+  }
+ }}
  if(['implementation-review','final-workflow-review'].includes(a.family))link(a,'specification',a.data.specification_id,'specification_id');
  const refs: [string,string,unknown][]=[];
  if(a.family==='accepted-task-result'){refs.push(['executor-result','executor_result',a.data.executor_result]);if(a.data.implementation_review)refs.push(['implementation-review','implementation_review',a.data.implementation_review])}
  if(a.family==='final-workflow-review'){for(const ref of a.data.accepted_results as unknown[]??[])refs.push(['accepted-task-result','accepted_results',ref]);for(const ref of a.data.accepted_reviews as unknown[]??[])refs.push(['implementation-review','accepted_reviews',ref]);const stage=a.data.stage_binding as Record<string,unknown>|null;if(stage)link(a,'outline-specification',stage.outline_id,'stage_binding.outline_id')}
  for(const [family,field,value] of refs){const ref=value as Record<string,unknown>;const scope:Record<string,unknown>={plan_id:a.data.plan_id};if(['executor-result','accepted-task-result'].includes(family))scope.task_id=ref.task_id??a.data.task_id;else if(a.family==='accepted-task-result')scope.task_id=a.data.task_id;link(a,family,ref.id,field,scope,ref.sha256)}
  }
- // An ordinary spec associated with two outlines has no selected owner.
- const stageLinks=relationships.filter(r=>r.field==='stages.specification_id');for(const target of new Set(stageLinks.map(r=>r.target))){const edges=stageLinks.filter(r=>r.target===target);if(edges.length>1){for(const edge of edges)unresolved.push({source:edge.source,field:edge.field,targetId:artifacts.find(a=>a.path===target)!.id,reason:'Duplicate outline association'});for(let i=relationships.length-1;i>=0;i--)if(relationships[i].field==='stages.specification_id'&&relationships[i].target===target)relationships.splice(i,1)}}
+ // An ordinary spec or task-plan associated with multiple outline stages has no selected owner.
+ for(const stageField of ['stages.specification_id','stages.task_plan_id'] as const){
+  const stageLinks=relationships.filter(r=>r.field===stageField);
+  for(const target of new Set(stageLinks.map(r=>r.target))){
+   const edges=stageLinks.filter(r=>r.target===target);
+   if(edges.length>1){
+    for(const edge of edges)unresolved.push({source:edge.source,field:edge.field,targetId:artifacts.find(a=>a.path===target)!.id,reason:'Duplicate outline association'});
+    for(let i=relationships.length-1;i>=0;i--)if(relationships[i].field===stageField&&relationships[i].target===target)relationships.splice(i,1);
+   }
+  }
+ }
  return {relationships,unresolved};
 }
 export interface SourceMember { id:string; root:string; prefix:string }
 export interface GraphReadOptions {catalogOnly?:boolean;includeTaskPlans?:boolean;expandFiles?:boolean}
 export async function readOrchestration(root:string,toolkit:string,loaded:{catalog:Catalog;path:string},store:ContentStore,members:SourceMember[]=[],workspaceId?:string,options:GraphReadOptions={}):Promise<{artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];diagnostics:Diagnostic[];blockingQuestions:Map<string,number>}> {
  const artifacts:Artifact[]=[],diagnostics:Diagnostic[]=[],rawBlocking=new Map<string,number>();const base=dirname(loaded.path);
- for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root'&&(!options.catalogOnly||['specification','outline-specification'].includes(f.name)||options.includeTaskPlans&&f.name==='task-plan'))){for(const variant of [{schema:f.schema,representation:f.representation,locator:f.locator},...f.read_variants??[]]){let validate;try{validate=await contractValidator(toolkit,base+'/'+variant.schema.path)}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
- const prefix=variant.locator.template.split('{')[0].replace(/\/$/,'');const candidates=await filesWithin(root,prefix);const escaped=variant.locator.template.split(/(\{[a-z_]+\})/).map(part=>part.startsWith('{')?'(?<'+part.slice(1,-1)+'>[^/]+)':part.replace(/[.*+?^$()|[\]\\]/g,'\\$&')).join('');const pattern=new RegExp('^'+escaped+'$');
- for(const path of candidates.slice(0,5000)){const match=pattern.exec(path);if(!match)continue;try{const raw=await safeRead(root,path);const data=variant.representation==='yaml'?parse(raw):frontmatter(raw).data;if(!data||!validate(data)||!match.groups||data[f.identity.field]!==match.groups.id||!f.lifecycle.states.includes(match.groups.state??'current'))throw new Error();for(const b of f.relationships.bindings){if(match.groups[b.name]&&data[b.field]!==match.groups[b.name])throw new Error()}
- if(['agenda','sprint','semantic-model'].includes(f.name)){if(!workspaceId||data.workspace_id!==workspaceId||data.last_updated<data.date_created||f.name==='sprint'&&data.start_date&&data.end_date&&data.end_date<data.start_date)throw new Error()}
- const ref=options.catalogOnly?undefined:store.register(root,path,'artifact',String(data.title??data.name??data.id));const references:Reference[]=[];
- if(f.name==='specification'||f.name==='outline-specification')rawBlocking.set(path,countBlockingOpenQuestions(data));
- data.__digest=createHash('sha256').update(raw).digest('hex');const projected=options.catalogOnly?Object.fromEntries(['id','date_created','last_updated','purpose','component','version','repository_ids'].filter(k=>data[k]!==undefined).map(k=>[k,data[k]])):data;artifacts.push({id:data.id,family:f.name,artifactType:data.artifact_type,title:String(data.title??data.name??data.goal??data.id),schemaVersion:data.schema_version,status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:match.groups.state??'current',path,contentRef:ref,data:projected,references});}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path})}}
- }}
+ for(const f of loaded.catalog.families.filter(f=>f.anchor==='workspace_root'&&(!options.catalogOnly||['specification','outline-specification'].includes(f.name)||options.includeTaskPlans&&f.name==='task-plan'))){
+  const compiledVariants:{representation:string;prefix:string;pattern:RegExp;validate:(value:unknown)=>boolean;declaredVersions:Set<number>|null}[]=[];
+  for(const variant of [{schema:f.schema,representation:f.representation,locator:f.locator},...f.read_variants??[]]){
+   let compiled:CompiledContract;
+   try{compiled=await compileContractValidator(toolkit,base+'/'+variant.schema.path)}catch{diagnostics.push({code:'SCHEMA_UNAVAILABLE',message:'Unsupported artifact schema',source:f.name});continue}
+   const prefix=variant.locator.template.split('{')[0].replace(/\/$/,'');
+   const escaped=variant.locator.template.split(/(\{[a-z_]+\})/).map(part=>part.startsWith('{')?'(?<'+part.slice(1,-1)+'>[^/]+)':part.replace(/[.*+?^$()|[\]\\]/g,'\\$&')).join('');
+   compiledVariants.push({representation:variant.representation,prefix,pattern:new RegExp('^'+escaped+'$'),validate:compiled.validate,declaredVersions:compiled.declaredVersions});
+  }
+  const filesByPrefix=new Map<string,string[]>();
+  const candidatesByPath=new Map<string,{variant:typeof compiledVariants[number];groups:Record<string,string>}[]>();
+  for(const variant of compiledVariants){
+   let files=filesByPrefix.get(variant.prefix);
+   if(!files){files=(await filesWithin(root,variant.prefix)).slice(0,5000);filesByPrefix.set(variant.prefix,files);}
+   for(const path of files){
+    const match=variant.pattern.exec(path);
+    if(!match?.groups)continue;
+    const list=candidatesByPath.get(path);
+    if(list)list.push({variant,groups:match.groups});else candidatesByPath.set(path,[{variant,groups:match.groups}]);
+   }
+  }
+  for(const [path,entries] of candidatesByPath){
+   let raw:string;
+   try{raw=await safeRead(root,path)}catch{diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path});continue}
+   const parsedByRep=new Map<string,Record<string,unknown>|null>();
+   const parseFor=(representation:string):Record<string,unknown>|null=>{
+    if(parsedByRep.has(representation))return parsedByRep.get(representation)!;
+    let parsed:unknown=null;
+    try{parsed=representation==='yaml'?parse(raw):frontmatter(raw).data}catch{parsed=null}
+    const record=parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed as Record<string,unknown>:null;
+    parsedByRep.set(representation,record);
+    return record;
+   };
+   const parsedEntries=entries.flatMap(entry=>{const data=parseFor(entry.variant.representation);return data?[{...entry,data}]:[]});
+   const entriesByRep=new Map<string,typeof parsedEntries>();
+   for(const entry of parsedEntries){const list=entriesByRep.get(entry.variant.representation);if(list)list.push(entry);else entriesByRep.set(entry.variant.representation,[entry]);}
+   const narrowed:typeof parsedEntries=[];
+   for(const repEntries of entriesByRep.values()){
+    const declaredVersion=typeof repEntries[0].data.schema_version==='number'&&Number.isInteger(repEntries[0].data.schema_version)?repEntries[0].data.schema_version:null;
+    if(declaredVersion!==null){
+     const byVersion=repEntries.filter(entry=>entry.variant.declaredVersions?.has(declaredVersion));
+     narrowed.push(...(byVersion.length?byVersion:repEntries.filter(entry=>entry.variant.declaredVersions===null)));
+    }else{
+     narrowed.push(...repEntries);
+    }
+   }
+   const admitted:typeof narrowed=[];
+   for(const entry of narrowed){
+    const {data,groups,variant}=entry;
+    if(!variant.validate(data))continue;
+    if(data[f.identity.field]!==groups.id||!f.lifecycle.states.includes(groups.state??'current'))continue;
+    if(f.relationships.bindings.some(b=>groups[b.name]&&data[b.field]!==groups[b.name]))continue;
+    if(['agenda','sprint','semantic-model'].includes(f.name)){
+     if(!workspaceId||data.workspace_id!==workspaceId||(typeof data.last_updated==='string'&&typeof data.date_created==='string'&&data.last_updated<data.date_created)||(f.name==='sprint'&&typeof data.start_date==='string'&&typeof data.end_date==='string'&&data.end_date<data.start_date))continue;
+    }
+    admitted.push(entry);
+   }
+   if(admitted.length===0){
+    diagnostics.push({code:'ARTIFACT_UNSUPPORTED',message:'Artifact failed current schema or canonical-location checks',source:path});
+    continue;
+   }
+   if(admitted.length>1){
+    diagnostics.push({code:'ARTIFACT_DUPLICATE',message:'Ambiguous artifact schema or representation',source:path});
+    continue;
+   }
+   const {data,groups}=admitted[0];
+   const ref=options.catalogOnly?undefined:store.register(root,path,'artifact',String(data.title??data.name??data.id));const references:Reference[]=[];
+   if(f.name==='specification'||f.name==='outline-specification')rawBlocking.set(path,countBlockingOpenQuestions(data));
+   data.__digest=createHash('sha256').update(raw).digest('hex');const projected=options.catalogOnly?Object.fromEntries(['id','date_created','last_updated','purpose','component','version','repository_ids'].filter(k=>data[k]!==undefined).map(k=>[k,data[k]])):data;artifacts.push({id:String(data.id),family:f.name,artifactType:String(data.artifact_type),title:String(data.title??data.name??data.goal??data.id),schemaVersion:Number(data.schema_version),status:typeof data.status==='string'?data.status:typeof data.result_state==='string'?data.result_state:typeof data.verdict==='string'?data.verdict:null,lifecycle:groups.state??'current',path,contentRef:ref,data:projected,references});
+  }
+ }
  // Never choose one lifecycle location for duplicate family IDs within a binding namespace.
  const duplicates=new Set<string>();const key=(a:Artifact)=>[a.family,a.id,...(loaded.catalog.families.find(f=>f.name===a.family)?.locator.variables??[]).filter(v=>!['id','state'].includes(v)).map(v=>a.data[(loaded.catalog.families.find(f=>f.name===a.family)?.relationships.bindings??[]).find(b=>b.name===v)?.field??v])].join(':');const seen=new Set<string>();for(const a of artifacts){if(seen.has(key(a)))duplicates.add(key(a));seen.add(key(a))}const unique=artifacts.filter(a=>!duplicates.has(key(a)));for(const a of artifacts.filter(a=>duplicates.has(key(a))))diagnostics.push({code:'ARTIFACT_DUPLICATE',message:'Duplicate artifact identity',source:a.path});
  const blockingQuestions=new Map<string,number>();for(const a of unique){const q=rawBlocking.get(a.path);if(q!==undefined)blockingQuestions.set(a.path,q);}
@@ -291,12 +506,14 @@ function reviewSummaryOf(review:Artifact):TaskReviewSummary {
  return {id:review.id,path:review.path,verdict,summary,findingsCount:findings.length,lastUpdated,...(review.contentRef?{contentRef:review.contentRef}:{})};
 }
 function acceptedResultOf(accepted:Artifact):TaskAcceptedResultSummary {
+ const productIdentity=accepted.data.product_identity&&typeof accepted.data.product_identity==='object'&&!Array.isArray(accepted.data.product_identity)?accepted.data.product_identity as Record<string,unknown>:null;
+ const knowledgeDisposition=accepted.data.knowledge_disposition&&typeof accepted.data.knowledge_disposition==='object'&&!Array.isArray(accepted.data.knowledge_disposition)?accepted.data.knowledge_disposition as Record<string,unknown>:null;
  return {
   id:accepted.id,path:accepted.path,
   startedAt:typeof accepted.data.started_at==='string'?accepted.data.started_at:null,
   acceptedAt:typeof accepted.data.accepted_at==='string'?accepted.data.accepted_at:null,
-  productSha256:typeof accepted.data.product_sha256==='string'?accepted.data.product_sha256:null,
-  knowledgeAction:typeof accepted.data.knowledge_action==='string'?accepted.data.knowledge_action:null,
+  productSha256:typeof productIdentity?.sha256==='string'?productIdentity.sha256:typeof accepted.data.product_sha256==='string'?accepted.data.product_sha256:null,
+  knowledgeAction:typeof knowledgeDisposition?.action==='string'?knowledgeDisposition.action:typeof accepted.data.knowledge_action==='string'?accepted.data.knowledge_action:null,
   ...(accepted.contentRef?{contentRef:accepted.contentRef}:{}),
  };
 }
@@ -425,5 +642,5 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
 }
 
 export function taskElapsedEstimate(task:Artifact,artifacts:Artifact[],relationships:Relationship[]):import('../shared/contracts.ts').ElapsedEstimate {
- const basis='Elapsed wall-clock estimate from recorded start to acceptance; not active work time';const candidates=artifacts.filter(a=>a.family==='accepted-task-result'&&a.data.plan_id===task.data.plan_id&&a.data.task_id===task.id&&relationships.some(r=>r.source===a.path&&r.target===task.path&&r.field==='task_id'));const unavailable=(reason:string)=>({state:'unavailable' as const,totalMs:null,endpoints:null,basis,sources:candidates.map(a=>a.path),reason});if(candidates.length!==1)return unavailable('Exact accepted task association absent or ambiguous');const a=candidates[0],start=a.data.started_at,end=a.data.accepted_at;if(a.schemaVersion!==3||!utcTimestamp(start)||!utcTimestamp(end)||Date.parse(end)<Date.parse(start))return unavailable('UTC start and acceptance endpoints absent, invalid, or reversed');return {state:'available',totalMs:Date.parse(end)-Date.parse(start),endpoints:{startedAt:start,acceptedAt:end},basis,sources:[a.path]};
+ const basis='Elapsed wall-clock estimate from recorded start to acceptance; not active work time';const candidates=artifacts.filter(a=>a.family==='accepted-task-result'&&a.data.plan_id===task.data.plan_id&&a.data.task_id===task.id&&relationships.some(r=>r.source===a.path&&r.target===task.path&&r.field==='task_id'));const unavailable=(reason:string)=>({state:'unavailable' as const,totalMs:null,endpoints:null,basis,sources:candidates.map(a=>a.path),reason});if(candidates.length!==1)return unavailable('Exact accepted task association absent or ambiguous');const a=candidates[0],start=a.data.started_at,end=a.data.accepted_at;if(a.schemaVersion<3||!utcTimestamp(start)||!utcTimestamp(end)||Date.parse(end)<Date.parse(start))return unavailable('UTC start and acceptance endpoints absent, invalid, or reversed');return {state:'available',totalMs:Date.parse(end)-Date.parse(start),endpoints:{startedAt:start,acceptedAt:end},basis,sources:[a.path]};
 }

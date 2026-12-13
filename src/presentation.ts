@@ -15,17 +15,20 @@ import type {RecordSummary} from '../server/facade.ts';
 /** The admitted record chooses its view; authored reference labels do not. */
 export function planningRecordFragment(link:PlanningLink):string {if(!link.recordKey)throw new Error('TARGET_UNAVAILABLE');return encodeSelection({workspaceId:link.workspaceId,recordKey:link.recordKey})}
 
-/** Only a declared null is unbound. Exact source links retain their optional
- * outline context; the retained plan outcome does not settle that outline. */
+/** Null or absent source_spec_id is unbound, while retaining any direct outline
+ * stage association. Exact source links retain their optional outline context;
+ * the retained plan outcome does not settle that outline. */
 export function taskPlanContext(w:Workspace,plan:Artifact):{root:Artifact|null;source:Artifact|null;breadcrumbs:string[];sourceUnavailable?:boolean} {
  const links=w.relationships.filter(relation=>relation.source===plan.path&&relation.field==='source_spec_id');
- if(plan.data.source_spec_id===null){if(links.length)throw new Error('TARGET_UNAVAILABLE');return {root:null,source:null,breadcrumbs:[plan.path]};}
+ const directGroups=w.relationships.filter(relation=>relation.target===plan.path&&relation.field==='stages.task_plan_id');
+ const directOutline=directGroups.length===1?exactArtifact(w.specifications,directGroups[0].source,'outline-specification'):undefined;
+ if(plan.data.source_spec_id==null){if(links.length)throw new Error('TARGET_UNAVAILABLE');return {root:directOutline??null,source:null,breadcrumbs:[...(directOutline?[directOutline.path]:[]),plan.path]};}
  if(typeof plan.data.source_spec_id!=='string')throw new Error('TARGET_UNAVAILABLE');
- if(links.length!==1)return {root:null,source:null,breadcrumbs:[plan.path],sourceUnavailable:true};
+ if(links.length!==1)return {root:directOutline??null,source:null,breadcrumbs:[...(directOutline?[directOutline.path]:[]),plan.path],sourceUnavailable:true};
  const source=exactArtifact(w.specifications,links[0].target,'specification');
- if(!source||source.id!==plan.data.source_spec_id)return {root:null,source:null,breadcrumbs:[plan.path],sourceUnavailable:true};
+ if(!source||source.id!==plan.data.source_spec_id)return {root:directOutline??null,source:null,breadcrumbs:[...(directOutline?[directOutline.path]:[]),plan.path],sourceUnavailable:true};
  const groups=w.relationships.filter(relation=>relation.target===source.path&&relation.field==='stages.specification_id');
- const outline=groups.length===1?exactArtifact(w.specifications,groups[0].source,'outline-specification'):undefined;
+ const outline=groups.length===1?exactArtifact(w.specifications,groups[0].source,'outline-specification'):groups.length===0?directOutline:undefined;
  const root=outline??source;
  return {root,source,breadcrumbs:[...(outline?[outline.path]:[]),source.path,plan.path]};
 }

@@ -351,11 +351,12 @@ export function GraphicPipelineVisual({
             const deps = isObj ? asStringList(raw.depends_on) : [];
             const srcIds = isObj ? asStringList(raw.source_ids) : [];
             const specId = isObj ? firstText(raw, ['specification_id', 'plan_id']) : null;
+            const taskPlanId = isObj ? firstText(raw, ['task_plan_id']) : null;
 
             const consumed = new Set([
               'id', 'step_id', 'phase_id', 'task_id', 'order', 'status', 'result_state', 'state', 'verdict',
               'title', 'name', 'summary', 'description', 'goal', 'purpose', 'rationale', 'text',
-              'depends_on', 'source_ids', 'specification_id', 'plan_id',
+              'depends_on', 'source_ids', 'specification_id', 'plan_id', 'task_plan_id',
             ]);
             const remaining = isObj ? ownEntries(raw).filter(([k]) => !consumed.has(k)) : [];
             const tone = statusVal ? statusTone(statusVal) : 'cyan';
@@ -379,9 +380,10 @@ export function GraphicPipelineVisual({
                   </div>
                   <strong className="ag-pipeline-title">{titleVal}</strong>
                   {summaryVal && <p className="ag-pipeline-summary">{summaryVal}</p>}
-                  {(deps.length > 0 || srcIds.length > 0 || specId) && (
+                  {(deps.length > 0 || srcIds.length > 0 || specId || taskPlanId) && (
                     <div className="ag-pipeline-links">
                       {specId && <Copyable value={specId} className="mono" label="Copy specification ID" />}
+                      {taskPlanId && <Copyable value={taskPlanId} className="mono" label="Copy task plan ID" />}
                       {deps.map(dep => (
                         <Chip key={`dep-${dep}`} mono>after {dep}</Chip>
                       ))}
@@ -799,7 +801,9 @@ export function ExecutionOutcomeVisual({
   const summaryVal = asText(byKey.get('summary'));
   const execRes = byKey.get('executor_result');
   const implRev = byKey.get('implementation_review');
-  const productSha = asText(byKey.get('product_sha256'));
+  const productIdentity = byKey.get('product_identity');
+  const productIdentitySha = isRecord(productIdentity) ? asText(productIdentity.sha256) : null;
+  const productSha = productIdentitySha ?? asText(byKey.get('product_sha256'));
   const knowDisp = byKey.get('knowledge_disposition');
   const knowAction = byKey.get('knowledge_action');
 
@@ -847,7 +851,13 @@ export function ExecutionOutcomeVisual({
       <div className="ag-extra-blocks">
         {fields.map(field => {
           if (field.key === 'summary' && summaryVal) return null;
-          if (hasLineageChain && (field.key === 'executor_result' || field.key === 'implementation_review' || field.key === 'product_sha256')) {
+          if (
+            hasLineageChain &&
+            (field.key === 'executor_result' ||
+              field.key === 'implementation_review' ||
+              field.key === 'product_sha256' ||
+              (field.key === 'product_identity' && productIdentitySha !== null))
+          ) {
             return null;
           }
           if (mode === 'accepted' && field.key === 'knowledge_action' && knowDisp !== undefined) {

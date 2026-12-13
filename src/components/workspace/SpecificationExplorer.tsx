@@ -21,6 +21,7 @@ import {FlowReadSlot, flowDiagnosticMessage} from '../../semanticFlowState.ts';
 import {
   buildSpecAttributeIndex,
   buildSpecFlowProjection,
+  compareQuestionIds,
   isQuestionResolved,
   outlineFlowNodeCount,
   type SpecAttributeIndex,
@@ -264,6 +265,7 @@ export function extractQuestions(artifact: Artifact): Record<string, unknown>[] 
     }
   }
 
+  result.sort(compareQuestionIds);
   return result;
 }
 
@@ -1622,6 +1624,10 @@ export function SpecificationExplorerView({
               onOpenSpecification={specId => {
                 const target = w.specifications.find(a => a.family === 'specification' && a.id === specId);
                 if (target) openRoot(target);
+              }}
+              onOpenTaskPlan={taskPlanId => {
+                const target = w.artifacts.find(a => a.family === 'task-plan' && a.id === taskPlanId);
+                if (target) explore(target);
               }}
             />
           ) : flowSource ? (

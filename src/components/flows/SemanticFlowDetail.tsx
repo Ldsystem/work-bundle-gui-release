@@ -31,6 +31,7 @@ interface Props {
   onEntity: (modelId: string, nodeId: string) => void;
   onOpenSpecNode?: (nodeId: string) => void;
   onOpenSpecification?: (specId: string) => void;
+  onOpenTaskPlan?: (taskPlanId: string) => void;
   onOpenOutlineStage?: (stageId: string) => void;
   onClose?: () => void;
 }
@@ -94,6 +95,7 @@ export function SemanticFlowDetail({
   onEntity,
   onOpenSpecNode,
   onOpenSpecification,
+  onOpenTaskPlan,
   onOpenOutlineStage,
   onClose,
 }: Props) {
@@ -734,6 +736,24 @@ export function SemanticFlowDetail({
                       </button>
                     ) : (
                       <Copyable value={outlineMeta.specificationId} className="mono" />
+                    )}
+                  </dd>
+                </div>
+              )}
+              {outlineMeta.taskPlanId && (
+                <div className="structured-kv-row">
+                  <dt>Linked task plan</dt>
+                  <dd>
+                    {onOpenTaskPlan ? (
+                      <button
+                        type="button"
+                        className="link-button mono"
+                        onClick={() => onOpenTaskPlan(outlineMeta.taskPlanId!)}
+                      >
+                        {outlineMeta.taskPlanId}
+                      </button>
+                    ) : (
+                      <Copyable value={outlineMeta.taskPlanId} className="mono" />
                     )}
                   </dd>
                 </div>

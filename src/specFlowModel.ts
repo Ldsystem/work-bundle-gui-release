@@ -161,6 +161,7 @@ export type OutlineNodeMeta =
       disposition: string;
       executionPath: string | null;
       specificationId: string | null;
+      taskPlanId: string | null;
       allocatedRules: string[];
       allocatedSkills: string[];
       reason: string | null;
@@ -314,6 +315,44 @@ function normalizeQuestion(raw: Record<string, unknown>): ResolvedQuestion | nul
     ...(asString(raw.resolution) ? {resolution: asString(raw.resolution)} : {}),
     ...(asString(raw.decision_id) ? {decision_id: asString(raw.decision_id)} : {}),
   };
+}
+
+const NATURAL_ID_SEGMENT_RE = /\d+|\D+/g;
+
+/**
+ * Shared natural-ID comparator for open questions (`OQ-001` < `OQ-002` < `OQ-010`).
+ * Items without an ID are placed at the end while preserving their relative insertion order.
+ */
+export function compareQuestionIds(a: {id?: unknown}, b: {id?: unknown}): number {
+  const rawA = typeof a.id === 'string' ? a.id.trim() : '';
+  const rawB = typeof b.id === 'string' ? b.id.trim() : '';
+  if (!rawA && !rawB) return 0;
+  if (!rawA) return 1;
+  if (!rawB) return -1;
+
+  const upperA = rawA.toUpperCase();
+  const upperB = rawB.toUpperCase();
+  const partsA = upperA.match(NATURAL_ID_SEGMENT_RE) ?? [upperA];
+  const partsB = upperB.match(NATURAL_ID_SEGMENT_RE) ?? [upperB];
+  const limit = Math.min(partsA.length, partsB.length);
+  for (let i = 0; i < limit; i++) {
+    const segA = partsA[i]!;
+    const segB = partsB[i]!;
+    if (segA === segB) continue;
+    const isNumA = /^\d+$/.test(segA);
+    const isNumB = /^\d+$/.test(segB);
+    if (isNumA && isNumB) {
+      const trimA = segA.replace(/^0+/, '') || '0';
+      const trimB = segB.replace(/^0+/, '') || '0';
+      if (trimA.length !== trimB.length) return trimA.length - trimB.length;
+      if (trimA !== trimB) return trimA < trimB ? -1 : 1;
+      continue;
+    }
+    return segA < segB ? -1 : 1;
+  }
+  if (partsA.length !== partsB.length) return partsA.length - partsB.length;
+  if (upperA !== upperB) return upperA < upperB ? -1 : 1;
+  return 0;
 }
 
 export function isQuestionResolved(q: {status?: unknown; resolved?: unknown; resolution?: unknown}): boolean {
@@ -795,6 +834,7 @@ function indexSpecAuthority(specData: Record<string, unknown>) {
 
   indexFlowNodes(specData.business_flow);
   indexFlowNodes(specData.implementation_flow);
+  contextQuestions.sort(compareQuestionIds);
 
   return {obligationsById, authorityById, contextDecisions, contextQuestions, contextKnowledgeByObligation};
 }
@@ -1075,6 +1115,7 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
           pushQ(q);
         }
       }
+      questions.sort(compareQuestionIds);
 
       const ioItems = collectIoItems(rawNode.inputs, rawNode.outputs);
       const ioCount = ioItems.length;
@@ -1118,9 +1159,9 @@ export function buildSpecAttributeIndex(specData: Record<string, unknown>): Spec
       decisions: indexed.contextDecisions.filter(
         d => d.origin === 'root' && !attachedDecisionIds.has(d.id),
       ),
-      questions: indexed.contextQuestions.filter(
-        q => q.origin === 'root' && (!q.id || !attachedQuestionIds.has(q.id)),
-      ),
+      questions: indexed.contextQuestions
+        .filter(q => q.origin === 'root' && (!q.id || !attachedQuestionIds.has(q.id)))
+        .sort(compareQuestionIds),
     },
   };
 }
@@ -1230,13 +1271,15 @@ export function resolveProjectionNodeAttributes(
   }
 
   const decisions: ResolvedDecision[] = (detail.context?.decisions ?? []).map(d => ({...d, scope: 'node' as const}));
-  const questions: ResolvedQuestion[] = (detail.context?.questions ?? []).map(q => {
-    const advised = normalizeAdvisedOptions(q.advised_options as readonly unknown[]);
-    return {
-      ...q,
-      ...(advised.length ? {advised_options: advised} : {advised_options: undefined}),
-    };
-  });
+  const questions: ResolvedQuestion[] = (detail.context?.questions ?? [])
+    .map(q => {
+      const advised = normalizeAdvisedOptions(q.advised_options as readonly unknown[]);
+      return {
+        ...q,
+        ...(advised.length ? {advised_options: advised} : {advised_options: undefined}),
+      };
+    })
+    .sort(compareQuestionIds);
   const observations = projection.observations ?? [];
   const gaps = projection.gaps ?? [];
   const unresolvedIds = [...ownedIds].filter(id => !resolvedIds.has(id));
@@ -1626,6 +1669,7 @@ export function buildTaskPlanFlowModel(
       }
     }
   }
+  goalQuestions.sort(compareQuestionIds);
   const goalKnowledge = planCtx && Array.isArray(planCtx.knowledge) ? (planCtx.knowledge.filter(isRecord) as unknown as FlowKnowledge[]) : [];
   const goalEvidence = planCtx && Array.isArray(planCtx.evidence) ? (planCtx.evidence.filter(isRecord) as unknown as FlowEvidence[]) : [];
   const goalRefs =
@@ -1779,6 +1823,7 @@ export function buildTaskPlanFlowModel(
         }
       }
     }
+    questions.sort(compareQuestionIds);
 
     const evidence = stepCtx && Array.isArray(stepCtx.evidence) ? (stepCtx.evidence.filter(isRecord) as unknown as FlowEvidence[]) : [];
     const references =
@@ -1848,15 +1893,20 @@ export function buildTaskPlanFlowModel(
     outcomeBadges.push({key: 'outcome', label: asString(data.status) ?? 'outcome', tone: 'green'});
   }
 
+  const outcomeSummaryParts: string[] = [];
+  if (essentialChecks.length > 0) {
+    outcomeSummaryParts.push(plural(essentialChecks.length, 'essential check'));
+  }
+  if (stoppingConditions.length > 0) {
+    outcomeSummaryParts.push(plural(stoppingConditions.length, 'stopping condition'));
+  }
   const outcomeNode: FlowNode = {
     id: 'plan-outcome',
     kind: 'group',
     title: hasRetainedOutcome ? 'Verification & Outcome' : 'Verification & Guardrails',
     summary:
       outcomeSummary ??
-      (essentialChecks.length
-        ? `${plural(essentialChecks.length, 'essential check')} · ${plural(stoppingConditions.length, 'stopping condition')}`
-        : 'Checks and stopping conditions'),
+      (outcomeSummaryParts.length > 0 ? outcomeSummaryParts.join(' · ') : 'Checks and stopping conditions'),
     repository_ids: repos,
   };
   nodes.push(outcomeNode);
@@ -2119,6 +2169,7 @@ export function buildOutlineFlowModel(workspaceId: string, outline: Artifact): O
       if (q) allQuestions.push(q);
     }
   }
+  allQuestions.sort(compareQuestionIds);
 
   const matchScopedQuestions = (tokens: readonly string[]): ResolvedQuestion[] => {
     const matched: ResolvedQuestion[] = [];
@@ -2187,6 +2238,7 @@ export function buildOutlineFlowModel(workspaceId: string, outline: Artifact): O
       const disposition = asString(raw.disposition) ?? 'proposed';
       const executionPath = asString(raw.execution_path) ?? null;
       const specificationId = asString(raw.specification_id) ?? null;
+      const taskPlanId = asString(raw.task_plan_id) ?? null;
       const reason = asString(raw.reason) ?? null;
       const sourceIds = asStringList(raw.source_ids);
       const allocatedRules = asStringList(raw.allocated_rules);
@@ -2266,6 +2318,7 @@ export function buildOutlineFlowModel(workspaceId: string, outline: Artifact): O
           disposition,
           executionPath,
           specificationId,
+          taskPlanId,
           allocatedRules,
           allocatedSkills,
           reason,

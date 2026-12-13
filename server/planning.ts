@@ -7,7 +7,7 @@ export function planningProgress(target:Artifact|undefined,artifacts:readonly Ar
  const selected=new Set([target.path]);
  // Follow only exact already-resolved canonical child-to-parent edges.
  for(let depth=0;depth<4;depth++)for(const r of relationships)if(['source_spec_id','plan_id','phase_id','task_id'].includes(r.field)&&selected.has(r.target))selected.add(r.source);
- if(target.family==='outline-specification')for(const r of relationships)if(r.source===target.path&&r.field==='stages.specification_id'){
+ if(target.family==='outline-specification')for(const r of relationships)if(r.source===target.path&&(r.field==='stages.specification_id'||r.field==='stages.task_plan_id')){
   selected.add(r.target);for(let depth=0;depth<4;depth++)for(const p of relationships)if(['source_spec_id','plan_id','phase_id','task_id'].includes(p.field)&&selected.has(p.target))selected.add(p.source);
  }
  const acceptedResults=artifacts.filter(a=>a.family==='accepted-task-result'&&selected.has(a.path));

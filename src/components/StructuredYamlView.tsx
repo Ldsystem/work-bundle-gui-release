@@ -236,7 +236,7 @@ const ACRONYMS: Record<string, string> = {
   cot: 'CoT',
 };
 
-const COPYABLE_FIELD_RE = /^(?:id|path|plan_id|phase_id|task_id|specification_id|source_spec_id|outline_id|owner_stage_id|producer_module_id|repository_id|origin_node_id|node_id|output_id|stage_id|target_id|machine_id|mirror_slug|accepted_result_id|accepted_result_sha256|digest|target_sha256|product_sha256|lightweight_plan_sha256|sha256|commit|commit_id|head|reviewed_head|implementor_agent_id|[a-z_]+_path)$/;
+const COPYABLE_FIELD_RE = /^(?:id|path|plan_id|task_plan_id|phase_id|task_id|specification_id|source_spec_id|outline_id|owner_stage_id|producer_module_id|repository_id|origin_node_id|node_id|output_id|stage_id|target_id|machine_id|mirror_slug|accepted_result_id|accepted_result_sha256|digest|target_sha256|product_sha256|lightweight_plan_sha256|sha256|commit|commit_id|head|reviewed_head|implementor_agent_id|[a-z_]+_path)$/;
 const ISO_STAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -337,20 +337,31 @@ function isCompiledTaskBriefData(data: Record<string, unknown>): boolean {
   return false;
 }
 
+function resolveFamilyAlias(raw: unknown): KnownOrchestrationFamily | null {
+  const key = asNonEmptyString(raw)?.toLowerCase();
+  if (!key) return null;
+  if (FAMILY_ALIASES[key]) return FAMILY_ALIASES[key];
+  const normalized = key.replace(/-v\d+$/, '');
+  if (normalized !== key && FAMILY_ALIASES[normalized]) {
+    return FAMILY_ALIASES[normalized];
+  }
+  return null;
+}
+
 /** Resolve one of the canonical orchestration families (or 'unknown' for safe fallback). */
 export function detectOrchestrationFamily(
   data: Record<string, unknown>,
   familyHint?: string,
 ): OrchestrationArtifactFamily {
   // Prioritize explicit artifact_type before caller hints and structural heuristics.
-  const explicitType = asNonEmptyString(data.artifact_type)?.toLowerCase();
-  if (explicitType && FAMILY_ALIASES[explicitType]) {
-    return FAMILY_ALIASES[explicitType];
+  const explicitMatch = resolveFamilyAlias(data.artifact_type);
+  if (explicitMatch) {
+    return explicitMatch;
   }
 
-  const hintKey = asNonEmptyString(familyHint)?.toLowerCase();
-  if (hintKey && FAMILY_ALIASES[hintKey]) {
-    return FAMILY_ALIASES[hintKey];
+  const hintMatch = resolveFamilyAlias(familyHint);
+  if (hintMatch) {
+    return hintMatch;
   }
 
   // Detect wrapped ({task_brief: ...}) and unwrapped slim v2 compiled-task-briefs
@@ -366,7 +377,14 @@ export function detectOrchestrationFamily(
   if ('stages' in data && ('outcomes' in data || 'boundaries' in data || 'business_flow_outline' in data)) {
     return 'outline-specification-v3';
   }
-  if ('essential_checks' in data || 'stopping_conditions' in data || 'optional_diagnostics' in data) {
+  if (
+    'essential_checks' in data ||
+    'stopping_conditions' in data ||
+    'optional_diagnostics' in data ||
+    ('steps' in data &&
+      !('phase_id' in data) &&
+      ('source_spec_id' in data || 'scope' in data || 'outcome' in data || ('goal' in data && 'methodology' in data)))
+  ) {
     return 'task-plan-v3';
   }
   if ('phase_index' in data && 'source_spec_id' in data) {
@@ -384,7 +402,12 @@ export function detectOrchestrationFamily(
   if ('reviewed_obligations' in data || 'focused_observations' in data) {
     return 'implementation-review';
   }
-  if ('product_sha256' in data || 'knowledge_action' in data) {
+  if (
+    'product_sha256' in data ||
+    'knowledge_action' in data ||
+    'product_identity' in data ||
+    'executor_result' in data
+  ) {
     return 'accepted-task-result';
   }
   if ('archive_ready' in data || 'repository_finalization' in data) {
@@ -456,6 +479,7 @@ export function extractArtifactHeader(
     ['source_spec_id', 'Spec'],
     ['specification_id', 'Spec'],
     ['plan_id', 'Plan'],
+    ['task_plan_id', 'Task Plan'],
     ['phase_id', 'Phase'],
     ['task_id', 'Task'],
     ['project', 'Project'],
