@@ -76,7 +76,8 @@ async function fixture() {
   };
   await artifact('specification', specification('spec-one'), '# Synthetic integration\n\n- **REQ-001:** Observe exact synthetic records.\n');
   await artifact('root-plan', plan(planId, 'spec-one'));
-  await artifact('phase', { ...phase(phaseId, planId, 1, [taskId]), schema_version: 3 });
+  const { delivery: _retiredDelivery, ...phaseV4Base } = phase(phaseId, planId, 1, [taskId]);
+  await artifact('phase', { ...phaseV4Base, schema_version: 3 });
   const taskData = { ...task(taskId, planId, phaseId, 1, [repositoryId + '/src/current.ts']), schema_version: 5, target_files: [repositoryId + '/src/current.ts'] };
   await artifact('task', taskData);
   const executor = await artifact('executor-result', {

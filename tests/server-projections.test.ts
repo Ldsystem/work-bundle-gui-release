@@ -417,7 +417,8 @@ test('readOrchestration deduplicates same-locator variants across mixed legacy +
   await write('.work-bundle/orchestration/spec/active/spec-one.spec.md','---\n'+stringify(specification('spec-one'))+'---\n# Spec\n');
   await yaml('.work-bundle/orchestration/plan/active/plan-mix.plan.yaml',{...plan('plan-mix','spec-one'),phase_index:[{id:'phase-v3',order:1},{id:'phase-v4',order:2}]});
   await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v3.phase.yaml',phase('phase-v3','plan-mix',1,['task-v5']));
-  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v4.phase.yaml',{...phase('phase-v4','plan-mix',2,['task-v6']),schema_version:3});
+  const {delivery:_retiredDelivery,...phaseV4Base}=phase('phase-v4','plan-mix',2,['task-v6']);
+  await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v4.phase.yaml',{...phaseV4Base,schema_version:3});
   await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v3/task-v5.task.yaml',{...task('task-v5','plan-mix','phase-v3',1),schema_version:4,source_node_ids:['if-node-1']});
   await yaml('.work-bundle/orchestration/plan/active/plan-mix/phase-v4/task-v6.task.yaml',{...task('task-v6','plan-mix','phase-v4',1),schema_version:5});
   const sha='a'.repeat(64);
