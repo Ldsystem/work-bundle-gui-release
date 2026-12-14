@@ -309,7 +309,7 @@ export function SemanticFlowDetail({
             <div className="flow-attr-cards">
               {questions.map((q, i) => {
                 const resolved = isQuestionResolved(q);
-                const blocking = q.blocking === true && !resolved;
+                const blocking = q.blocking !== false && !resolved;
                 return (
                   <article className="flow-attr-card" key={q.id ?? i}>
                     <div className="flow-attr-card-head">
@@ -894,11 +894,17 @@ export function SemanticFlowDetail({
                 </button>
               ))}
             </div>
-            {taskError && (
-              <p className="flow-message warning" role="alert">
-                {taskError}
-              </p>
-            )}
+            <div
+              className={'flow-error-slot flow-task-error-slot' + (taskError ? ' is-active' : '')}
+              aria-live="assertive"
+              aria-atomic="true"
+            >
+              {taskError && (
+                <p className="flow-message warning" role="alert">
+                  {taskError}
+                </p>
+              )}
+            </div>
             <small>Task links: {taskBusy ? 'loading' : (taskPage?.coverage.tasks ?? 'unloaded')}</small>
             {taskPage?.task_links?.entries.length ? (
               <ul>

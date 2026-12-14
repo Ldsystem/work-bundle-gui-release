@@ -2,7 +2,7 @@ import {Network} from 'lucide-react';
 import {RepositoryController} from './components/repository/RepositoryController.tsx';
 import {LiveRefresh,LIVE_REFRESH_KEY,readLivePreference,observationFor,observationReady,canRenderProgressively,refreshControl,WorkspaceInvalidationBus,WorkspaceInvalidationContext} from './refresh.tsx';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { LayoutDashboard, FolderOpen, FileText, BookOpen, ShieldCheck, KeyRound, Lock, LogOut, Moon, RefreshCw, Sun, Terminal, Clock3, ListTodo, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
+import { LayoutDashboard, FolderOpen, FileText, BookOpen, ShieldCheck, KeyRound, Lock, LogOut, Moon, RefreshCw, Sun, Terminal, Clock3, ListTodo, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import type { Session, Snapshot, Workspace as WorkspaceData } from '../shared/contracts.ts';
 import { api, ApiError } from './api.ts';
 import { readSelectionFromLocation, repositoryOptions, selectionHash, reconcileSnapshot, RefreshLoop, type Selection, type Operation, exactArtifact, clearExploration, admittedSelectionFromLocation, QUICK_OPERATIONS, initialSelection } from './state.ts';
@@ -21,7 +21,8 @@ import { encodeSelectionQuery, isNonSensitiveView } from '../shared/navigation.t
 import { useTheme } from './theme.ts';
 import type { PresentationSelection, PresentationDelivery } from '../shared/presentation.ts';
 import { connectPresentationPage, LatestNavigation, leaveRevokedChannelRoute, readChannelBootProof, resolvePresentation, type NavigationRequest, type ResolvedPresentation } from './presentation.ts';
-import {ChannelStatusBanner,InteractionStatus} from './components/InteractionStatus.tsx';
+import {ChannelStatusBanner,describeChannelNotice,InteractionStatus} from './components/InteractionStatus.tsx';
+import {FullLoginDialog} from './components/FullLoginDialog.tsx';
 import {InFlightSidebarPanel} from './components/InFlightSidebarPanel.tsx';
 import {parseChannelPath,type InteractionState} from '../shared/interaction.ts';
 const SemanticFlowController=lazy(()=>import('./components/flows/SemanticFlowController.tsx'));
@@ -65,6 +66,34 @@ export function shouldToggleRailKey(event:{key:string;ctrlKey:boolean;metaKey:bo
  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey)return false;
  if(event.key!=='[')return false;
  return !isEditableTarget(event.target);
+}
+
+export function AppNoticeStack({
+ interactionState,
+ takeoverBusy=false,
+ takeover,
+ leaveChannel,
+ error='',
+ linkBusy=false,
+ linkError='',
+}:{
+ interactionState:InteractionState;
+ takeoverBusy?:boolean;
+ takeover?:()=>Promise<void>;
+ leaveChannel?:()=>void;
+ error?:string;
+ linkBusy?:boolean;
+ linkError?:string;
+}){
+ const hasNotice=!!describeChannelNotice(interactionState)||!!error||!!linkBusy||!!linkError;
+ return <div className={'app-notice-stack'+(hasNotice?' has-notices':'')} role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions text">
+  <ChannelStatusBanner state={interactionState} busy={takeoverBusy} takeover={takeover} leaveChannel={leaveChannel}/>
+  {error&&<p role="status" className="app-notice-item refresh-warning">{error}</p>}
+  {(linkBusy||linkError)&&<div className="app-notice-item link-status-notice">
+   {linkBusy&&<p role="status">Resolving admitted destination…</p>}
+   {linkError&&<p role="alert" className="warning">{linkError}</p>}
+  </div>}
+ </div>;
 }
 
 export function ScopedPresentationBadge({onSignIn}:{onSignIn:()=>void}){
@@ -464,15 +493,16 @@ export default function App(){
   ? (snapshot?.workspaces.find(w=>w.id===interactionState.workspaceId)?.slug??interactionState.workspaceId)
   : workspace?.slug;
  const layoutMode=layoutModeFor(effectiveSelection);const railCollapsed=railCollapsedForMode(layoutMode,railPref);
- if(!session||!session.authenticated)return <div className="login-page"><Backdrop/><div className="login-panel hud-panel"><Brand/><h1>{session?.setupRequired?'Create your local account':'Sign in'}</h1>{sessionError&&<p role="alert" className="warning">{sessionError}</p>}{error&&<p role="alert" className="warning">{error}</p>}{!session&&!sessionError?<div className="skeleton">Connecting to local service…</div>:session?.setupRequired?<p>Use the local account CLI to create your account, then reload. Account state belongs only to this GUI.</p>:session&&<form onSubmit={async e=>{e.preventDefault();setLoginBusy(true);setError('');try{const result=await api.login(username,password);setPassword('');setSession(result);}catch{setError('Sign-in failed. Check your local username and password.');}finally{setLoginBusy(false);}}}><label>Username<input autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label><button className="primary" disabled={loginBusy}>{loginBusy?'Signing in…':'Sign in'}</button></form>}<p className="muted">Local authenticated observation. Workspace and toolkit data are read-only.</p></div></div>;
+ if(!session||!session.authenticated)return <div className="login-page"><Backdrop/><div className="login-panel hud-panel"><Brand/><h1>{session?.setupRequired?'Create your local account':'Sign in'}</h1><div className={'login-error-slot'+(sessionError||error?' is-active':'')} aria-live="assertive" aria-atomic="true">{sessionError&&<p role="alert" className="warning">{sessionError}</p>}{error&&<p role="alert" className="warning">{error}</p>}</div>{!session&&!sessionError?<div className="skeleton">Connecting to local service…</div>:session?.setupRequired?<p>Use the local account CLI to create your account, then reload. Account state belongs only to this GUI.</p>:session&&<form onSubmit={async e=>{e.preventDefault();setLoginBusy(true);setError('');try{const result=await api.login(username,password);setPassword('');setSession(result);}catch{setError('Sign-in failed. Check your local username and password.');}finally{setLoginBusy(false);}}}><label>Username<input autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label><button className="primary" disabled={loginBusy}>{loginBusy?'Signing in…':'Sign in'}</button></form>}<p className="muted">Local authenticated observation. Workspace and toolkit data are read-only.</p></div></div>;
  const bodyClasses=['app-body',selectedView?'workspace-layout':'dashboard-layout',layoutMode==='focused'?'is-focused':'is-operational',selectedView&&railCollapsed?'is-rail-collapsed':''].filter(Boolean).join(' ');
  return <LiveRefresh value={live}><WorkspaceInvalidationContext value={invalidationBus}><div className="application"><a className="skip-link" href="#main" onClick={e=>{e.preventDefault();main.current?.focus();}}>Skip to content</a><Backdrop/><header className="app-header"><Brand/>{selectedView&&<button type="button" className="icon-button header-rail-toggle" aria-expanded={!railCollapsed} aria-label={railCollapsed?'Expand navigation rail':'Collapse navigation rail'} title={(railCollapsed?'Expand':'Collapse')+' navigation rail ([)'} onClick={toggleRail}>{railCollapsed?<PanelLeftOpen size={16} aria-hidden="true"/>:<PanelLeftClose size={16} aria-hidden="true"/>}</button>}<nav aria-label="Primary navigation"><a href={headerLinkHref(effectiveSelection,'dashboard')} data-requires-full-auth={isScopedPresentation?'true':undefined} title={isScopedPresentation?'Sign in for Full Console to view Dashboard':undefined} onClick={e=>{if(!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();if(isScopedPresentation)openFullLogin();else navigate({view:'dashboard'});}}} aria-current={!selectedView?'page':undefined}><LayoutDashboard size={17} aria-hidden="true"/> Dashboard</a><a href={headerLinkHref(effectiveSelection,'workspace')} onClick={e=>{if(!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();navigate({view:'workspace'});}}} aria-current={selectedView?'page':undefined}><FolderOpen size={17} aria-hidden="true"/> Workspace</a></nav><div className="header-actions">{isScopedPresentation&&<ScopedPresentationBadge onSignIn={openFullLogin}/>}<LiveIndicator capturedAt={snapshot?.capturedAt} failed={!!error} live={live} inFlight={inFlight} toggle={()=>{setLive(value=>!value);setLoading(false)}} refresh={()=>{setLoading(true);refreshLoop.current?.refresh()}}/><InteractionStatus state={interactionState} workspaceName={interactionWorkspaceName} scopedPresentation={isScopedPresentation} approve={async(ref,approved)=>{if(!page.current)throw Error();await page.current.approve(ref,approved);}} detach={async()=>{if(!page.current)throw Error();await page.current.detach();}} takeover={handleTakeover} leaveChannel={handleLeaveChannel} onRequireFullSignIn={openFullLogin}/><ThemeToggle/><div className="account-group" role="group" aria-label="Account">{session.username&&<span className="header-user">{session.username}</span>}<button className="icon-button" aria-label="Sign out" onClick={async()=>{navigation.cancel('AUTH_REQUIRED');setShowFullLogin(false);await api.logout();resetToRootRoute();setSession({authenticated:false,setupRequired:false});setSnapshot(null);setViewer(null);}}><LogOut size={16} aria-hidden="true"/></button></div></div></header>
   <div className={bodyClasses}>
    {selectedView&&<WorkspaceConsole workspaces={snapshot?.workspaces} workspace={workspace} selection={effectiveSelection} collapsed={railCollapsed} onToggleCollapse={toggleRail} navigate={navigate} scopedPresentation={isScopedPresentation} scopedWorkspaceId={scopedWorkspaceId} onRequireFullSignIn={openFullLogin}/>}
-   <main ref={main} id="main" tabIndex={-1} className="main-content" aria-busy={!ready||loading||linkBusy}><ChannelStatusBanner state={interactionState} busy={takeoverBusy} takeover={handleTakeover} leaveChannel={handleLeaveChannel}/>{(linkBusy||linkError)&&<div style={{position:'fixed',right:16,bottom:16,maxWidth:'min(460px, calc(100vw - 32px))',padding:'10px 14px',background:'var(--surface)',border:'1px solid var(--border)',borderRadius:6,zIndex:'var(--layer-viewer)'}}>{linkBusy&&<p role="status">Resolving admitted destination…</p>}{linkError&&<p role="alert" className="warning">{linkError}</p>}</div>}{error&&<p role="status" className="refresh-warning">{error}</p>}{!snapshot||!canRender?<div className="content-loading skeleton"><h1>Reading selected observations…</h1></div>:selectedView?<Workspace workspace={workspace} selection={effectiveSelection} navigate={navigate} onRead={read} refresh={snapshot.revision} presentationRevision={presentationRevision} scopedPresentation={isScopedPresentation} onRequireFullSignIn={openFullLogin}/>:<Dashboard snapshot={snapshot} navigate={navigate} onRead={read}/>}</main>
+   <main ref={main} id="main" tabIndex={-1} className="main-content" aria-busy={!ready||loading||linkBusy}>{!snapshot||!canRender?<div className="content-loading skeleton"><h1>Reading selected observations…</h1></div>:selectedView?<Workspace workspace={workspace} selection={effectiveSelection} navigate={navigate} onRead={read} refresh={snapshot.revision} presentationRevision={presentationRevision} scopedPresentation={isScopedPresentation} onRequireFullSignIn={openFullLogin}/>:<Dashboard snapshot={snapshot} navigate={navigate} onRead={read}/>}</main>
    {layoutMode==='operational'&&<OperationalSidebar scope={selectedView?'workspace':'dashboard'} workspaces={snapshot?.workspaces??[]} workspace={workspace} refresh={snapshot?.revision??''} navigate={navigate} scopedPresentation={isScopedPresentation}/>}
   </div>
+  <AppNoticeStack interactionState={interactionState} takeoverBusy={takeoverBusy} takeover={handleTakeover} leaveChannel={handleLeaveChannel} error={error} linkBusy={linkBusy} linkError={linkError}/>
   {viewer&&<div className="global-viewer-container"><ReadOnlyViewer target={{...viewer,workspaceId:viewer.workspaceId??(effectiveSelection.workspaceId||undefined)}} scopedPresentation={isScopedPresentation} onRequireFullSignIn={openFullLogin} onClose={closeViewer}/></div>}
-  {showFullLogin&&isScopedPresentation&&<div className="full-login-backdrop" role="presentation" onClick={e=>{if(e.target===e.currentTarget&&!loginBusy)setShowFullLogin(false);}} onKeyDown={e=>{if(e.key==='Escape'&&!loginBusy)setShowFullLogin(false);}}><div className="login-panel hud-panel full-login-modal" role="dialog" aria-modal="true" aria-labelledby="full-login-title"><header className="full-login-head"><h2 id="full-login-title">Sign in for Full Console</h2><button type="button" className="icon-button" aria-label="Close sign in" disabled={loginBusy} onClick={()=>setShowFullLogin(false)}><X size={16} aria-hidden="true"/></button></header><p className="muted">Upgrade this tab from Scoped Presentation to your full local session. Your current workspace destination is preserved.</p>{fullLoginError&&<p role="alert" className="warning">{fullLoginError}</p>}<form onSubmit={async e=>{e.preventDefault();setLoginBusy(true);setFullLoginError('');try{const result=await api.login(username,password);setPassword('');setSession(result);setShowFullLogin(false);}catch{setFullLoginError('Sign-in failed. Check your local username and password.');}finally{setLoginBusy(false);}}}><label>Username<input autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label><div className="full-login-actions"><button type="button" disabled={loginBusy} onClick={()=>setShowFullLogin(false)}>Stay in Scoped Presentation</button><button className="primary" disabled={loginBusy}>{loginBusy?'Signing in…':'Sign in'}</button></div></form></div></div>}
+  {isScopedPresentation&&<FullLoginDialog open={showFullLogin} username={username} password={password} busy={loginBusy} error={fullLoginError} onUsernameChange={setUsername} onPasswordChange={setPassword} onClose={()=>setShowFullLogin(false)} onSubmit={async()=>{setLoginBusy(true);setFullLoginError('');try{const result=await api.login(username,password);setPassword('');setSession(result);setShowFullLogin(false);}catch{setFullLoginError('Sign-in failed. Check your local username and password.');}finally{setLoginBusy(false);}}}/>}
  </div></WorkspaceInvalidationContext></LiveRefresh>;
 }
