@@ -10,6 +10,7 @@ import {
   buildSpecLifecycles,
   buildWorkspaceAttention,
   countBlockingOpenQuestions,
+  formatBindingSummary,
   readPlanExecutionStatus,
   readPlanExecutionStatusWith,
   validatePlanExecutionStatus,
@@ -520,7 +521,7 @@ test('buildTimelines populates rich TimelineTask metadata, reviews, acceptance, 
   assert.deepEqual(second.dependsOn, ['task-1']);
   assert.equal(second.acceptanceStatus, 'in-progress');
   assert.equal(second.executionBinding?.executionId, 'exec-2');
-  assert.match(second.bindingSummary ?? '', /active · work-bundle-gui · gui-backend/);
+  assert.equal(second.bindingSummary, 'Active · work-bundle-gui · gui-backend · checkout present');
 });
 
 test('WorkspaceWatcher debounces burst edits, ref-counts subscribers, rejects symlinks, and ignores credentials', async () => {
@@ -1265,4 +1266,331 @@ test('buildTimelines resolves alias-free accepted-task-result-v4 nested identity
 
   assert.equal(resV2!.acceptedResult?.productSha256, '2'.repeat(64));
   assert.equal(resV2!.elapsedEstimate?.state, 'unavailable');
+});
+
+test('live orch.py plan-execution-status matches countBlockingOpenQuestions on mixed-case union dedup', async () => {
+  const toolkit = await toolkitRoot();
+  if (!existsSync(join(toolkit, PLAN_EXECUTION_STATUS_SCHEMA))) return;
+
+  const f = await createTaskPlanIntegrationFixture();
+  try {
+    const specData: Record<string, unknown> = {
+      ...specification('spec-oq-parity'),
+      status: 'draft',
+      context: {
+        questions: [
+          { id: 'OQ-MIXED-1', blocking: true, uncertainty: 'Root blocking question' },
+          { id: 'OQ-DUP-ROOT', blocking: true, uncertainty: 'Duplicated in open_questions with lowercase ID' },
+          { id: 'OQ-RESOLVED', blocking: true, status: 'resolved', resolution: 'Settled' },
+          { id: 'OQ-NONBLOCK', blocking: false, uncertainty: 'Non-blocking note' },
+        ],
+      },
+      open_questions: [
+        { id: 'oq-dup-root', blocking: true, uncertainty: 'Lowercase duplicate of root context question' },
+        { id: 'OQ-LEGACY-OPEN', uncertainty: 'Omitted blocking defaults to blocking' },
+      ],
+      business_flow: {
+        nodes: [
+          {
+            id: 'bf-oq',
+            context: {
+              questions: [
+                { id: 'oq-mixed-1', blocking: true, uncertainty: 'Lowercase duplicate in business_flow' },
+                { id: 'OQ-FLOW-1', blocking: true, uncertainty: 'Unique business_flow blocking question' },
+              ],
+            },
+          },
+        ],
+      },
+      implementation_flow: {
+        nodes: [
+          {
+            id: 'if-oq',
+            context: {
+              questions: [
+                { id: 'OQ-FLOW-1', blocking: true, uncertainty: 'Duplicate across flows' },
+                { id: 'oq-flow-2', blocking: true, uncertainty: 'Unique implementation_flow blocking question' },
+              ],
+            },
+          },
+        ],
+      },
+    };
+
+    // Unique unresolved blocking IDs: OQ-MIXED-1, OQ-DUP-ROOT, OQ-LEGACY-OPEN, OQ-FLOW-1, OQ-FLOW-2 => 5
+    const localCount = countBlockingOpenQuestions(specData);
+    assert.equal(localCount, 5);
+
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/spec/active/spec-oq-parity.spec.yaml'),
+      specData,
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-oq-parity.plan.yaml'),
+      plan('plan-oq-parity', 'spec-oq-parity'),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-oq-parity/phase-1.phase.yaml'),
+      phase('phase-1', 'plan-oq-parity', 1, ['task-1']),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-oq-parity/phase-1/task-1.task.yaml'),
+      task('task-1', 'plan-oq-parity', 'phase-1', 1),
+    );
+
+    const status = await readPlanExecutionStatus({
+      toolkit: f.toolkit,
+      workspaceRoot: f.workspace,
+      configRoot: f.config,
+      workspaceId: f.workspaceId,
+    });
+    assert.equal(status.state, 'available');
+    const livePlan = status.plans.find(p => p.planId === 'plan-oq-parity');
+    assert.ok(livePlan, 'expected live plan-oq-parity in plan-execution-status');
+    assert.equal(livePlan.blockingOpenQuestions, localCount);
+    assert.equal(livePlan.lifecycleStage, 'blocked');
+
+    const specArt = { ...artifact('specification', 'spec-oq-parity', specData), status: 'draft' };
+    const lifecycles = buildSpecLifecycles([specArt], [], { executionStatus: status });
+    assert.equal(lifecycles[0]?.blockingOpenQuestions, 5);
+    assert.equal(lifecycles[0]?.stage, 'blocked');
+  } finally {
+    await f.clean();
+  }
+});
+
+test('buildSpecLifecycles trusts non-superseded statusPlan.blockingOpenQuestions directly and preserves superseded fallback', () => {
+  const specActive = {
+    ...artifact('specification', 'spec-trust', {
+      status: 'verified',
+      last_updated: '2026-12-14',
+      context: {
+        questions: [
+          { id: 'OQ-1', blocking: true },
+          { id: 'OQ-2', blocking: true },
+          { id: 'OQ-3', blocking: true },
+        ],
+      },
+    }),
+    status: 'verified',
+  };
+  const specSupersededPlan = {
+    ...artifact('specification', 'spec-sup-plan', {
+      status: 'draft',
+      last_updated: '2026-12-14',
+      context: {
+        questions: [
+          { id: 'OQ-A', blocking: true },
+          { id: 'OQ-B', blocking: true },
+        ],
+      },
+    }),
+    status: 'draft',
+  };
+
+  const executionStatus: PlanExecutionStatusSnapshot = {
+    state: 'available',
+    observedAt: '2026-12-14T06:00:00Z',
+    plans: [
+      {
+        planId: 'plan-trust',
+        state: 'active',
+        planStatus: 'verified',
+        sourceSpecId: 'spec-trust',
+        specStatus: 'verified',
+        specState: 'active',
+        lifecycleStage: 'executing',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 2, planned: 1, inProgress: 1, completed: 0, blocked: 0, accepted: 0 },
+        activePhaseId: 'phase-1',
+        activeTaskId: 'task-1',
+        bindings: [],
+        amendmentDivergence: false,
+      },
+      {
+        planId: 'plan-superseded',
+        state: 'archived',
+        planStatus: 'superseded',
+        sourceSpecId: 'spec-sup-plan',
+        specStatus: 'draft',
+        specState: 'active',
+        lifecycleStage: 'archived',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 1, planned: 1, inProgress: 0, completed: 0, blocked: 0, accepted: 0 },
+        activePhaseId: null,
+        activeTaskId: null,
+        bindings: [],
+        amendmentDivergence: null,
+      },
+    ],
+    diagnostics: [],
+  };
+
+  const lifecycles = buildSpecLifecycles([specActive, specSupersededPlan], [], {
+    executionStatus,
+    blockingQuestionsByPath: new Map([
+      [specActive.path, 3],
+      [specSupersededPlan.path, 2],
+    ]),
+  });
+  const byId = new Map(lifecycles.map(s => [s.specificationId, s]));
+
+  // Active plan trusts statusPlan.blockingOpenQuestions (0) without Math.max inflation from baseBlocking (3)
+  assert.equal(byId.get('spec-trust')?.blockingOpenQuestions, 0);
+  assert.equal(byId.get('spec-trust')?.stage, 'executing');
+
+  // Superseded plan falls back to baseBlocking (2) on the active spec
+  assert.equal(byId.get('spec-sup-plan')?.blockingOpenQuestions, 2);
+  assert.equal(byId.get('spec-sup-plan')?.stage, 'blocked');
+});
+
+test('buildWorkspaceAttention emits natural singular/plural attention reasons with zero (s) phrasing', () => {
+  const base = {
+    family: 'specification' as const,
+    specStatus: 'draft',
+    specLifecycle: 'active',
+    planId: 'plan-1',
+    planStatus: 'verified',
+    activePhaseId: null,
+    activeTaskId: null,
+    blockedTaskIds: [],
+    reviewTaskIds: [],
+    bindings: [],
+    activeOwner: null,
+    amendmentDivergence: false,
+    lastUpdated: '2026-12-14',
+    source: 'execution-status' as const,
+  };
+
+  const attention = buildWorkspaceAttention({
+    basis: 'detail',
+    lifecycles: [
+      {
+        ...base,
+        specificationId: 'spec-1q-1b',
+        specificationPath: 'spec/1q-1b',
+        title: '1Q 1B',
+        stage: 'blocked',
+        blockingOpenQuestions: 1,
+        stageCounts: { total: 2, planned: 1, inProgress: 0, completed: 0, blocked: 1, accepted: 0 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-2q-3b',
+        specificationPath: 'spec/2q-3b',
+        title: '2Q 3B',
+        stage: 'blocked',
+        blockingOpenQuestions: 2,
+        stageCounts: { total: 4, planned: 1, inProgress: 0, completed: 0, blocked: 3, accepted: 0 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-1q',
+        specificationPath: 'spec/1q',
+        title: '1Q',
+        stage: 'blocked',
+        blockingOpenQuestions: 1,
+        stageCounts: { total: 1, planned: 1, inProgress: 0, completed: 0, blocked: 0, accepted: 0 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-2q',
+        specificationPath: 'spec/2q',
+        title: '2Q',
+        stage: 'blocked',
+        blockingOpenQuestions: 2,
+        stageCounts: { total: 1, planned: 1, inProgress: 0, completed: 0, blocked: 0, accepted: 0 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-1b',
+        specificationPath: 'spec/1b',
+        title: '1B',
+        stage: 'blocked',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 2, planned: 1, inProgress: 0, completed: 0, blocked: 1, accepted: 0 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-2b',
+        specificationPath: 'spec/2b',
+        title: '2B',
+        stage: 'blocked',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 2, planned: 0, inProgress: 0, completed: 0, blocked: 2, accepted: 0 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-1rev',
+        specificationPath: 'spec/1rev',
+        title: '1Rev',
+        stage: 'reviewing',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 2, planned: 0, inProgress: 0, completed: 1, blocked: 0, accepted: 1 },
+      },
+      {
+        ...base,
+        specificationId: 'spec-2rev',
+        specificationPath: 'spec/2rev',
+        title: '2Rev',
+        stage: 'reviewing',
+        blockingOpenQuestions: 0,
+        stageCounts: { total: 2, planned: 0, inProgress: 0, completed: 2, blocked: 0, accepted: 0 },
+      },
+    ],
+  });
+
+  const reasonById = new Map(attention.items.map(i => [i.id, i.reason]));
+  assert.equal(reasonById.get('spec-1q-1b'), '1 blocking open question and 1 blocked task');
+  assert.equal(reasonById.get('spec-2q-3b'), '2 blocking open questions and 3 blocked tasks');
+  assert.equal(reasonById.get('spec-1q'), '1 blocking open question');
+  assert.equal(reasonById.get('spec-2q'), '2 blocking open questions');
+  assert.equal(reasonById.get('spec-1b'), '1 blocked task');
+  assert.equal(reasonById.get('spec-2b'), '2 blocked tasks');
+  assert.equal(reasonById.get('spec-1rev'), '1 task awaiting review/acceptance');
+  assert.equal(reasonById.get('spec-2rev'), '2 tasks awaiting review/acceptance');
+  for (const item of attention.items) {
+    assert.equal(item.reason.includes('(s)'), false, `unexpected (s) in ${item.reason}`);
+  }
+});
+
+test('formatBindingSummary humanizes ownershipState, checkout presence, and lifecycle status', () => {
+  assert.equal(formatBindingSummary(null), null);
+  assert.equal(formatBindingSummary(undefined), null);
+  assert.equal(
+    formatBindingSummary({
+      taskId: 'task-1',
+      executionId: 'exec-1',
+      repositoryId: 'work-bundle-gui',
+      ownershipState: 'active',
+      currentOwner: 'gui-backend',
+      checkoutPresence: 'present',
+      lifecycleStatus: 'active',
+    }),
+    'Active · work-bundle-gui · gui-backend · checkout present',
+  );
+  assert.equal(
+    formatBindingSummary({
+      taskId: 'task-2',
+      executionId: 'exec-2',
+      repositoryId: 'work-bundle-main',
+      ownershipState: 'repair_owned',
+      currentOwner: 'worker-repair',
+      checkoutPresence: 'missing',
+      lifecycleStatus: 'retired',
+    }),
+    'Repair owned · work-bundle-main · worker-repair · checkout missing · retired',
+  );
+  assert.equal(
+    formatBindingSummary({
+      taskId: 'task-3',
+      executionId: 'exec-3',
+      repositoryId: 'work-bundle-gui',
+      ownershipState: 'rereview_owned',
+      currentOwner: null,
+      checkoutPresence: 'unknown',
+      lifecycleStatus: 'integrated',
+    }),
+    'Rereview owned · work-bundle-gui · integrated',
+  );
 });

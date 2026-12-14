@@ -16,7 +16,7 @@ import { installationStateRoot,stateRootFromModule,userDataRoot,windowsDataRoot 
 import { runtimeHandleSchema, runtimeIdentitySchema } from '../shared/runtime.ts';
 import { runRuntimeCli } from '../server/runtime-cli.ts';
 
-const source=resolve('.');const scratch=process.platform==='win32'?privateFixtureDirectory('runtime-'):resolve(source,'../.work-bundle/runtime/gui-on-demand-runtime/runtime-tests');if(process.platform==='win32')after(()=>rmSync(scratch,{recursive:true,force:true}));mkdirSync(scratch,{recursive:true,mode:0o700});writeFileSync(join(scratch,'package.json'),JSON.stringify({type:'module'}));
+const source=resolve('.');const scratch=privateFixtureDirectory('runtime-');after(()=>rmSync(scratch,{recursive:true,force:true}));writeFileSync(join(scratch,'package.json'),JSON.stringify({type:'module'}));
 const compiled=mkdtempSync(join(scratch,'compiled-'));symlinkSync(join(source,'node_modules'),join(compiled,'node_modules'),process.platform==='win32'?'junction':'dir');const entry=join(compiled,'lib/server/index.js');const cli=join(compiled,'lib/server/runtime-cli.js');
 await build({entryPoints:[resolve('server/index.ts'),resolve('server/runtime-cli.ts')],outdir:join(compiled,'lib/server'),bundle:true,packages:'external',platform:'node',format:'esm',target:'node24',logLevel:'silent'});
 copyFileSync(resolve('server/windows-private-state.ps1'),join(compiled,'lib/server/windows-private-state.ps1'));

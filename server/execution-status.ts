@@ -339,14 +339,26 @@ export function countBlockingOpenQuestions(data: Record<string, unknown> | undef
   return count;
 }
 
+function humanizeToken(value: string): string {
+  const words = value.replace(/[_-]+/g, ' ').trim();
+  if (!words) return value;
+  return words.charAt(0).toUpperCase() + words.slice(1).toLowerCase();
+}
+
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 export function formatBindingSummary(binding: TaskExecutionBinding | null | undefined): string | null {
   if (!binding) return null;
-  const parts: string[] = [binding.ownershipState];
+  const parts: string[] = [humanizeToken(binding.ownershipState)];
   if (binding.repositoryId) parts.push(binding.repositoryId);
   if (binding.currentOwner) parts.push(binding.currentOwner);
-  if (binding.checkoutPresence !== 'unknown') parts.push(`checkout:${binding.checkoutPresence}`);
+  if (binding.checkoutPresence !== 'unknown') {
+    parts.push(`checkout ${binding.checkoutPresence.replace(/[_-]+/g, ' ').trim().toLowerCase()}`);
+  }
   if (binding.lifecycleStatus !== 'unknown' && binding.lifecycleStatus !== 'active') {
-    parts.push(binding.lifecycleStatus);
+    parts.push(binding.lifecycleStatus.replace(/[_-]+/g, ' ').trim().toLowerCase());
   }
   return parts.join(' · ');
 }
@@ -617,7 +629,9 @@ export function buildSpecLifecycles(
         blockedTaskIds,
         reviewTaskIds,
         stageCounts: { ...statusPlan.stageCounts },
-        blockingOpenQuestions: Math.max(baseBlocking, statusPlan.blockingOpenQuestions),
+        blockingOpenQuestions: isSupersededStatus(statusPlan.planStatus)
+          ? baseBlocking
+          : statusPlan.blockingOpenQuestions,
         bindings: statusPlan.bindings,
         activeOwner: activeOwnerFromBindings(statusPlan.bindings) ?? activeOwnerFromTaskStates(statusPlan),
         amendmentDivergence: statusPlan.amendmentDivergence,
@@ -914,17 +928,17 @@ export function buildSpecLifecycles(
 
 function attentionReason(summary: SpecLifecycleSummary): string {
   if (summary.blockingOpenQuestions > 0 && summary.stageCounts.blocked > 0) {
-    return `${summary.blockingOpenQuestions} blocking open question(s) and ${summary.stageCounts.blocked} blocked task(s)`;
+    return `${pluralize(summary.blockingOpenQuestions, 'blocking open question')} and ${pluralize(summary.stageCounts.blocked, 'blocked task')}`;
   }
   if (summary.blockingOpenQuestions > 0) {
-    return `${summary.blockingOpenQuestions} blocking open question(s)`;
+    return pluralize(summary.blockingOpenQuestions, 'blocking open question');
   }
   if (summary.stageCounts.blocked > 0) {
-    return `${summary.stageCounts.blocked} blocked task(s)`;
+    return pluralize(summary.stageCounts.blocked, 'blocked task');
   }
   if (summary.stage === 'reviewing') {
     return summary.stageCounts.completed > 0
-      ? `${summary.stageCounts.completed} task(s) awaiting review/acceptance`
+      ? `${pluralize(summary.stageCounts.completed, 'task')} awaiting review/acceptance`
       : 'Implementation review in progress';
   }
   if (summary.stage === 'executing') {
