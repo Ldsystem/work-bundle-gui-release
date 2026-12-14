@@ -591,7 +591,7 @@ const QUESTION_BUCKET_ORDER: readonly QuestionBucket[] = ['blocking', 'open', 'r
 
 function classifyQuestion(q: Record<string, unknown>): QuestionBucket {
   if (isQuestionResolved(q)) return 'resolved';
-  return q.blocking === true ? 'blocking' : 'open';
+  return q.blocking !== false ? 'blocking' : 'open';
 }
 
 function collectQuestionNodeLinks(specIndex: SpecAttributeIndex | null, qId: string): NodeLinkSummary[] {

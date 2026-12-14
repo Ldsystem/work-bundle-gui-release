@@ -12,7 +12,15 @@ import {formatBytes,keyed,remoteMarkerSummary} from '../../dashboard.ts';
 import {formatTimestamp} from '../../format.ts';
 import {useRemoteInvalidation} from '../../refresh.tsx';
 import {formatCount,shortDate,statusTone} from '../dashboard/display.ts';
+import {formatFieldLabel} from '../StructuredYamlView.tsx';
 import {Badge,Chip} from '../viz/Badge.tsx';
+
+const RESOURCE_KIND_LABELS:Record<string,string>={
+ temp_file:'Temporary file',
+ job_dir:'Job directory',
+ mirror:'Mirror',
+};
+const formatResourceKind=(kind:string)=>RESOURCE_KIND_LABELS[kind]??formatFieldLabel(kind);
 import {Clip} from '../viz/Clip.tsx';
 import {Copyable} from '../viz/Copy.tsx';
 import {HudPanel} from '../viz/HudPanel.tsx';
@@ -121,16 +129,18 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
     <h1>Remote execution</h1>
     <p className="remote-subtitle">
      <Copyable value={workspace.id} className="mono"/>
-     <span> · Read-only local ledger for this workspace&apos;s repositories. No live SSH calls are executed.</span>
+     <span> · Workspace remote-execution ledger.</span>
     </p>
    </div>
    <div className="panel-aside-line">
     <Badge tone="muted">Last-recorded local state</Badge>
-    {loading&&<span className="muted mono" role="status">Refreshing…</span>}
+    <span className="remote-refresh-slot muted mono" role="status" aria-live="polite">{loading?'Refreshing…':''}</span>
    </div>
   </div>
 
-  {error&&<p className="warning" role="alert">{error}</p>}
+  <div className="status-slot" aria-live="polite">
+   {error&&<p className="warning" role="alert">{error}</p>}
+  </div>
 
   <dl className="kpi-strip kpi-4" aria-label="Workspace remote resource summary">
    <KpiTile
@@ -265,7 +275,12 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
           {remote?.lastSyncedAt||remote?.candidateDigest?(
            <div className="cell-stack mono">
             {remote.lastSyncedAt?<time dateTime={remote.lastSyncedAt} title={formatTimestamp(remote.lastSyncedAt)}>{shortDate(remote.lastSyncedAt)}</time>:<span className="muted">Never</span>}
-            {remote.candidateDigest&&<Clip text={remote.candidateDigest.slice(0,12)} className="cell-sub muted"/>}
+            {remote.candidateDigest&&(
+             <details className="remote-disclosure">
+              <summary>Digest</summary>
+              <code className="cell-sub muted mono">{remote.candidateDigest.slice(0,12)}</code>
+             </details>
+            )}
            </div>
           ):(
            <span className="muted">Not synced</span>
@@ -370,7 +385,7 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
      </table>
     </div>
    )}
-   <p className="panel-foot">Job command arguments and log tails are strictly withheld from GUI projections.</p>
+   <p className="panel-foot">Command arguments and log contents are omitted.</p>
   </HudPanel>
 
   <HudPanel
@@ -449,7 +464,7 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
          </colgroup>
          <thead>
           <tr>
-           <th scope="col">File (state-relative)</th>
+           <th scope="col">File</th>
            <th scope="col">Kind</th>
            <th scope="col">Machine</th>
            <th scope="col">Size</th>
@@ -459,9 +474,14 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
          <tbody>
           {keyed(tempFiles,t=>t.tempId).map(({key,item:t})=><tr key={key}>
            <td>
-            <div className="cell-stack mono">
-             <Clip text={t.basename}/>
-             <Clip text={t.stateRelPath} className="cell-sub muted"/>
+            <div className="cell-stack">
+             <Clip text={t.basename} className="mono"/>
+             {t.stateRelPath&&(
+              <details className="remote-disclosure">
+               <summary>Relative path</summary>
+               <code className="cell-sub muted mono">{t.stateRelPath}</code>
+              </details>
+             )}
             </div>
            </td>
            <td><Chip mono>{t.kind}</Chip></td>
@@ -477,12 +497,17 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
        <div className="remote-subpanel">
         <h3>Pending cleanup tombstones</h3>
         <ul className="remote-compact-list">
-         {keyed(pendingCleanups,p=>p.tombstoneId).map(({key,item:p})=><li key={key} className="mono">
-          <Chip mono>{p.resourceKind}</Chip>
-          <span>{p.resourceId}</span>
-          {p.stateRelPath&&<Clip text={p.stateRelPath} className="muted"/>}
-          <span className="muted">{p.machineId} · {p.attempts} {p.attempts===1?'attempt':'attempts'}</span>
+         {keyed(pendingCleanups,p=>p.tombstoneId).map(({key,item:p})=><li key={key}>
+          <Chip>{formatResourceKind(p.resourceKind)}</Chip>
+          <span className="mono">{p.resourceId}</span>
+          <span className="muted mono">{p.machineId} · {p.attempts} {p.attempts===1?'attempt':'attempts'}</span>
           <Badge tone={p.state==='pending'?'amber':'green'}>{p.state}</Badge>
+          {p.stateRelPath&&(
+           <details className="remote-disclosure is-inline">
+            <summary>Relative path</summary>
+            <code className="muted mono">{p.stateRelPath}</code>
+           </details>
+          )}
          </li>)}
         </ul>
        </div>
@@ -503,16 +528,14 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
     ):(
      <div className="bounded-list table-scroll">
       <table className="data-table remote-conn-table">
-       <caption className="sr-only">Tracked ControlMaster connections (opaque hashed identifiers only)</caption>
+       <caption className="sr-only">Tracked ControlMaster connections</caption>
        <colgroup>
-        <col className="c-conn"/>
         <col className="c-machine"/>
         <col className="c-state"/>
         <col className="c-used"/>
        </colgroup>
        <thead>
         <tr>
-         <th scope="col">Connection ID</th>
          <th scope="col">Machine / alias</th>
          <th scope="col">State</th>
          <th scope="col">Last used</th>
@@ -520,11 +543,14 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
        </thead>
        <tbody>
         {keyed(connections,c=>c.connId).map(({key,item:c})=><tr key={key}>
-         <td className="mono"><Clip text={c.connId}/></td>
          <td>
           <div className="cell-stack mono">
            <span>{c.machineId}</span>
            <span className="cell-sub muted">{c.sshAlias}</span>
+           <details className="remote-disclosure">
+            <summary>Connection ID</summary>
+            <code className="cell-sub muted mono">{c.connId}</code>
+           </details>
           </div>
          </td>
          <td><Badge tone={statusTone(c.state)} dot>{c.state}</Badge></td>
@@ -534,7 +560,7 @@ export function RemoteView({workspace,refresh,initialData}:RemoteViewProps){
       </table>
      </div>
     )}
-    <p className="panel-foot">Socket file paths are withheld; opaque connection hashes identify tracked multiplexers.</p>
+    <p className="panel-foot">Socket paths are omitted.</p>
    </HudPanel>
   </div>
  </div>;

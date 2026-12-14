@@ -1716,60 +1716,6 @@
   border-top: 1px dashed var(--border-soft);
 }
 
-/* ---------- Overview Section Jump Grid ---------- */
-.spec-overview-jump-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 10px;
-}
-.spec-jump-card {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--dur-fast), background var(--dur-fast);
-}
-.spec-jump-card:hover {
-  background: var(--raised);
-  border-color: color-mix(in oklab, var(--accent) 52%, var(--border));
-}
-.spec-jump-card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.spec-jump-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.spec-jump-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.spec-jump-head strong {
-  font-size: 13.5px;
-  color: var(--text);
-}
-.spec-jump-body p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.4;
-}
-.spec-jump-arrow {
-  color: var(--muted);
-  flex-shrink: 0;
-}
-
 /* ---------- Requirements, Decisions & Open Questions Panels ---------- */
 .spec-panel-aside-badges {
   display: inline-flex;
@@ -2201,7 +2147,6 @@
   .scope-prose-item,
   .scope-flow-pill,
   .ka-auth-card,
-  .spec-jump-card,
   .req-card,
   .req-criteria-item,
   .decision-card,
@@ -2855,4 +2800,128 @@
   .ag-pipeline {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---------- Human-Oriented Views, Disclosures, Credentials Table & Reserved Status Slots ---------- */
+.panel-foot.warning {
+  color: var(--warning);
+}
+
+.credentials-table .c-id {
+  width: 34%;
+}
+.credentials-table .c-severity {
+  width: 16%;
+}
+.credentials-table .c-operation {
+  width: 24%;
+}
+.credentials-table .c-kind {
+  width: 26%;
+}
+table.credentials-table th:last-child,
+table.credentials-table td:last-child {
+  text-align: left;
+}
+
+.status-slot {
+  min-block-size: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12.5px;
+}
+.status-slot > p {
+  margin: 0;
+}
+.history-status-slot {
+  padding: 4px 18px;
+  min-block-size: 28px;
+}
+.history-busy-slot {
+  min-inline-size: 112px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-refresh-slot {
+  min-inline-size: 84px;
+  text-align: end;
+  font-size: 12px;
+}
+.flow-cross-links-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provenance-disclosure,
+.remote-disclosure {
+  font-size: 12px;
+  color: var(--muted);
+}
+.provenance-disclosure > summary,
+.remote-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.provenance-disclosure.is-inline,
+.remote-disclosure.is-inline {
+  display: inline-block;
+  vertical-align: middle;
+}
+.provenance-body {
+  padding: 4px 0 2px;
+}
+.remote-disclosure > code {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.rule-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--fill-soft);
+}
+.rule-detail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.kv-detail-body {
+  padding: 8px 0 4px;
+}
+.planning-link-bindings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 4px 0;
+}
+.relation-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.stage-link-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.unresolved-item {
+  align-items: flex-start;
+}
+.unresolved-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }

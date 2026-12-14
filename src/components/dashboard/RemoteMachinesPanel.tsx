@@ -107,6 +107,5 @@ export function RemoteMachinesPanel({remoteStatus}:{remoteStatus:RemoteStatusSum
     </div>
    </>
   )}
-  <p className="panel-foot">Read-only view of last-recorded local remote ledger state. No SSH connections or probes are executed by the GUI.</p>
  </HudPanel>;
 }

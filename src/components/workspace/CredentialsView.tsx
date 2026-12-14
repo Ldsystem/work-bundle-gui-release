@@ -11,6 +11,13 @@ import {KpiTile} from '../viz/KpiTile.tsx';
 /** The closed set of public index fields; anything else an index carries is never rendered. */
 export const CREDENTIAL_FIELDS=['id','severity','operation','credential_kind'] as const;
 
+const CREDENTIAL_COLUMN_META:Record<(typeof CREDENTIAL_FIELDS)[number],{colClass:string;label:string}>={
+ id:{colClass:'c-id',label:'ID'},
+ severity:{colClass:'c-severity',label:'Severity'},
+ operation:{colClass:'c-operation',label:'Operation'},
+ credential_kind:{colClass:'c-kind',label:'Credential kind'},
+};
+
 /** Renders only the exported public credential index; secret values are never part of this projection. */
 export function CredentialsView({workspace:w}:{workspace:Workspace}){
  const index=w.credentials,available=index.state!=='unavailable',fields=recordColumns(index.entries),columns=CREDENTIAL_FIELDS.filter(c=>fields.includes(c)),withheld=fields.length-columns.length;
@@ -24,13 +31,14 @@ export function CredentialsView({workspace:w}:{workspace:Workspace}){
   <HudPanel id="credential-index" title="Exported credential index" icon={KeyRound} className="credential-panel" aside={available&&index.entries.length>0&&<Badge tone="muted">{formatCount(columns.length)} fields</Badge>}>
    {!available?<div className="panel-state"><Badge tone="red" dot>Unavailable</Badge><p>{index.reason}</p></div>
     :!index.entries.length?<p className="empty">The safe index contains no entries.</p>
-    :<><div className="bounded-list table-scroll"><table className="data-table" style={{minWidth:columns.length*150}}>
+    :<><div className="bounded-list table-scroll"><table className="data-table credentials-table">
      <caption className="sr-only">Exported credential index entries</caption>
-     <thead><tr>{columns.map(c=><th key={c} scope="col"><Clip text={c}/></th>)}</tr></thead>
+     <colgroup>{columns.map(c=><col key={c} className={CREDENTIAL_COLUMN_META[c].colClass}/>)}</colgroup>
+     <thead><tr>{columns.map(c=><th key={c} scope="col"><Clip text={CREDENTIAL_COLUMN_META[c].label}/></th>)}</tr></thead>
      <tbody>{keyed(index.entries,e=>typeof e.id==='string'?e.id:columns.map(c=>observed(e[c])).join('|')).map(({key,item:entry})=><tr key={key}>
       {columns.map(c=><td key={c}>{c in entry?<Clip text={observed(entry[c])} className={typeof entry[c]==='string'?undefined:'mono'}/>:<span className="muted">Not present</span>}</td>)}
      </tr>)}</tbody>
-    </table></div>{withheld>0&&<p className="panel-foot">{withheld} undeclared {withheld===1?'field is':'fields are'} not shown; only {CREDENTIAL_FIELDS.join(', ')} are displayed.</p>}</>}
+    </table></div>{withheld>0&&<p className="panel-foot">{withheld} additional {withheld===1?'field is':'fields are'} omitted; only {CREDENTIAL_FIELDS.map(c=>CREDENTIAL_COLUMN_META[c].label).join(', ')} are shown.</p>}</>}
   </HudPanel>
  </div>;
 }

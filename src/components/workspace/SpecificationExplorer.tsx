@@ -6,10 +6,8 @@ import {
   ArrowUpRight,
   ChevronRight,
   FileText,
-  HelpCircle,
   Layers,
   Link2,
-  ListChecks,
   Network,
   ShieldAlert,
 } from 'lucide-react';
@@ -33,7 +31,7 @@ import SemanticFlowController from '../flows/SemanticFlowController.tsx';
 import {TaskPlanFlow} from '../flows/TaskPlanFlow.tsx';
 import TaskTimeline from '../TaskTimeline.tsx';
 import {SpecLifecycleBanner, lifecycleStageLabel, lifecycleStageTone} from '../SpecLifecycleBanner.tsx';
-import {StructuredValue, StructuredYamlView} from '../StructuredYamlView.tsx';
+import {StructuredValue, StructuredYamlView, formatFieldLabel} from '../StructuredYamlView.tsx';
 import {OpenQuestionsTabView, RequirementsTabView} from './SpecTabPanels.tsx';
 import {compareArtifacts} from '../../artifact-order.ts';
 import {orchestrationRoots} from '../../orchestration-roots.ts';
@@ -70,6 +68,33 @@ const lifecycleTone = (lifecycle: string | null): Tone =>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const RELATION_LABELS: Record<string, string> = {
+  source_spec_id: 'Source specification',
+  specification_id: 'Specification',
+  'stages.specification_id': 'Stage specification',
+  'stages.task_plan_id': 'Stage task plan',
+  task_plan_id: 'Task plan',
+  plan_id: 'Parent plan',
+  phase_id: 'Parent phase',
+  task_id: 'Task',
+  related_artifacts: 'Related artifact',
+  supersedes: 'Supersedes',
+  superseded_by: 'Superseded by',
+};
+
+function formatRelationLabel(field: string): string {
+  const mapped = RELATION_LABELS[field];
+  if (mapped) return mapped;
+  return field
+    .split('.')
+    .map(part => formatFieldLabel(part))
+    .join(' · ');
+}
+
+function formatArtifactFamily(kind: string): string {
+  return formatFieldLabel(kind);
 }
 
 /** Concise human-first scalar summary for artifact fact chips (never calls JSON.stringify). */
@@ -450,21 +475,28 @@ function SourceNodeLinks({
   };
   if (!Array.isArray(ids) || !ids.length) return null;
   return (
-    <div className="flow-cross-links" aria-label="Declared flow nodes" aria-busy={!!busy}>
-      {ids
-        .filter((id): id is string => typeof id === 'string')
-        .map(id => (
-          <button key={id} disabled={!source} onClick={() => void open(id)}>
-            {id}
-            {busy === id && <small>Loading…</small>}
-            {!source && <small>Exact source unavailable</small>}
-          </button>
-        ))}
-      {error && (
-        <p role="alert" className="warning">
-          {error}
-        </p>
-      )}
+    <div className="flow-cross-links-wrap">
+      <div className="flow-cross-links" aria-label="Declared flow nodes" aria-busy={!!busy}>
+        {ids
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => (
+            <button key={id} disabled={!source} onClick={() => void open(id)}>
+              {id}
+              {!source && <small>Exact source unavailable</small>}
+            </button>
+          ))}
+      </div>
+      <div className="status-slot" aria-live="polite">
+        {busy ? (
+          <span className="muted" role="status">
+            Opening {busy}…
+          </span>
+        ) : error ? (
+          <p role="alert" className="warning">
+            {error}
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -501,11 +533,10 @@ function ArtifactFacts({
         <span className="sr-only">Lifecycle location: </span>
         {a.lifecycle}
       </Chip>
-      <Chip mono>
+      <Chip>
         <span className="sr-only">Type: </span>
-        {a.artifactType}
+        {formatArtifactFamily(a.artifactType)}
       </Chip>
-      <Chip mono>schema {a.schemaVersion}</Chip>
       {a.family === 'specification' && a.schemaVersion < 2 && <Chip>Legacy specification</Chip>}
       {['specification', 'outline-specification', 'root-plan', 'phase', 'task', 'task-plan'].includes(a.family) && (
         <ArtifactRepositories ids={a.data.repository_ids} members={members} />
@@ -516,7 +547,7 @@ function ArtifactFacts({
           <Clip
             key={key}
             className="fact-chip"
-            text={`${key.replaceAll('_', ' ')}: ${formatFactSummary(a.data[key])}`}
+            text={`${formatFieldLabel(key)}: ${formatFactSummary(a.data[key])}`}
             focusable={!inButton}
           />
         ))}
@@ -802,12 +833,14 @@ export function SpecificationExplorerView({
         <div className="page-heading view-heading">
           <h1>Specifications and plans</h1>
         </div>
-        {(selection.specificationId || selection.specificationPath) && !specification && (
-          <p className="warning">Exact selected specification unavailable in this workspace.</p>
-        )}
-        {selection.artifactFamily === 'task-plan' && (
-          <p className="warning">Exact selected task plan or its declared source unavailable in this workspace.</p>
-        )}
+        <div className="status-slot" aria-live="polite">
+          {(selection.specificationId || selection.specificationPath) && !specification && (
+            <p className="warning" role="alert">Exact selected specification unavailable in this workspace.</p>
+          )}
+          {selection.artifactFamily === 'task-plan' && (
+            <p className="warning" role="alert">Exact selected task plan or its declared source unavailable in this workspace.</p>
+          )}
+        </div>
         <HudPanel id="specifications" title="Orchestration roots" icon={FileText} aside={<Badge tone="blue">{roots.length} roots</Badge>}>
           {roots.length > 0 && <OrchestrationSummary roots={roots} />}
           <div className="bounded-list specifications-list">
@@ -822,15 +855,20 @@ export function SpecificationExplorerView({
                       </button>
                       <Copyable value={a.id} className="record-id" />
                     </span>
-                    <span className="file-path">
-                      {a.family} · <Copyable value={a.path} />
-                    </span>
                     <ArtifactFacts
                       artifact={a}
                       members={declaredRepositoryIds(w.metadata)}
                       lifecycle={matchSpecLifecycle(w, a)}
                     />
                     {purposeText(a) && <Clip text={purposeText(a)!} className="spec-purpose" />}
+                    <details className="provenance-disclosure">
+                      <summary>Source path</summary>
+                      <div className="provenance-body">
+                        <span className="file-path">
+                          <span className="mono">{a.family}</span> · <Copyable value={a.path} label={`Copy ${a.family} path`} />
+                        </span>
+                      </div>
+                    </details>
                   </div>
                 </div>
               ))
@@ -901,9 +939,7 @@ export function SpecificationExplorerView({
   const decisions = extractDecisions(selected);
   const blockingQuestionCount =
     lifecycleSummary?.blockingOpenQuestions ??
-    questions.filter(q => q.blocking === true && !isQuestionResolved(q)).length;
-  const resolvedQuestionCount = questions.filter(q => isQuestionResolved(q)).length;
-  const openQuestionCount = Math.max(0, questions.length - blockingQuestionCount - resolvedQuestionCount);
+    questions.filter(q => q.blocking !== false && !isQuestionResolved(q)).length;
   const flowSource = resolveFlowSource(timelineOwner, selected, context);
   const specIndex = providedSpecIndex ?? (flowSource ? buildSpecAttributeIndex(flowSource.data) : null);
   const businessNodeCount = flowNodeCount(flowSource, 'business_flow');
@@ -1003,11 +1039,21 @@ export function SpecificationExplorerView({
         <p className="mono">
           <Copyable value={selected.id} />
         </p>
-        <p className="file-path">
-          {selected.family} · <Copyable value={selected.path} />
-        </p>
-        {context?.sourceUnavailable && <p className="warning">Declared source specification unavailable.</p>}
         <ArtifactFacts artifact={selected} members={declaredRepositoryIds(w.metadata)} />
+        <details className="provenance-disclosure">
+          <summary>Source path &amp; schema details</summary>
+          <div className="provenance-body">
+            <span className="file-path">
+              <span className="mono">{selected.artifactType}</span> · schema {selected.schemaVersion} ·{' '}
+              <Copyable value={selected.path} label={`Copy ${selected.family} path`} />
+            </span>
+          </div>
+        </details>
+        <div className="status-slot" aria-live="polite">
+          {context?.sourceUnavailable && (
+            <p className="warning" role="alert">Declared source specification unavailable.</p>
+          )}
+        </div>
         {selected.contentRef && (
           <button
             type="button"
@@ -1177,8 +1223,8 @@ export function SpecificationExplorerView({
                               .map(r => {
                                 const targetArtifact = w.artifacts.find(item => item.path === r.target);
                                 return (
-                                  <p className="stage-link" key={r.field + r.target}>
-                                    <span className="mono">{r.field}</span> → <Copyable value={r.target} className="mono" />{' '}
+                                  <div className="stage-link" key={r.field + r.target}>
+                                    <span className="stage-link-label">{formatRelationLabel(r.field)}</span>
                                     {targetArtifact ? (
                                       <button type="button" onClick={() => explore(targetArtifact)}>
                                         {targetArtifact.title}
@@ -1186,7 +1232,16 @@ export function SpecificationExplorerView({
                                     ) : (
                                       <span className="warning">Target unavailable.</span>
                                     )}
-                                  </p>
+                                    <details className="provenance-disclosure is-inline">
+                                      <summary>Link details</summary>
+                                      <div className="provenance-body">
+                                        <span className="file-path">
+                                          <span className="mono">{r.field}</span> →{' '}
+                                          <Copyable value={r.target} className="mono" label="Copy target path" />
+                                        </span>
+                                      </div>
+                                    </details>
+                                  </div>
                                 );
                               })}
                           </div>
@@ -1214,106 +1269,6 @@ export function SpecificationExplorerView({
             excludeSectionIds={selected.family === 'specification' ? ['obligations', 'context', 'flows'] : undefined}
           />
 
-          {selected.family === 'specification' && (
-            <section
-              className="structured-yaml-section is-graphic-section spec-overview-shortcuts"
-              aria-label="Specification sections"
-            >
-              <h4 className="structured-section-heading">
-                <span className="structured-section-title-group">
-                  <Layers size={15} aria-hidden="true" />
-                  <span>Specification sections</span>
-                </span>
-              </h4>
-              <div className="spec-overview-jump-grid">
-                <button type="button" className="spec-jump-card is-cyan" onClick={() => setActiveTab('flows')}>
-                  <span className="sv-stage-icon is-cyan" aria-hidden="true">
-                    <Network size={15} />
-                  </span>
-                  <div className="spec-jump-body">
-                    <div className="spec-jump-head">
-                      <strong>Flowchart</strong>
-                      <Badge tone="cyan">{tabCounts.flows ?? 0} nodes</Badge>
-                    </div>
-                    <p>Inspect business and implementation flows.</p>
-                  </div>
-                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
-                </button>
-
-                <button type="button" className="spec-jump-card is-blue" onClick={() => setActiveTab('requirements')}>
-                  <span className="sv-stage-icon is-blue" aria-hidden="true">
-                    <ListChecks size={15} />
-                  </span>
-                  <div className="spec-jump-body">
-                    <div className="spec-jump-head">
-                      <strong>Requirements</strong>
-                      <Badge tone="blue">
-                        {obligations.length} obligations · {decisions.length} decisions
-                      </Badge>
-                    </div>
-                    <p>Review obligations, criteria, and decisions.</p>
-                  </div>
-                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  className={`spec-jump-card ${blockingQuestionCount > 0 ? 'is-red' : 'is-green'}`}
-                  onClick={() => setActiveTab('questions')}
-                >
-                  <span
-                    className={`sv-stage-icon ${blockingQuestionCount > 0 ? 'is-red' : 'is-green'}`}
-                    aria-hidden="true"
-                  >
-                    {blockingQuestionCount > 0 ? <ShieldAlert size={15} /> : <HelpCircle size={15} />}
-                  </span>
-                  <div className="spec-jump-body">
-                    <div className="spec-jump-head">
-                      <strong>Open Questions</strong>
-                      {blockingQuestionCount > 0 ? (
-                        <Badge tone="red" dot>
-                          {blockingQuestionCount} blocking / {questions.length} total
-                        </Badge>
-                      ) : openQuestionCount > 0 && resolvedQuestionCount > 0 ? (
-                        <Badge tone="amber">
-                          {openQuestionCount} open · {resolvedQuestionCount} resolved
-                        </Badge>
-                      ) : openQuestionCount > 0 ? (
-                        <Badge tone="amber">{openQuestionCount} open</Badge>
-                      ) : resolvedQuestionCount > 0 ? (
-                        <Badge tone="green">{resolvedQuestionCount} resolved</Badge>
-                      ) : (
-                        <Badge tone="green">0 recorded</Badge>
-                      )}
-                    </div>
-                    <p>
-                      {blockingQuestionCount === 0 && openQuestionCount === 0 && resolvedQuestionCount > 0
-                        ? 'Review resolved questions and recorded decisions.'
-                        : 'Resolve blocking questions and options.'}
-                    </p>
-                  </div>
-                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
-                </button>
-
-                <button type="button" className="spec-jump-card is-muted" onClick={() => setActiveTab('timeline')}>
-                  <span className="sv-stage-icon is-muted" aria-hidden="true">
-                    <Layers size={15} />
-                  </span>
-                  <div className="spec-jump-body">
-                    <div className="spec-jump-head">
-                      <strong>Plans &amp; Timeline</strong>
-                      <Badge tone="muted">
-                        {filteredPlans.length} plan{filteredPlans.length === 1 ? '' : 's'} · {tabCounts.timeline ?? 0} tasks
-                      </Badge>
-                    </div>
-                    <p>Track phases, tasks, and bindings.</p>
-                  </div>
-                  <ChevronRight size={16} className="spec-jump-arrow" aria-hidden="true" />
-                </button>
-              </div>
-            </section>
-          )}
-
           <HudPanel id="relations" title="Declared relations" icon={Network} aside={<Badge tone="muted">{relations.length} relations</Badge>}>
             <ul className="bounded-list relation-list">
               {relations.length ? (
@@ -1329,28 +1284,34 @@ export function SpecificationExplorerView({
                           {outgoing ? 'Outgoing' : 'Incoming'}
                         </Badge>
                         <div className="relation-main">
-                          <strong className="mono">
-                            {r.field}
+                          <strong className="relation-label">
+                            {formatRelationLabel(r.field)}
                             {r.stageId && (
                               <>
                                 {' '}
-                                · Stage <Copyable value={r.stageId} />
+                                · Stage <Copyable value={r.stageId} className="mono" label="Copy stage ID" />
                               </>
                             )}
                           </strong>
-                          <span className="file-path">
-                            <Copyable value={r.source} /> → <Copyable value={r.target} />
-                          </span>
                           {related ? (
                             <>
                               <span className="relation-owner">
-                                <Clip text={related.title} /> · <Copyable value={related.id} />
+                                <Clip text={related.title} /> · <Copyable value={related.id} className="mono" label="Copy related ID" />
                               </span>
                               <ArtifactFacts artifact={related} members={declaredRepositoryIds(w.metadata)} />
                             </>
                           ) : (
                             <p className="warning">Related owner unavailable.</p>
                           )}
+                          <details className="provenance-disclosure">
+                            <summary>Path &amp; field provenance</summary>
+                            <div className="provenance-body">
+                              <span className="file-path">
+                                <span className="mono">{r.field}</span>: <Copyable value={r.source} label="Copy source path" /> →{' '}
+                                <Copyable value={r.target} label="Copy target path" />
+                              </span>
+                            </div>
+                          </details>
                         </div>
                         {related && (
                           <button type="button" onClick={() => explore(related)}>
@@ -1441,14 +1402,21 @@ export function SpecificationExplorerView({
                   w.unresolved.filter(u => u.source === selected.path),
                   u => u.source + '\u0000' + u.field + '\u0000' + u.targetId,
                 ).map(({key, item: u}) => (
-                  <li key={key} className="warning">
+                  <li key={key} className="warning unresolved-item">
                     <AlertTriangle size={14} aria-hidden="true" />
-                    <span>
-                      <span className="mono">
-                        <Copyable value={u.source} /> · {u.field} → <Copyable value={u.targetId} />
+                    <div className="unresolved-main">
+                      <span>
+                        <strong>{formatRelationLabel(u.field)}</strong> → <Copyable value={u.targetId} className="mono" label="Copy target ID" />: {u.reason}
                       </span>
-                      : {u.reason}
-                    </span>
+                      <details className="provenance-disclosure">
+                        <summary>Link source</summary>
+                        <div className="provenance-body">
+                          <span className="file-path">
+                            <Copyable value={u.source} label="Copy source path" /> · <span className="mono">{u.field}</span>
+                          </span>
+                        </div>
+                      </details>
+                    </div>
                   </li>
                 ))}
               </ul>

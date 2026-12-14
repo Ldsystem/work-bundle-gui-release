@@ -16,8 +16,13 @@ test('storage reserves its initial read without a redundant button and separates
  const rounded=renderToStaticMarkup(createElement(StorageReading,{usage:{...usage,state:'partial',totalBytes:1076,categories:[{id:'notes',bytes:1076}]}}));assert.doesNotMatch(rounded,/≥ 1\.1 KiB/);
  const stale=renderToStaticMarkup(createElement(StorageReading,{usage,stale:true}));assert.match(stale,/Refresh failed · last measured/);assert.match(stale,/1 KiB/);assert.equal((stale.match(/class="storage-stamp/g)??[]).length,1,'failure uses the reserved timestamp region');
 });
-test('Overview retains the detailed workspace metadata and safe disclosure',()=>{
- const workspace={id:'wb-a',slug:'Selected workspace',available:true,metadata:{metadata_version:4,workspace:{mode:'multi-repository'},industry:'test'},repositories:[],rules:[],counts:{specifications:0,notes:0,rules:0,credentials:null},specificationCounts:null,credentials:{state:'unavailable',entries:[]},diagnostics:[]} as unknown as Workspace;
+test('Overview retains the detailed workspace metadata and structured configuration disclosure without raw JSON',()=>{
+ const workspace={id:'wb-a',slug:'Selected workspace',available:true,metadata:{metadata_version:4,workspace:{mode:'multi-repository'},industry:'test',__digest:'hidden-digest'},repositories:[],rules:[],counts:{specifications:0,notes:0,rules:0,credentials:null},specificationCounts:null,credentials:{state:'unavailable',entries:[]},diagnostics:[]} as unknown as Workspace;
  const html=renderToStaticMarkup(createElement(Overview,{workspace,navigate:()=>undefined}));
- assert.match(html,/Workspace metadata/);assert.match(html,/Safe project.yaml metadata/);assert.match(html,/Copy workspace ID/);assert.match(html,/multi-repository/);
+ assert.match(html,/Workspace metadata/);
+ assert.match(html,/Workspace configuration metadata/);
+ assert.match(html,/Copy workspace ID/);
+ assert.match(html,/multi-repository/);
+ assert.doesNotMatch(html,/<pre\b/i,'WorkspaceMetadata must render structured tiles instead of raw JSON <pre>');
+ assert.doesNotMatch(html,/\{&quot;|{"|__digest|hidden-digest/);
 });

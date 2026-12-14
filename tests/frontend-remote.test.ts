@@ -272,6 +272,7 @@ test('Dashboard RemoteMachinesPanel renders global machines and cross-workspace 
  assert.match(html,/Active tunnels/);
  assert.match(html,/ControlMaster/);
  assert.match(html,/Pending cleanups/);
+ assert.doesNotMatch(html,/No SSH connections or probes are executed/,'redundant defensive footer disclaimer trimmed');
  assert.doesNotMatch(html,/<button\b/i,'RemoteMachinesPanel must contain zero action buttons');
 
  // Empty & unavailable states degrade cleanly
@@ -363,11 +364,13 @@ test('9th workspace view (RemoteView) renders per-repo resources, jobs, tunnels,
  assert.match(railHtml,/Remote/);
 
  const html=renderToStaticMarkup(createElement(RemoteView,{workspace:ws,refresh:'rev-1',initialData:workspaceRemoteData}));
- // Freshness & read-only labeling
+ // Freshness & concise non-defensive labeling
  assert.match(html,/Remote execution/);
  assert.match(html,/Last-recorded local state/);
- assert.match(html,/No live SSH calls are executed/);
- // Repository bindings & resource consumption
+ assert.match(html,/Workspace remote-execution ledger/);
+ assert.doesNotMatch(html,/No live SSH calls are executed/);
+ assert.doesNotMatch(html,/strictly withheld from GUI projections/);
+ // Repository bindings & resource consumption (candidateDigest tucked in native <details>)
  assert.match(html,/app-repo/);
  assert.match(html,/Remote required/);
  assert.match(html,/app-repo\/linux/);
@@ -375,7 +378,7 @@ test('9th workspace view (RemoteView) renders per-repo resources, jobs, tunnels,
  assert.match(html,/1\.0 MiB/);
  assert.match(html,/1\.0 KiB/);
  assert.match(html,/4\.0 KiB/);
- assert.match(html,/abcdef012345/);
+ assert.match(html,/<details class="remote-disclosure"><summary>Digest<\/summary><code[^>]*>abcdef012345<\/code><\/details>/);
  assert.match(html,/1 execution mirror/);
  assert.match(html,/app-repo\/linux\/exec\/exec-42/);
  // Detached jobs
@@ -386,14 +389,23 @@ test('9th workspace view (RemoteView) renders per-repo resources, jobs, tunnels,
  assert.match(html,/tun-1/);
  assert.match(html,/127\.0\.0\.1:15432 -&gt; 127\.0\.0\.1:5432/);
  assert.match(html,/5151/);
- // Tracked temp files, pending cleanups, ControlMaster connections
+ // Tracked temp files, humanized pending cleanups, and 3-column ControlMaster table with native <details>
+ assert.match(html,/<th scope="col">File<\/th>/);
+ assert.doesNotMatch(html,/File \(state-relative\)/);
  assert.match(html,/verify\.sh/);
- assert.match(html,/staged\/verify\.sh/);
+ assert.match(html,/<details class="remote-disclosure"><summary>Relative path<\/summary><code[^>]*>staged\/verify\.sh<\/code><\/details>/);
  assert.match(html,/staged-script/);
+ assert.match(html,/Temporary file/);
+ assert.doesNotMatch(html,/>temp_file</);
  assert.match(html,/tomb-1|tmp-old/);
- assert.match(html,/staged\/old\.sh/);
- assert.match(html,/cm-0123456789abcdef/);
+ assert.match(html,/<details class="remote-disclosure is-inline"><summary>Relative path<\/summary><code[^>]*>staged\/old\.sh<\/code><\/details>/);
+ assert.match(html,/<colgroup><col class="c-machine"\/><col class="c-state"\/><col class="c-used"\/><\/colgroup>/);
+ assert.doesNotMatch(html,/<th scope="col">Connection ID<\/th>/);
+ assert.match(html,/<details class="remote-disclosure"><summary>Connection ID<\/summary><code[^>]*>cm-0123456789abcdef<\/code><\/details>/);
  assert.match(html,/dev-linux/);
+ // Reserved status/refresh slots exist for zero-CLS transitions
+ assert.match(html,/class="remote-refresh-slot/);
+ assert.match(html,/class="status-slot"/);
  // Zero SSH action buttons (only copy button for workspace ID is permitted)
  const buttons=html.match(/<button\b[^>]*>/gi)??[];
  for(const btn of buttons){

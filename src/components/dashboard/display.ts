@@ -2,7 +2,26 @@ import type {Tone} from '../viz/Badge.tsx';
 
 export const formatCount=(value:number|null|undefined)=>value===null||value===undefined?'Unavailable':new Intl.NumberFormat().format(value);
 export const formatMs=(value:number|null)=>value===null?'Unavailable':new Intl.NumberFormat(undefined,{maximumFractionDigits:value<10?1:0}).format(value)+' ms';
-export const observed=(value:unknown)=>value===null||value===undefined?'Unavailable':typeof value==='object'?JSON.stringify(value):String(value);
+export function observed(value:unknown):string{
+ if(value===null||value===undefined)return 'Unavailable';
+ if(typeof value==='string'){const trimmed=value.trim();return trimmed||'Unavailable';}
+ if(typeof value==='number'||typeof value==='boolean')return String(value);
+ if(Array.isArray(value)){
+  const scalars=value.filter(v=>typeof v==='string'||typeof v==='number'||typeof v==='boolean').map(v=>String(v).trim()).filter(Boolean);
+  if(scalars.length===value.length&&scalars.length>0&&scalars.length<=3)return scalars.join(', ');
+  return `${value.length} ${value.length===1?'item':'items'}`;
+ }
+ if(typeof value==='object'){
+  const rec=value as Record<string,unknown>;
+  for(const key of ['title','name','label','id','status','verdict','mode','summary'] as const){
+   const candidate=rec[key];
+   if(typeof candidate==='string'&&candidate.trim())return candidate.trim();
+  }
+  const keys=Object.keys(rec).filter(k=>!k.startsWith('__'));
+  return keys.length?`${keys.length} ${keys.length===1?'field':'fields'}`:'Unavailable';
+ }
+ return String(value);
+}
 
 /** Compact date for dense rows: calendar dates stay as recorded, instants use the browser timezone. */
 export function shortDate(value:string|null|undefined):string{

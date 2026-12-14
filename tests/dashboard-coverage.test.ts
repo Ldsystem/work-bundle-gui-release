@@ -24,6 +24,8 @@ test('catalogs distinguish unavailable indexes, partial returned records and kno
  assert.match(complete,/0 defects/);assert.match(complete,/No defects are listed/);
  const partial=renderToStaticMarkup(createElement(RulePanel,{rules:[{id:'one',scope:'global',path:'one.md',status:null,appliesWhen:[],metadata:{enforcement:'mandatory'},diagnostics:[]}],onRead:()=>{},incomplete:true}));
  assert.match(partial,/1 returned/);assert.match(partial,/Partial coverage/);assert.match(partial,/one\.md/);
+ assert.doesNotMatch(partial,/<pre\b/i);
+ assert.ok(partial.indexOf('Partial coverage')>partial.indexOf('data-testid="rules-list"'),'partial-coverage notice stays below rules-list');
 });
 test('KpiStrip and Overview render mandatory/advisory counts cleanly and roll up legacy rules with a legacy indicator',()=>{
  const rule=(id:string,enforcement:string):Rule=>({id,scope:'global',path:id+'.md',status:null,appliesWhen:[],metadata:{enforcement,load:'conditional'},diagnostics:[]});

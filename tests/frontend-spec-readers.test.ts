@@ -23,6 +23,7 @@ import {
   specTabForSection,
 } from '../src/components/workspace/SpecificationExplorer.tsx';
 import {OpenQuestionsTabView} from '../src/components/workspace/SpecTabPanels.tsx';
+import {buildSpecAttributeIndex} from '../src/specFlowModel.ts';
 import {
   AdmittedMarkdown,
   AdmittedYaml,
@@ -368,7 +369,8 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
   assert.match(overviewHtml, /data-component="purpose-visual"/);
   assert.match(overviewHtml, /data-component="scope-visual"/);
   assert.match(overviewHtml, /data-component="knowledge-visual"/);
-  assert.match(overviewHtml, /spec-overview-jump-grid/);
+  assert.doesNotMatch(overviewHtml, /spec-overview-jump-grid/);
+  assert.doesNotMatch(overviewHtml, /spec-jump-card/);
   assert.doesNotMatch(overviewHtml, /data-section-id="obligations"/);
   assert.doesNotMatch(overviewHtml, /data-section-id="context"/);
   assert.doesNotMatch(overviewHtml, /data-section-id="flows"/);
@@ -1196,4 +1198,84 @@ test('extractQuestions sorts root, node-anchored, and decision-derived questions
     ordered.slice(-2).map(q => q.uncertainty),
     ['First unnumbered question?', 'Second unnumbered question?'],
   );
+});
+
+test('open questions without an explicit blocking flag default to blocking across specFlowModel, SpecificationExplorer, and SpecTabPanels', () => {
+  const defaultBlockingSpec: Artifact = {
+    ...buildSpecFixture(),
+    id: 'spec-default-blocking',
+    data: {
+      artifact_type: 'specification',
+      schema_version: 3,
+      id: 'spec-default-blocking',
+      title: 'Default Blocking Spec',
+      status: 'draft',
+      context: {
+        questions: [
+          {id: 'OQ-IMPLICIT', status: 'open', uncertainty: 'Omitted blocking flag should default to blocking?'},
+          {id: 'OQ-NONBLOCKING', status: 'open', blocking: false, uncertainty: 'Explicit false stays non-blocking?'},
+          {id: 'OQ-RESOLVED', status: 'resolved', uncertainty: 'Resolved question is never blocking?'},
+        ],
+      },
+      business_flow: {
+        source_basis: {kind: 'authored', availability: 'available', summary: 'Default blocking check.', repository_ids: ['work-bundle-gui']},
+        nodes: [
+          {
+            id: 'bf-default-blocking',
+            kind: 'capability',
+            title: 'Default Blocking Node',
+            summary: 'Carries implicit blocking question.',
+            context: {
+              questions: [
+                {id: 'OQ-NODE-IMPLICIT', status: 'open', uncertainty: 'Node question omitting blocking defaults to blocking?'},
+              ],
+            },
+          },
+        ],
+        relations: [],
+      },
+      implementation_flow: {nodes: [], relations: []},
+    },
+  };
+
+  const ws = buildWorkspaceFixture({
+    specifications: [defaultBlockingSpec],
+    artifacts: [defaultBlockingSpec],
+    specLifecycles: [],
+    timelines: [],
+    latestSpec: defaultBlockingSpec,
+  });
+
+  const selection: Selection = {
+    ...initialSelection,
+    view: 'workspace',
+    workspaceId: ws.id,
+    operation: 'specifications',
+    specificationId: defaultBlockingSpec.id,
+    specificationPath: defaultBlockingSpec.path,
+    specificationFamily: defaultBlockingSpec.family,
+    breadcrumbs: [defaultBlockingSpec.path],
+  };
+
+  // specFlowModel computes 1 blocking Q badge on the node via isBlockingOpenQuestion (blocking !== false)
+  const specIndex = buildSpecAttributeIndex(defaultBlockingSpec.data);
+  const nodeBadges = specIndex.byNodeId.get('bf-default-blocking')?.badges ?? [];
+  assert.ok(
+    nodeBadges.some(b => b.key === 'blocking-q' && b.label === '1 blocking Q'),
+    `expected 1 blocking Q badge on bf-default-blocking, got ${JSON.stringify(nodeBadges)}`,
+  );
+
+  // Tab header counts both root and node implicit blocking questions (2 blocking)
+  const flowHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: ws, selection, section: 'flows', navigate: () => {}, onRead: () => {}}),
+  );
+  assert.match(flowHtml, /2 blocking/);
+
+  // Open Questions tab classifies both omitted-blocking questions in Blocking Questions and explicit false in Non-Blocking
+  const qHtml = renderToStaticMarkup(
+    createElement(SpecificationExplorer, {workspace: ws, selection, section: 'questions', navigate: () => {}, onRead: () => {}}),
+  );
+  assert.equal((qHtml.match(/class="oq-card is-blocking"/g) ?? []).length, 2);
+  assert.equal((qHtml.match(/class="oq-card is-open"/g) ?? []).length, 1);
+  assert.equal((qHtml.match(/class="oq-card is-resolved"/g) ?? []).length, 1);
 });

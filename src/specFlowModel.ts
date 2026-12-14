@@ -366,7 +366,7 @@ export function isQuestionResolved(q: {status?: unknown; resolved?: unknown; res
 }
 
 function isBlockingOpenQuestion(q: ResolvedQuestion): boolean {
-  return q.blocking === true && !isQuestionResolved(q);
+  return q.blocking !== false && !isQuestionResolved(q);
 }
 
 function normalizeFlowBasis(raw: unknown, fallbackRepos: string[], fallbackSummary: string): FlowBasis {

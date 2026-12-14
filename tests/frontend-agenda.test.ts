@@ -70,3 +70,81 @@ test('sprint detail requests grouped task and stage annotations across target ty
  assert.ok(timeline);assert.equal(timeline.props.recordKey,undefined,'group history must not force an exact sprint artifact target');
  assert.deepEqual(timelineQuery('context',timeline.props,''),{sprintId:'sprint-one',limit:100});
 });
+
+test('PlanningDetail renders structured metadata, bindings chips, formatted facts, and zero JSON.stringify or __digest leaks',()=>{
+ const evidence:import('../shared/contracts.ts').Artifact={
+  id:'accepted-01',
+  family:'accepted-task-result',
+  artifactType:'accepted-task-result',
+  title:'Accepted Evidence',
+  path:'plan/accepted-01.yaml',
+  schemaVersion:4,
+  status:'accepted',
+  lifecycle:'active',
+  data:{plan_id:'plan-1',task_id:'task-1',__digest:'secret-evidence-digest',validation_outcomes:['passed']},
+  references:[],
+ };
+ const record:import('../shared/contracts.ts').PlanningRecord={
+  artifact:{
+   id:'sprint-clean',
+   family:'sprint',
+   artifactType:'sprint',
+   title:'Human Sprint',
+   path:'sprint/sprint-clean.yaml',
+   schemaVersion:1,
+   status:'active',
+   lifecycle:'active',
+   data:{
+    goal:'Eliminate raw JSON dumps',
+    priority:'high',
+    date_created:'2026-12-14',
+    last_updated:'2026-12-14T06:00:00Z',
+    __digest:'secret-sprint-digest',
+   },
+   references:[],
+  },
+  recordKey:'b'.repeat(64),
+  links:[],
+  members:[
+   {
+    reference:{type:'task',id:'task-1',bindings:{plan_id:'plan-1',phase_id:'phase-1'}},
+    workspaceId:'w',
+    state:'available',
+    progress:{acceptedResults:[evidence],closures:[],currentAmendment:false},
+   },
+  ],
+ };
+ const html=renderToStaticMarkup(createElement(PlanningDetail,{record,workspace:{id:'w'} as import('../shared/contracts.ts').Workspace,onRead:()=>{},onOpen:()=>{}}));
+ assert.doesNotMatch(html,/<pre\b/i,'PlanningDetail and Evidence must not emit raw JSON <pre> dumps');
+ assert.doesNotMatch(html,/\{&quot;|{"|__digest|secret-evidence-digest|secret-sprint-digest/);
+ assert.match(html,/class="planning-link-bindings"/);
+ assert.match(html,/Plan ID: plan-1/);
+ assert.match(html,/Phase ID: phase-1/);
+ assert.match(html,/<dt>Date created<\/dt>/);
+ assert.match(html,/<dt>Last updated<\/dt>/);
+ assert.match(html,/<time dateTime="2026-12-14"/);
+ assert.match(html,/data-copy-value="accepted-01"/);
+});
+
+test('SprintHistoryContent deduplicates identical diagnostic code and message',()=>{
+ const page:import('../shared/contracts.ts').SprintHistoryPage={
+  entries:[],
+  count:0,
+  total:0,
+  next_cursor:null,
+  range:{first_recorded_at:null,last_recorded_at:null},
+  retention:{retained_entries:0},
+  partial_history:false,
+  limitations:[],
+  effective_policy:{enabled:true,valid:true,global:{present:true,enabled:true,valid:true,diagnostics:[]},workspace:{present:false,enabled:true,valid:true,diagnostics:[]},diagnostics:[]},
+  diagnostics:[
+   {code:'POLICY_WARN',message:'POLICY_WARN'},
+   {code:'OTHER_CODE',message:'Distinct explanation'},
+  ],
+ };
+ const html=renderToStaticMarkup(createElement(SprintHistoryContent,{page}));
+ assert.match(html,/>POLICY_WARN</);
+ assert.doesNotMatch(html,/POLICY_WARN: POLICY_WARN/);
+ assert.match(html,/OTHER_CODE: Distinct explanation/);
+ assert.match(html,/<dt>Retained entries<\/dt>/);
+});

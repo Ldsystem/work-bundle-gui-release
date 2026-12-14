@@ -99,4 +99,33 @@ test('RulePanel keeps canonical mandatory/advisory clean and flags legacy must/s
  const toolkitOnly=renderToStaticMarkup(RuleCatalog({rules:mixedRules,workspaces,onRead:()=>{},filters:{scope:'toolkit'},onFiltersChange:()=>{}}));
  assert.doesNotMatch(toolkitOnly,/badge tone-amber">Legacy</);
  assert.doesNotMatch(toolkitOnly,/migrate-rules/);
+ // Legacy notice sits after .rules-list so scope/workspace filter changes never shift the list vertically
+ const listIdx=mixedHtml.indexOf('data-testid="rules-list"');
+ const noticeIdx=mixedHtml.indexOf('wb.py migrate-rules');
+ assert.ok(listIdx>=0&&noticeIdx>listIdx,'legacy footer notice must appear after rules-list');
+});
+
+test('RulePanel renders structured applicability triggers, dependency chips, and tucked rule path with zero raw JSON <pre> dumps',()=>{
+ const richRule:Rule={
+  id:'structured-rule',
+  scope:'toolkit',
+  path:'rules/structured-rule.md',
+  status:null,
+  appliesWhen:['an agent edits frontend views','an agent updates table layouts'],
+  metadata:{enforcement:'mandatory',load:'conditional',requires:['verification-evidence-before-claim','test-value'],owner_team:'gui',__digest:'internal-digest'},
+  diagnostics:[],
+ };
+ const html=renderToStaticMarkup(createElement(RulePanel,{rules:[richRule],workspaces,onRead:()=>{}}));
+ assert.doesNotMatch(html,/<pre\b/i,'RulePanel must not emit raw JSON <pre> dumps');
+ assert.doesNotMatch(html,/\{&quot;|{"|__digest|internal-digest/);
+ assert.match(html,/an agent edits frontend views/);
+ assert.match(html,/an agent updates table layouts/);
+ assert.match(html,/Dependencies/);
+ assert.match(html,/verification-evidence-before-claim/);
+ assert.match(html,/Owner team/);
+ // rule.path copy target lives inside <details class="catalog-detail"> body rather than primary .catalog-main
+ const mainEnd=html.indexOf('</div><div class="catalog-facts">');
+ const detailStart=html.indexOf('<details class="catalog-detail">');
+ const pathPos=html.indexOf('data-copy-value="rules/structured-rule.md"');
+ assert.ok(mainEnd>=0&&detailStart>mainEnd&&pathPos>detailStart,'rule.path must be tucked inside catalog-detail body');
 });
