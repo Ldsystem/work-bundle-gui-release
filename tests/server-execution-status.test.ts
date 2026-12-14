@@ -1308,7 +1308,7 @@ test('live orch.py plan-execution-status matches countBlockingOpenQuestions on m
             id: 'if-oq',
             context: {
               questions: [
-                { id: 'OQ-FLOW-1', blocking: true, uncertainty: 'Duplicate across flows' },
+                { id: 'oq-flow-1', blocking: true, uncertainty: 'Lowercase duplicate across flows' },
                 { id: 'oq-flow-2', blocking: true, uncertainty: 'Unique implementation_flow blocking question' },
               ],
             },
@@ -1317,9 +1317,20 @@ test('live orch.py plan-execution-status matches countBlockingOpenQuestions on m
       },
     };
 
+    const emptyCtxUnionSpec: Record<string, unknown> = {
+      ...specification('spec-empty-ctx-union'),
+      status: 'draft',
+      context: {},
+      open_questions: [
+        { id: 'OQ-EMPTY-CTX-1', uncertainty: 'Root open_questions entry alongside empty context mapping' },
+      ],
+    };
+
     // Unique unresolved blocking IDs: OQ-MIXED-1, OQ-DUP-ROOT, OQ-LEGACY-OPEN, OQ-FLOW-1, OQ-FLOW-2 => 5
     const localCount = countBlockingOpenQuestions(specData);
     assert.equal(localCount, 5);
+    const localEmptyCtxCount = countBlockingOpenQuestions(emptyCtxUnionSpec);
+    assert.equal(localEmptyCtxCount, 1);
 
     await f.yaml(
       join(f.workspace, '.work-bundle/orchestration/spec/active/spec-oq-parity.spec.yaml'),
@@ -1338,6 +1349,23 @@ test('live orch.py plan-execution-status matches countBlockingOpenQuestions on m
       task('task-1', 'plan-oq-parity', 'phase-1', 1),
     );
 
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/spec/active/spec-empty-ctx-union.spec.yaml'),
+      emptyCtxUnionSpec,
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-empty-ctx-union.plan.yaml'),
+      plan('plan-empty-ctx-union', 'spec-empty-ctx-union'),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-empty-ctx-union/phase-1.phase.yaml'),
+      phase('phase-1', 'plan-empty-ctx-union', 1, ['task-1']),
+    );
+    await f.yaml(
+      join(f.workspace, '.work-bundle/orchestration/plan/active/plan-empty-ctx-union/phase-1/task-1.task.yaml'),
+      task('task-1', 'plan-empty-ctx-union', 'phase-1', 1),
+    );
+
     const status = await readPlanExecutionStatus({
       toolkit: f.toolkit,
       workspaceRoot: f.workspace,
@@ -1350,10 +1378,19 @@ test('live orch.py plan-execution-status matches countBlockingOpenQuestions on m
     assert.equal(livePlan.blockingOpenQuestions, localCount);
     assert.equal(livePlan.lifecycleStage, 'blocked');
 
+    const liveEmptyCtxPlan = status.plans.find(p => p.planId === 'plan-empty-ctx-union');
+    assert.ok(liveEmptyCtxPlan, 'expected live plan-empty-ctx-union in plan-execution-status');
+    assert.equal(liveEmptyCtxPlan.blockingOpenQuestions, localEmptyCtxCount);
+    assert.equal(liveEmptyCtxPlan.lifecycleStage, 'blocked');
+
     const specArt = { ...artifact('specification', 'spec-oq-parity', specData), status: 'draft' };
-    const lifecycles = buildSpecLifecycles([specArt], [], { executionStatus: status });
-    assert.equal(lifecycles[0]?.blockingOpenQuestions, 5);
-    assert.equal(lifecycles[0]?.stage, 'blocked');
+    const emptyCtxArt = { ...artifact('specification', 'spec-empty-ctx-union', emptyCtxUnionSpec), status: 'draft' };
+    const lifecycles = buildSpecLifecycles([specArt, emptyCtxArt], [], { executionStatus: status });
+    const byId = new Map(lifecycles.map(s => [s.specificationId, s]));
+    assert.equal(byId.get('spec-oq-parity')?.blockingOpenQuestions, 5);
+    assert.equal(byId.get('spec-oq-parity')?.stage, 'blocked');
+    assert.equal(byId.get('spec-empty-ctx-union')?.blockingOpenQuestions, 1);
+    assert.equal(byId.get('spec-empty-ctx-union')?.stage, 'blocked');
   } finally {
     await f.clean();
   }
