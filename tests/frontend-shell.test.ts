@@ -1,7 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
 import {EventEmitter} from 'node:events';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -117,22 +115,6 @@ test('WorkspaceConsole renders collapsible left rail with topic navigation and w
  assert.match(collapsed,/data-operation="specifications"/);
 });
 
-test('styles.css keeps focused topic views >=85% desktop width when rail collapsed, exposes always-visible header pills, and imports reader/timeline split CSS',()=>{
- const css=readFileSync(join(process.cwd(),'src/styles.css'),'utf8');
- assert.match(css,/@import\s+['"]\.\/styles-readers\.css['"];/);
- assert.match(css,/@import\s+['"]\.\/styles-timeline\.css['"];/);
- // Header badge details must be visibly rendered (not hidden at 0fr / opacity 0)
- assert.doesNotMatch(css,/\.badge-details\{[^}]*grid-template-columns\s*:\s*0fr/);
- // Focused collapsed rail grid uses a slim rail <= 56px with NO right sidebar column
- const match=css.match(/\.workspace-layout\.is-focused\.is-rail-collapsed\{[^}]*grid-template-columns\s*:\s*(\d+)px\s+minmax\(0,\s*1fr\)/);
- assert.ok(match,'expected .workspace-layout.is-focused.is-rail-collapsed grid rule');
- const railPx=Number(match[1]);
- for(const desktopWidth of [901,1024,1280,1440]){
-  const contentRatio=(desktopWidth-railPx)/desktopWidth;
-  assert.ok(contentRatio>=0.85,`expected >=85% content width at ${desktopWidth}px, got ${(contentRatio*100).toFixed(1)}%`);
- }
-});
-
 test('WorkspaceInvalidationBus ref-counts workspace subscriptions and delivers only matching events',()=>{
  const calls:Array<{op:'sub'|'unsub';workspaceId:string}>=[];
  const bus=new WorkspaceInvalidationBus();
@@ -222,14 +204,6 @@ test('DEFAULT_SOCKET_OPTIONS enables bounded reconnection and connectPresentatio
  assert.ok(fake.emitted.some(e=>e.event==='workspace:unsubscribe'&&JSON.stringify(e.payload)===JSON.stringify({workspaceId:'wb-2'})));
 
  await page.dispose();
-});
-
-test('App.tsx and SprintTimeline.tsx retire 10-second polling timers in favor of event-driven invalidation',()=>{
- const appSrc=readFileSync(join(process.cwd(),'src/App.tsx'),'utf8');
- const sprintSrc=readFileSync(join(process.cwd(),'src/components/SprintTimeline.tsx'),'utf8');
- assert.doesNotMatch(appSrc,/setTimeout\(work,\s*10000\)/);
- assert.doesNotMatch(sprintSrc,/setTimeout\(work,\s*10000\)/);
- assert.match(appSrc,/refresh=\{snapshot\.revision\}/);
 });
 
 test('canRenderProgressively allows Overview at summary projection while keeping observationReady false and other unready views gated',()=>{

@@ -5,7 +5,7 @@ applies_when:
   - agent prepares a user-facing visual presentation of WorkBundle workspace state or artifacts
   - agent reaches an orchestration milestone (settled specification, verified/updated plan, agenda, or task/review milestone) with GUI presentation available
   - agent considers calling any wb_gui_* MCP tool
-enforcement: must
+enforcement: mandatory
 load: conditional
 requires: []
 ---

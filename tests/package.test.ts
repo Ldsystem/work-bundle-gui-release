@@ -70,7 +70,7 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
     assert.ok(frontMatter, 'GUI rule front matter');
     const metadata = parse(frontMatter);
     assert.equal(metadata.id, 'work-bundle-gui-presentation');
-    assert.equal(metadata.enforcement, 'must');
+    assert.equal(metadata.enforcement, 'mandatory');
     assert.equal(metadata.load, 'conditional');
     assert.deepEqual(metadata.requires, []);
     assert.deepEqual(parse(ruleIndex), {rules: [{...metadata, path: 'work-bundle-gui-presentation.md'}]}, 'index mirrors all rule metadata');

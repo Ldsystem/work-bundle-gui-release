@@ -45,13 +45,19 @@ export function fleetSummary(workspaces:readonly Workspace[]):FleetSummary{
 }
 
 export const ruleScopes=['toolkit','global','workspace'] as const;
-export type Enforcement='must'|'should'|'other';
-export const enforcementOf=(rule:Rule):Enforcement=>rule.metadata.enforcement==='must'||rule.metadata.enforcement==='should'?rule.metadata.enforcement:'other';
-export interface EnforcementCounts {must:number;should:number;other:number;total:number}
+export type Enforcement='mandatory'|'advisory'|'other';
+export const isLegacyEnforcement=(rule:Rule):boolean=>rule.metadata.enforcement==='must'||rule.metadata.enforcement==='should';
+export const enforcementOf=(rule:Rule):Enforcement=>
+ rule.metadata.enforcement==='mandatory'||rule.metadata.enforcement==='must'
+  ?'mandatory'
+  :rule.metadata.enforcement==='advisory'||rule.metadata.enforcement==='should'
+   ?'advisory'
+   :'other';
+export interface EnforcementCounts {mandatory:number;advisory:number;other:number;legacy:number;total:number}
 export function ruleDistribution(rules:readonly Rule[]):{total:number;enforcement:EnforcementCounts;scopes:{scope:Rule['scope'];counts:EnforcementCounts}[]}{
- const empty=():EnforcementCounts=>({must:0,should:0,other:0,total:0});
+ const empty=():EnforcementCounts=>({mandatory:0,advisory:0,other:0,legacy:0,total:0});
  const enforcement=empty(),byScope=new Map<Rule['scope'],EnforcementCounts>(ruleScopes.map(s=>[s,empty()]));
- for(const rule of rules){const e=enforcementOf(rule);const scope=byScope.get(rule.scope)??empty();byScope.set(rule.scope,scope);for(const c of [enforcement,scope]){c[e]++;c.total++;}}
+ for(const rule of rules){const e=enforcementOf(rule),legacy=isLegacyEnforcement(rule)?1:0;const scope=byScope.get(rule.scope)??empty();byScope.set(rule.scope,scope);for(const c of [enforcement,scope]){c[e]++;c.legacy+=legacy;c.total++;}}
  return {total:rules.length,enforcement,scopes:[...byScope].map(([scope,counts])=>({scope,counts}))};
 }
 

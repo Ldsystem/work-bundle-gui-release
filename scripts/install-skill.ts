@@ -42,9 +42,15 @@ const ruleName=`${ruleId}.md`;
 // Compiled scripts live under lib/scripts; source scripts live under scripts.
 const ruleSource=join(resolve(dirname(fileURLToPath(import.meta.url)),'..'),'rules');
 type RuleEffect='unchanged'|'installed'|'replaced';
-export type RuleInstallResult={ok:boolean;rule_effect:RuleEffect;index_effect:'unchanged'|'registered'|'failed';reason?:string;path?:string};
+export type RuleInstallResult={ok:boolean;rule_effect:RuleEffect;index_effect:'unchanged'|'registered'|'failed';reason?:string;message?:string;migration_command?:string;path?:string};
 export type RuleInstallOptions={replace?:typeof ruleId;ruleSourceRoot?:string};
-function refusal(reason:string):never{throw new Error(reason)}
+class RuleRefusalError extends Error{
+ readonly code:string;
+ readonly detail?:string;
+ readonly migrationCommand?:string;
+ constructor(code:string,detail?:string,migrationCommand?:string){super(code);this.code=code;this.detail=detail;this.migrationCommand=migrationCommand;}
+}
+function refusal(reason:string,detail?:string,migrationCommand?:string):never{throw new RuleRefusalError(reason,detail,migrationCommand)}
 async function safePath(path:string,kind:'file'|'directory',writable=false){
  await rejectLinks(path);
  for(let parent=dirname(resolve(path));;parent=dirname(parent)){
@@ -87,8 +93,33 @@ async function snapshot(root:string):Promise<Map<string,string>>{
  await walk(root);return files;
 }
 function indexEntries(text:string){const document=parse(text);if(!document||(document.rules!==null&&!Array.isArray(document.rules)))refusal('RULE_INDEX_INVALID');return (document.rules??[]) as Record<string,unknown>[]}
-async function nativeRules(toolkit:string,command:'create-rules'|'validate-rules',root:string,global=false){
- try{const result=await new Promise<{stdout:string}>((resolveResult,reject)=>childProcess.execFile('uv',['run','--python',pythonVersion(),'--script',join(toolkit,'scripts/wb.py'),command,...(global?['--scope','global']:[root])],{cwd:toolkit,maxBuffer:1048576,timeout:30000,env:{...process.env,WB_WORK_BUNDLE_ROOT:toolkit}},(error,stdout)=>error?reject(error):resolveResult({stdout})));if(parse(result.stdout)?.status!=='passed')refusal('RULE_NATIVE_FAILED')}catch{refusal('RULE_NATIVE_FAILED')}
+function parseNativePayload(stdout:string,stderr:string):Record<string,unknown>|null{
+ for(const raw of [stdout,stderr]){
+  const trimmed=raw.trim();
+  if(!trimmed)continue;
+  try{const parsed=JSON.parse(trimmed);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed as Record<string,unknown>}catch{/* fallback to yaml */}
+  try{const parsed=parse(trimmed);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed as Record<string,unknown>}catch{/* ignore */}
+ }
+ return null;
+}
+async function nativeRules(toolkit:string,command:'create-rules'|'validate-rules',root:string,global=false,migrationCommandHint?:string){
+ let stdout='',stderr='',failed=false;
+ try{
+  const result=await new Promise<{stdout:string;stderr:string}>((resolveResult,reject)=>childProcess.execFile('uv',['run','--python',pythonVersion(),'--script',join(toolkit,'scripts/wb.py'),command,...(global?['--scope','global']:[root])],{cwd:toolkit,maxBuffer:1048576,timeout:30000,env:{...process.env,WB_WORK_BUNDLE_ROOT:toolkit}},(error,out,err)=>error?reject({error,stdout:typeof out==='string'?out:String(out??''),stderr:typeof err==='string'?err:String(err??'')}):resolveResult({stdout:typeof out==='string'?out:String(out??''),stderr:typeof err==='string'?err:String(err??'')})));
+  stdout=result.stdout;stderr=result.stderr;
+ }catch(caught){
+  failed=true;
+  if(caught&&typeof caught==='object'){
+   stdout=typeof (caught as {stdout?:unknown}).stdout==='string'?(caught as {stdout:string}).stdout:'';
+   stderr=typeof (caught as {stderr?:unknown}).stderr==='string'?(caught as {stderr:string}).stderr:'';
+  }
+ }
+ const payload=parseNativePayload(stdout,stderr);
+ if(payload?.failure_code==='WB_RULES_LEGACY_MIGRATION_REQUIRED'){
+  const cmd=migrationCommandHint||(typeof payload.migration_command==='string'&&payload.migration_command.trim()?payload.migration_command.trim():'wb.py migrate-rules --scope global --apply');
+  refusal('RULE_LEGACY_MIGRATION_REQUIRED',`Existing rules store contains unmigrated legacy enforcement values (must/should). Migrate the store before installing by running: ${cmd}`,cmd);
+ }
+ if(failed||payload?.status!=='passed')refusal('RULE_NATIVE_FAILED');
 }
 function sameFiles(left:Map<string,string>,right:Map<string,string>){return left.size===right.size&&[...left].every(([path,body])=>right.get(path)===body)}
 
@@ -107,7 +138,7 @@ export async function installRule(configRoot=join(homedir(),'.work-bundle'),opti
   const sourceFiles=await snapshot(sourceRoot),text=sourceFiles.get(ruleName);
   if(sourceFiles.size!==2||!text||!sourceFiles.has('index.yaml'))refusal('RULE_SOURCE_INVALID');
   const match=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text),header=match?parse(match[1]):null;
-  if(header?.id!==ruleId||header.load!=='conditional'||header.enforcement!=='must'||!Array.isArray(header.requires)||header.requires.length!==0)refusal('RULE_SOURCE_INVALID');
+  if(header?.id!==ruleId||header.load!=='conditional'||header.enforcement!=='mandatory'||!Array.isArray(header.requires)||header.requires.length!==0)refusal('RULE_SOURCE_INVALID');
   await nativeRules(toolkit,'validate-rules',sourceRoot);
   const sourceEntries=indexEntries(sourceFiles.get('index.yaml')!);
   if(sourceEntries.length!==1||sourceEntries[0].id!==ruleId||sourceEntries[0].path!==ruleName)refusal('RULE_SOURCE_INVALID');
@@ -138,7 +169,8 @@ export async function installRule(configRoot=join(homedir(),'.work-bundle'),opti
   const stagedRules=join(stage,'rules');await mkdir(stagedRules);
   for(const [path,contents] of original){await mkdir(dirname(join(stagedRules,path)),{recursive:true});await writeFile(join(stagedRules,path),contents,{mode:0o644})}
   await writeFile(join(stagedRules,ruleName),text,{mode:0o644});
-  await nativeRules(toolkit,'create-rules',stagedRules);await nativeRules(toolkit,'validate-rules',stagedRules);
+  const migrationCmd=global?'wb.py migrate-rules --scope global --apply':`wb.py migrate-rules --scope global --config-root ${configRoot} --apply`;
+  await nativeRules(toolkit,'create-rules',stagedRules,false,migrationCmd);await nativeRules(toolkit,'validate-rules',stagedRules);
   const staged=await snapshot(stagedRules),stagedEntries=indexEntries(staged.get('index.yaml')!);
   if(existingEntries.some(entry=>entry.id!==ruleId&&!stagedEntries.some(candidate=>isDeepStrictEqual(candidate,entry)))||[...original].some(([path,contents])=>path!=='index.yaml'&&path!==ruleName&&staged.get(path)!==contents))refusal('RULE_PRESERVATION_FAILED');
   if(!(sameFiles(original,present?await snapshot(rulesRoot):new Map()))||!sameFiles(sourceFiles,await snapshot(sourceRoot)))refusal('RULE_STORE_CHANGED');
@@ -148,14 +180,15 @@ export async function installRule(configRoot=join(homedir(),'.work-bundle'),opti
    const temporary=join(rulesRoot,`.${ruleId}-${randomUUID()}.tmp`);
    try{await writeFile(temporary,text,{flag:'wx',mode:0o644});await rename(temporary,target);effect='replaced'}finally{await rm(temporary,{force:true})}
   }
-  await nativeRules(toolkit,'create-rules',rulesRoot,global);
+  await nativeRules(toolkit,'create-rules',rulesRoot,global,migrationCmd);
   await nativeRules(toolkit,'validate-rules',rulesRoot,global);
   const final=await snapshot(rulesRoot);
   if(!sameFiles(staged,final))refusal('RULE_PRESERVATION_FAILED');
   return {ok:true,rule_effect:effect,index_effect:'registered',path:target};
  }catch(error){
-  const message=error instanceof Error?error.message:'';
-  return {ok:false,rule_effect:effect,index_effect:effect==='unchanged'?'unchanged':'failed',reason:message.startsWith('RULE_')||message==='INVALID_RULE_INSTALL'?message:'RULE_INSTALL_UNAVAILABLE',...(target?{path:target}:{})};
+  const code=error instanceof RuleRefusalError?error.code:error instanceof Error?error.message:'';
+  const reason=code.startsWith('RULE_')||code==='INVALID_RULE_INSTALL'?code:'RULE_INSTALL_UNAVAILABLE';
+  return {ok:false,rule_effect:effect,index_effect:effect==='unchanged'?'unchanged':'failed',reason,...(error instanceof RuleRefusalError&&error.detail?{message:error.detail}:{}),...(error instanceof RuleRefusalError&&error.migrationCommand?{migration_command:error.migrationCommand}:{}),...(target?{path:target}:{})};
  }finally{if(stage)await rm(stage,{recursive:true,force:true})}
 }
 

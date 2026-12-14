@@ -8,9 +8,9 @@ import childProcess from 'node:child_process';
 import {promisify} from 'node:util';
 import {parse} from 'yaml';
 import * as installer from '../scripts/install-skill.ts';
-const toolkit=parse(readFileSync(join(homedir(),'.work-bundle/bootstrap.yaml'),'utf8')).work_bundle_root as string;
+const toolkit=process.env.WB_GUI_TEST_TOOLKIT_ROOT||(parse(readFileSync(join(homedir(),'.work-bundle/bootstrap.yaml'),'utf8')).work_bundle_root as string);
 const id='work-bundle-gui-presentation';
-const body=(ruleId=id,extra='')=>`---\nid: ${ruleId}\napplies_when:\n  - user asks to present registered workspace artifacts\nenforcement: must\nload: conditional\nrequires: []\n---\n# Presentation\n\n## Purpose\nPresent workspace observations.\n\n## Must\nUse registered destinations.${extra}\n\n## Must Not\nInvent observations.\n\n## Validation\nVerify the destination.\n\n## On Violation\nReport the missing destination.\n`;
+const body=(ruleId=id,extra='')=>`---\nid: ${ruleId}\napplies_when:\n  - user asks to present registered workspace artifacts\nenforcement: mandatory\nload: conditional\nrequires: []\n---\n# Presentation\n\n## Purpose\nPresent workspace observations.\n\n## Must\nUse registered destinations.${extra}\n\n## Must Not\nInvent observations.\n\n## Validation\nVerify the destination.\n\n## On Violation\nReport the missing destination.\n`;
 async function native(command:string,root:string){await promisify(childProcess.execFile)('uv',['run','--python','3.13','--script',join(toolkit,'scripts/wb.py'),command,root],{cwd:toolkit});}
 async function fixture(run:(root:string,config:string,source:string)=>Promise<void>){const root=await realpath(await mkdtemp(join(tmpdir(),'wb-rule-install-')));try{const config=join(root,'config'),source=join(root,'source/rules');await mkdir(config);await mkdir(source,{recursive:true});await writeFile(join(config,'bootstrap.yaml'),`bootstrap_version: v1\nauthority: canonical\nwork_bundle_root: ${JSON.stringify(toolkit)}\nproject_registry: "$work_bundle_config_root/registry/projects.yaml"\nskill_registry: "$work_bundle_config_root/registry/skill-registry.yaml"\n`);await writeFile(join(source,`${id}.md`),body());await native('create-rules',source);await run(root,config,source);}finally{await rm(root,{recursive:true,force:true});}}
 const install=(config:string,source:string,replace?:typeof id)=>(installer as any).installRule(config,{ruleSourceRoot:source,replace});
@@ -46,7 +46,7 @@ test('first install is a native valid copy and completed repeat leaves bytes unc
 
 test('customized rule refuses overwrite and exact replacement preserves unrelated rules and settings',async()=>fixture(async(_root,config,source)=>{const rules=join(config,'rules');await mkdir(rules);const customized=body(id,' Customized by user.');await writeFile(join(rules,`${id}.md`),customized);await writeFile(join(rules,'unrelated.md'),body('unrelated'));await native('create-rules',rules);await writeFile(join(config,'settings.json'),'preserve settings');const before=parse(await readFile(join(rules,'index.yaml'),'utf8')).rules.find((entry:any)=>entry.id==='unrelated');const originalIndex=await readFile(join(rules,'index.yaml'),'utf8');const refused=await install(config,source);assert.equal(refused.ok,false);assert.equal(refused.reason,'RULE_DESTINATION_CONFLICT');assert.equal(refused.rule_effect,'unchanged');assert.equal(await readFile(join(rules,`${id}.md`),'utf8'),customized);assert.equal(await readFile(join(rules,'index.yaml'),'utf8'),originalIndex);const replaced=await install(config,source,id);assert.equal(replaced.ok,true);assert.equal(replaced.rule_effect,'replaced');assert.equal(replaced.index_effect,'registered');assert.equal(await readFile(join(rules,'unrelated.md'),'utf8'),body('unrelated'));assert.deepEqual(parse(await readFile(join(rules,'index.yaml'),'utf8')).rules.find((entry:any)=>entry.id==='unrelated'),before);assert.equal(await readFile(join(config,'settings.json'),'utf8'),'preserve settings');await native('validate-rules',rules);}));
 
-test('invalid source or source index mismatch has no destination effects',async()=>fixture(async(_root,config,source)=>{await writeFile(join(source,`${id}.md`),body('wrong-id'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('## Must Not','## Missing'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('enforcement: must','enforcement: should'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('user asks to present registered workspace artifacts','user asks to open registered workspace views'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);}));
+test('invalid source or source index mismatch has no destination effects',async()=>fixture(async(_root,config,source)=>{await writeFile(join(source,`${id}.md`),body('wrong-id'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('## Must Not','## Missing'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('enforcement: mandatory','enforcement: advisory'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('enforcement: mandatory','enforcement: must'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);await writeFile(join(source,`${id}.md`),body().replace('user asks to present registered workspace artifacts','user asks to open registered workspace views'));assert.equal((await install(config,source)).ok,false);assert.deepEqual(await readdir(config),['bootstrap.yaml']);}));
 
 test('existing unindexed, legacy, malformed, or unknown stores refuse before adding the rule',async()=>fixture(async(_root,config,source)=>{const rules=join(config,'rules');await mkdir(rules);await writeFile(join(rules,'unrelated.md'),body('unrelated'));assert.equal((await install(config,source)).reason,'RULE_EXISTING_STORE_INVALID');await native('create-rules',rules);const index=await readFile(join(rules,'index.yaml'),'utf8');await writeFile(join(rules,'legacy.yaml'),'id: legacy\n');assert.equal((await install(config,source)).reason,'RULE_EXISTING_STORE_INVALID');assert.equal(await readFile(join(rules,'legacy.yaml'),'utf8'),'id: legacy\n');await rm(join(rules,'legacy.yaml'));await writeFile(join(rules,'index.yaml'),'rules: [');assert.equal((await install(config,source)).ok,false);await writeFile(join(rules,'index.yaml'),index.replace('id: unrelated','id: unknown'));assert.equal((await install(config,source)).reason,'RULE_EXISTING_STORE_INVALID');assert.equal(await readFile(join(rules,'unrelated.md'),'utf8'),body('unrelated'));assert.equal(await exists(join(rules,`${id}.md`)),false);}));
 async function exists(path:string){try{await lstat(path);return true}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error}}
@@ -69,7 +69,7 @@ test('shipped presentation rule stays within 450 words, mirrors index.yaml, and 
  assert.ok(frontMatter,'shipped rule front matter');
  const metadata=parse(frontMatter);
  assert.equal(metadata.id,id);
- assert.equal(metadata.enforcement,'must');
+ assert.equal(metadata.enforcement,'mandatory');
  assert.equal(metadata.load,'conditional');
  assert.deepEqual(metadata.requires,[]);
  assert.ok(Array.isArray(metadata.applies_when)&&metadata.applies_when.some((entry:string)=>/milestone/i.test(entry)),'applies_when includes milestone trigger');
@@ -80,4 +80,32 @@ test('shipped presentation rule stays within 450 words, mirrors index.yaml, and 
  assert.equal(result.rule_effect,'installed');
  assert.equal(result.index_effect,'registered');
  await native('validate-rules',join(config,'rules'));
+}));
+
+test('unmigrated legacy store refuses cleanly with RULE_LEGACY_MIGRATION_REQUIRED and installs after wb.py migrate-rules',async()=>fixture(async(_root,config,source)=>{
+ const rules=join(config,'rules');
+ await mkdir(rules);
+ const legacyRule=body('legacy-custom').replace('enforcement: mandatory','enforcement: must');
+ const legacyIndex=`rules:\n  - id: legacy-custom\n    path: legacy-custom.md\n    applies_when:\n      - user asks to present registered workspace artifacts\n    enforcement: must\n    load: conditional\n    requires: []\n`;
+ await writeFile(join(rules,'legacy-custom.md'),legacyRule);
+ await writeFile(join(rules,'index.yaml'),legacyIndex);
+ await native('validate-rules',rules);
+
+ const refused=await install(config,source);
+ assert.equal(refused.ok,false,JSON.stringify(refused));
+ assert.equal(refused.reason,'RULE_LEGACY_MIGRATION_REQUIRED');
+ assert.equal(refused.rule_effect,'unchanged');
+ assert.equal(refused.index_effect,'unchanged');
+ assert.match(refused.message??'',/wb\.py migrate-rules/);
+ assert.match(refused.migration_command??'',/wb\.py migrate-rules --scope global.*--apply/);
+ assert.equal(await exists(join(rules,`${id}.md`)),false,'unmigrated store must not receive partial rule writes');
+ assert.equal(await readFile(join(rules,'legacy-custom.md'),'utf8'),legacyRule);
+ assert.equal(await readFile(join(rules,'index.yaml'),'utf8'),legacyIndex);
+
+ await promisify(childProcess.execFile)('uv',['run','--python','3.13','--script',join(toolkit,'scripts/wb.py'),'migrate-rules','--scope','global','--config-root',config,'--apply'],{cwd:toolkit});
+ const installed=await install(config,source);
+ assert.equal(installed.ok,true,JSON.stringify(installed));
+ assert.equal(installed.rule_effect,'installed');
+ assert.equal(installed.index_effect,'registered');
+ await native('validate-rules',rules);
 }));

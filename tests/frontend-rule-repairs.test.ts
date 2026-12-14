@@ -5,7 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {RulePanel} from '../src/components/dashboard/RulePanel.tsx';
 import type {Rule,Workspace} from '../shared/contracts.ts';
 
-const rule=(id:string,scope:Rule['scope'],workspaceId?:string):Rule=>({id,scope,workspaceId,path:'rules/'+id+'.md',status:null,appliesWhen:[],metadata:{enforcement:'must',load:'always'},diagnostics:[]});
+const rule=(id:string,scope:Rule['scope'],workspaceId?:string,enforcement='mandatory'):Rule=>({id,scope,workspaceId,path:'rules/'+id+'.md',status:null,appliesWhen:[],metadata:{enforcement,load:'always'},diagnostics:[]});
 const workspaces=[{id:'wb-a',slug:'slug-a',metadata:{workspace:{name:'Alpha workspace'}}},{id:'wb-b',slug:'Beta workspace',metadata:{}}] as Workspace[];
 const rules=[rule('shared','toolkit'),rule('global','global'),rule('alpha','workspace','wb-a'),rule('beta','workspace','wb-b')];
 test('rule scope and readable workspace labels are separate named filter buttons',()=>{
@@ -42,9 +42,9 @@ function harness(initial:RuleFilters={}){
 test('native label actions intersect scope and workspace; each header chip clears only its own field',()=>{
  const view=harness();
  view.click('Filter scope: Workspace');assert.deepEqual(view.rows(),['alpha','beta']);assert.deepEqual(view.filters(),{scope:'workspace'});
- assert.match(view.html(),/>2 rules</);assert.match(view.html(),/Workspace rules by enforcement: must 2/);
+ assert.match(view.html(),/>2 rules</);assert.match(view.html(),/Workspace rules by enforcement: Mandatory 2/);
  view.click('Filter workspace: Alpha workspace');assert.deepEqual(view.rows(),['alpha']);assert.deepEqual(view.filters(),{scope:'workspace',workspaceId:'wb-a'});
- assert.match(view.html(),/>1 rules</);assert.match(view.html(),/Workspace rules by enforcement: must 1/);assert.doesNotMatch(view.html(),/Toolkit rules by enforcement: must 1/);
+ assert.match(view.html(),/>1 rules</);assert.match(view.html(),/Workspace rules by enforcement: Mandatory 1/);assert.doesNotMatch(view.html(),/Toolkit rules by enforcement: Mandatory 1/);
  view.click('Clear scope filter: Workspace');assert.deepEqual(view.rows(),['alpha']);assert.equal(view.filters().workspaceId,'wb-a');assert.equal(view.filters().scope,undefined);
  view.click('Clear workspace filter: Alpha workspace');assert.deepEqual(view.rows(),['shared','global','alpha','beta']);assert.equal(view.filters().workspaceId,undefined);
 });
@@ -73,4 +73,30 @@ test('Dashboard and Rules page provide the same RulePanel with observed workspac
  const workspacePanel=nodes(RulesView({workspace,onRead:()=>{}})).find(n=>n.type===RulePanel)!;assert.deepEqual(workspacePanel.props.workspaces,[workspace]);
  const snapshot={capturedAt:'2026-10-28T00:00:00Z',workspaces:[workspace],rules,contracts:{catalog:'test',families:[]},diagnostics:[]} as unknown as Snapshot;
  const dashboardPanel=nodes(Dashboard({snapshot,navigate:()=>{},onRead:()=>{}})).find(n=>n.type===RulePanel)!;assert.deepEqual(dashboardPanel.props.workspaces,[workspace]);
+});
+test('RulePanel keeps canonical mandatory/advisory clean and flags legacy must/should rows with an amber badge and migration notice',()=>{
+ const cleanRules=[rule('canon-m','toolkit',undefined,'mandatory'),rule('canon-a','global',undefined,'advisory')];
+ const cleanHtml=renderToStaticMarkup(createElement(RulePanel,{rules:cleanRules,workspaces,onRead:()=>{}}));
+ assert.match(cleanHtml,/Mandatory/);
+ assert.match(cleanHtml,/Advisory/);
+ assert.doesNotMatch(cleanHtml,/badge tone-amber">Legacy</);
+ assert.doesNotMatch(cleanHtml,/migrate-rules/);
+
+ const mixedRules=[
+  rule('canon-m','toolkit',undefined,'mandatory'),
+  rule('legacy-m','global',undefined,'must'),
+  rule('legacy-s','workspace','wb-a','should'),
+ ];
+ const mixedHtml=renderToStaticMarkup(createElement(RulePanel,{rules:mixedRules,workspaces,onRead:()=>{}}));
+ assert.match(mixedHtml,/Toolkit rules by enforcement: Mandatory 1, Advisory 0/);
+ assert.match(mixedHtml,/Global user rules by enforcement: Mandatory 1, Advisory 0/);
+ assert.match(mixedHtml,/Workspace rules by enforcement: Mandatory 0, Advisory 1/);
+ assert.equal((mixedHtml.match(/badge tone-amber">Legacy</g)??[]).length,2,'exactly the two unmigrated legacy rows carry an amber Legacy badge');
+ assert.match(mixedHtml,/2 rules use legacy enforcement/);
+ assert.match(mixedHtml,/wb\.py migrate-rules/);
+
+ // Filtering to a canonical-only scope hides the legacy notice
+ const toolkitOnly=renderToStaticMarkup(RuleCatalog({rules:mixedRules,workspaces,onRead:()=>{},filters:{scope:'toolkit'},onFiltersChange:()=>{}}));
+ assert.doesNotMatch(toolkitOnly,/badge tone-amber">Legacy</);
+ assert.doesNotMatch(toolkitOnly,/migrate-rules/);
 });

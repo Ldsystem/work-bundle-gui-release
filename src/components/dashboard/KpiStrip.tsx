@@ -26,8 +26,8 @@ export function KpiStrip({snapshot}:{snapshot:Snapshot}){
    detail={fleet.notes.value===null?'No note index available':fleet.notes.missing?`${fleet.notes.missing} workspace${fleet.notes.missing>1?'s':''} unavailable`:`across ${known} workspace${known===1?'':'s'}`}/>
   <KpiTile label="Indexed rules" icon={ShieldCheck} tone="green"
    value={rulesPartial&&!rules.total?null:formatCount(rules.total)}
-   detail={rulesPartial?(rules.total?'Partial coverage · returned rules':'Index unavailable'):`${rules.enforcement.must} must · ${rules.enforcement.should} should · ${rules.enforcement.other} other`}
-   visual={(!rulesPartial||rules.total>0)&&<StackedBar thin label={rulesPartial?'Returned rule enforcement':'Rule enforcement'} segments={[{key:'must',label:'Must',value:rules.enforcement.must,tone:'green'},{key:'should',label:'Should',value:rules.enforcement.should,tone:'cyan'},{key:'other',label:'Other or undeclared',value:rules.enforcement.other,tone:'muted'}]}/>}/>
+   detail={rulesPartial?(rules.total?'Partial coverage · returned rules':'Index unavailable'):`${rules.enforcement.mandatory} mandatory · ${rules.enforcement.advisory} advisory · ${rules.enforcement.other} other${rules.enforcement.legacy?` · ${rules.enforcement.legacy} legacy`:''}`}
+   visual={(!rulesPartial||rules.total>0)&&<StackedBar thin label={rulesPartial?'Returned rule enforcement':'Rule enforcement'} segments={[{key:'mandatory',label:'Mandatory',value:rules.enforcement.mandatory,tone:'green'},{key:'advisory',label:'Advisory',value:rules.enforcement.advisory,tone:'cyan'},{key:'other',label:'Other or undeclared',value:rules.enforcement.other,tone:'muted'}]}/>}/>
   <KpiTile label="Indexed defects" icon={Bug} tone="amber"
    value={defectsPartial&&!defects.total?null:formatCount(defects.total)}
    detail={defectsPartial?(defects.total?'Partial coverage · returned defects':'Index unavailable'):`${defects.lifecycle.active} active · ${defects.lifecycle.archived} archived${defects.lifecycle.other?` · ${defects.lifecycle.other} other`:''}`}

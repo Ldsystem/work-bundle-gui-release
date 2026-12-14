@@ -12,7 +12,7 @@ test('quick operations start with Overview and end with Visible Rules and Creden
  assert.deepEqual(QUICK_OPERATIONS.slice(-2),['rules','credentials']);
 });
 import type {TimelinePlan,TimelineTask} from '../shared/contracts.ts';
-import {activityCalendar,activityContribution,calendarWeeks,countBy,formatBytes,memberProgress,memberProgressCounts,defectDistribution,fleetSummary,invocationSummary,keyed,latencyBand,latencyBySlowest,monthLabels,recordColumns,remoteCapabilitiesList,remoteMarkerSummary,repositoryState,ruleDistribution,sharedValue,weeklyActivity,workspacesByRecentActivity} from '../src/dashboard.ts';
+import {activityCalendar,activityContribution,calendarWeeks,countBy,enforcementOf,formatBytes,isLegacyEnforcement,memberProgress,memberProgressCounts,defectDistribution,fleetSummary,invocationSummary,keyed,latencyBand,latencyBySlowest,monthLabels,recordColumns,remoteCapabilitiesList,remoteMarkerSummary,repositoryState,ruleDistribution,sharedValue,weeklyActivity,workspacesByRecentActivity} from '../src/dashboard.ts';
 
 const workspace=(id:string,patch:Partial<Workspace>={}):Workspace=>({id,slug:id,available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:0,notes:0,rules:0,credentials:null},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'No index',entries:[]},diagnostics:[],...patch});
 const artifact=(data:Record<string,unknown>):Artifact=>({id:'record',family:'agenda',artifactType:'agenda',title:'Record',schemaVersion:1,status:'open',lifecycle:'active',path:'record.agenda.yaml',data,references:[]});
@@ -45,12 +45,15 @@ test('fleet totals sum only known counts and keep unknown inputs unavailable rat
  assert.equal(fleetSummary([workspace('zero')]).notes.value,0,'a known zero stays zero');
 });
 
-test('rule distribution separates scope and declared enforcement; undeclared or unknown enforcement is other',()=>{
+test('rule distribution separates scope and enforcement, rolls legacy must/should into mandatory/advisory, and tracks legacy count',()=>{
  const rule=(scope:Rule['scope'],enforcement?:unknown):Rule=>({id:'r',scope,path:'r.md',status:null,appliesWhen:null,metadata:enforcement===undefined?{}:{enforcement},diagnostics:[]});
- const d=ruleDistribution([rule('toolkit','must'),rule('toolkit','must'),rule('toolkit','should'),rule('global','MUST'),rule('workspace'),rule('workspace','should')]);
+ const sample=[rule('toolkit','mandatory'),rule('toolkit','must'),rule('toolkit','advisory'),rule('global','MUST'),rule('workspace'),rule('workspace','should')];
+ assert.deepEqual(sample.map(enforcementOf),['mandatory','mandatory','advisory','other','other','advisory']);
+ assert.deepEqual(sample.map(isLegacyEnforcement),[false,true,false,false,false,true]);
+ const d=ruleDistribution(sample);
  assert.equal(d.total,6);
- assert.deepEqual(d.enforcement,{must:2,should:2,other:2,total:6});
- assert.deepEqual(d.scopes.map(s=>[s.scope,s.counts.must,s.counts.should,s.counts.other]),[['toolkit',2,1,0],['global',0,0,1],['workspace',0,1,1]]);
+ assert.deepEqual(d.enforcement,{mandatory:2,advisory:2,other:2,legacy:2,total:6});
+ assert.deepEqual(d.scopes.map(s=>[s.scope,s.counts.mandatory,s.counts.advisory,s.counts.other,s.counts.legacy]),[['toolkit',2,1,0,1],['global',0,0,1,0],['workspace',0,1,1,1]]);
  assert.deepEqual(ruleDistribution([]).scopes.map(s=>s.counts.total),[0,0,0],'every scope is reported even when empty');
 });
 

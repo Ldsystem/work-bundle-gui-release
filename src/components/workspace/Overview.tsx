@@ -465,15 +465,19 @@ export function Overview({
           icon={ShieldCheck}
           tone="green"
           value={formatCount(w.counts.rules)}
-          detail={rulesMatch ? `${rules.enforcement.must} must · ${rules.enforcement.should} should · ${rules.enforcement.other} other` : undefined}
+          detail={
+            rulesMatch
+              ? `${rules.enforcement.mandatory} mandatory · ${rules.enforcement.advisory} advisory · ${rules.enforcement.other} other${rules.enforcement.legacy ? ` · ${rules.enforcement.legacy} legacy` : ''}`
+              : undefined
+          }
           visual={
             rulesMatch && (
               <StackedBar
                 thin
                 label="Rule enforcement"
                 segments={[
-                  {key: 'must', label: 'Must', value: rules.enforcement.must, tone: 'green'},
-                  {key: 'should', label: 'Should', value: rules.enforcement.should, tone: 'cyan'},
+                  {key: 'mandatory', label: 'Mandatory', value: rules.enforcement.mandatory, tone: 'green'},
+                  {key: 'advisory', label: 'Advisory', value: rules.enforcement.advisory, tone: 'cyan'},
                   {key: 'other', label: 'Other or undeclared', value: rules.enforcement.other, tone: 'muted'},
                 ]}
               />

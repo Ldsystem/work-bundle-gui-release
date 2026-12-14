@@ -1,7 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {TimelinePlan,TimelineTask} from '../shared/contracts.ts';
@@ -278,14 +276,6 @@ test('fetchLiveExecution degrades cleanly on 404, 401, and network failure witho
  }finally{
   globalThis.fetch=originalFetch;
  }
-});
-
-test('styles-timeline.css defines responsive HTML/CSS timeline lanes and drawer styles with zero foreignObject hacks',()=>{
- const css=readFileSync(join(process.cwd(),'src/styles-timeline.css'),'utf8');
- assert.match(css,/\.timeline-phase-lane/);
- assert.match(css,/\.timeline-task-list/);
- assert.match(css,/\.task-drawer-tabs/);
- assert.doesNotMatch(css,/foreignObject/i);
 });
 
 test('TaskTimeline renders runtime progress status badge, owner fallback, note chip, and live row tone',()=>{

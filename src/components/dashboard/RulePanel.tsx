@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {ShieldCheck, X} from 'lucide-react';
 import type {Rule, Workspace} from '../../../shared/contracts.ts';
-import {enforcementOf, keyed, ruleDistribution, type Enforcement} from '../../dashboard.ts';
+import {enforcementOf, isLegacyEnforcement, keyed, ruleDistribution, type Enforcement} from '../../dashboard.ts';
 import type {ViewerTarget} from '../ReadOnlyViewer.tsx';
 import {Badge, Chip, LegendItem, type Tone} from '../viz/Badge.tsx';
 import {Clip} from '../viz/Clip.tsx';
@@ -10,7 +10,8 @@ import {HudPanel} from '../viz/HudPanel.tsx';
 import {StackedBar} from '../viz/StackedBar.tsx';
 import {formatCount, observed} from './display.ts';
 
-const enforcementTone:Record<Enforcement,Tone>={must:'green',should:'cyan',other:'muted'};
+const enforcementTone:Record<Enforcement,Tone>={mandatory:'green',advisory:'cyan',other:'muted'};
+const enforcementLabel:Record<Enforcement,string>={mandatory:'Mandatory',advisory:'Advisory',other:'Other or undeclared'};
 const scopeLabel:Record<Rule['scope'],string>={toolkit:'Toolkit',global:'Global user',workspace:'Workspace'};
 export interface RuleFilters {scope?:Rule['scope'];workspaceId?:string}
 interface RulePanelProps {rules:Rule[];workspaces?:Pick<Workspace,'id'|'slug'|'metadata'>[];onRead:(target:ViewerTarget)=>void;title?:string;className?:string;incomplete?:boolean}
@@ -39,17 +40,19 @@ export function RuleCatalog({rules,workspaces=[],onRead,title='Indexed rules',cl
   {(!incomplete||rules.length>0)&&<div className="distribution">
    {d.scopes.map(({scope,counts})=><div className="dist-row" key={scope}>
     <span className="dist-label">{scopeLabel[scope]}</span>
-    <StackedBar label={scopeLabel[scope]+' rules by enforcement'} scale={scale} segments={(['must','should','other'] as const).map(e=>({key:e,label:e==='other'?'Other or undeclared':e,value:counts[e],tone:enforcementTone[e]}))}/>
+    <StackedBar label={scopeLabel[scope]+' rules by enforcement'} scale={scale} segments={(['mandatory','advisory','other'] as const).map(e=>({key:e,label:enforcementLabel[e],value:counts[e],tone:enforcementTone[e]}))}/>
     <b className="mono">{counts.total}</b>
    </div>)}
-   <p className="legend" aria-hidden="true"><LegendItem tone="green" label="Must" value={d.enforcement.must}/><LegendItem tone="cyan" label="Should" value={d.enforcement.should}/><LegendItem tone="muted" label="Other or undeclared" value={d.enforcement.other}/></p>
+   <p className="legend" aria-hidden="true"><LegendItem tone="green" label="Mandatory" value={d.enforcement.mandatory}/><LegendItem tone="cyan" label="Advisory" value={d.enforcement.advisory}/><LegendItem tone="muted" label="Other or undeclared" value={d.enforcement.other}/>{d.enforcement.legacy>0&&<LegendItem tone="amber" label="Legacy" value={d.enforcement.legacy}/>}</p>
   </div>}
-  <div className="bounded-list rules-list catalog-list" data-testid="rules-list">{!filtered.length?<div className="empty"><p>{active?'No rules match these filters.':incomplete?'Rule records unavailable.':'No rules are indexed in the enabled scopes.'}</p>{active&&<button onClick={()=>onFiltersChange({})}>Clear filters</button>}</div>:keyed(filtered,r=>r.scope+'\u0000'+(r.workspaceId??'')+'\u0000'+r.id+'\u0000'+r.path).map(({key,item:rule})=>{const e=enforcementOf(rule);return <div className="catalog-row" key={key}>
+  {d.enforcement.legacy>0&&<p className="panel-foot warning" role="note">{formatCount(d.enforcement.legacy)} {d.enforcement.legacy===1?'rule uses':'rules use'} legacy enforcement (<code className="mono">must</code>/<code className="mono">should</code>). Run <code className="mono">wb.py migrate-rules</code> to migrate.</p>}
+  <div className="bounded-list rules-list catalog-list" data-testid="rules-list">{!filtered.length?<div className="empty"><p>{active?'No rules match these filters.':incomplete?'Rule records unavailable.':'No rules are indexed in the enabled scopes.'}</p>{active&&<button onClick={()=>onFiltersChange({})}>Clear filters</button>}</div>:keyed(filtered,r=>r.scope+'\u0000'+(r.workspaceId??'')+'\u0000'+r.id+'\u0000'+r.path).map(({key,item:rule})=>{const e=enforcementOf(rule),legacy=isLegacyEnforcement(rule);return <div className="catalog-row" key={key}>
    <div className="catalog-main"><Copyable value={rule.id} className="catalog-title" textClassName="mono" label={'Copy rule ID: '+rule.id}/><Copyable value={rule.path} className="file-path" label={'Copy rule path: '+rule.path}/></div>
    <div className="catalog-facts">
     <button className="rule-filter-label" aria-label={'Filter scope: '+scopeLabel[rule.scope]} aria-pressed={filters.scope===rule.scope} onClick={()=>onFiltersChange({...filters,scope:rule.scope})}>{scopeLabel[rule.scope]}</button>
     {rule.workspaceId&&<button className="rule-filter-label rule-workspace-label" aria-label={'Filter workspace: '+workspaceLabel(rule.workspaceId)} aria-pressed={filters.workspaceId===rule.workspaceId} onClick={()=>onFiltersChange({...filters,workspaceId:rule.workspaceId})}><Clip text={workspaceLabel(rule.workspaceId)} focusable={false}/></button>}
     <Badge tone={enforcementTone[e]} dot><span className="sr-only">Enforcement: </span>{observed(rule.metadata.enforcement)}</Badge>
+    {legacy&&<Badge tone="amber">Legacy</Badge>}
     <Chip mono><span className="sr-only">Load: </span>{observed(rule.metadata.load)}</Chip>
    </div>
    <div className="catalog-action">{rule.contentRef&&<button onClick={()=>onRead({ref:rule.contentRef!,label:rule.id,type:'rule',scope:rule.scope,workspaceId:rule.workspaceId})}>Read</button>}</div>

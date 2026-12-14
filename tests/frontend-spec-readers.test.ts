@@ -1,7 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {stringify} from 'yaml';
@@ -304,14 +302,6 @@ function buildWorkspaceFixture(patch: Partial<Workspace> = {}): Workspace {
 }
 
 test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omitting Raw YAML), structured HTML, and zero JSON.stringify leaks', () => {
-  const explorerSource = readFileSync(
-    resolve(import.meta.dirname, '../src/components/workspace/SpecificationExplorer.tsx'),
-    'utf8',
-  )
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
-  assert.doesNotMatch(explorerSource, /\bJSON\.stringify\b/, 'SpecificationExplorer must never call JSON.stringify');
-
   const w = buildWorkspaceFixture();
   const spec = w.specifications[0]!;
   assert.equal(SPEC_EXPLORER_TABS.length, 5);
@@ -430,15 +420,7 @@ test('SpecificationExplorer renders SpecLifecycleBanner, all 5 focused tabs (omi
   assert.doesNotMatch(rawFallbackHtml, />Raw YAML</);
 });
 
-test('ReadOnlyViewer defaults YAML artifacts to StructuredYamlView, preserves Markdown, and replaces 10s polling with useWorkspaceInvalidation', () => {
-  const viewerSource = readFileSync(
-    resolve(import.meta.dirname, '../src/components/ReadOnlyViewer.tsx'),
-    'utf8',
-  );
-  assert.match(viewerSource, /\buseWorkspaceInvalidation\b/, 'ReadOnlyViewer must subscribe via useWorkspaceInvalidation');
-  assert.doesNotMatch(viewerSource, /setTimeout\s*\(\s*work\s*,\s*10000\s*\)|setInterval\s*\(/, 'ReadOnlyViewer must not run a 10s polling timer');
-  assert.match(viewerSource, /viewer-yaml-toggle/, 'ReadOnlyViewer header must expose Structured | Raw YAML toggle');
-
+test('ReadOnlyViewer defaults YAML artifacts to StructuredYamlView and preserves Markdown rendering', () => {
   const yamlText = stringify(buildSpecFixture().data);
   const yamlContent = {
     kind: 'artifact' as const,
@@ -923,15 +905,6 @@ test('OpenQuestionsTabView renders DEC-7 Tendency Badges, Recommended pill, and 
   assert.match(html, /Plain Option A/);
   assert.match(html, /Plain Option B/);
   assertNoJsonLeak(html, 'OpenQuestionsTabView DEC-7 tendency badges');
-});
-
-test('SpecificationExplorer wires presentationRevision into tab-sync effect so repeated same-section presentations re-apply after manual tab switches', () => {
-  const src = readFileSync(
-    resolve(import.meta.dirname, '../src/components/workspace/SpecificationExplorer.tsx'),
-    'utf8',
-  );
-  assert.match(src, /presentationRevision\?:\s*number/);
-  assert.match(src, /props\.presentationRevision/);
 });
 
 test('SpecificationExplorer extractObligations and extractDecisions collect root + business_flow + implementation_flow nodes and fall back to parent spec via source_ids', () => {

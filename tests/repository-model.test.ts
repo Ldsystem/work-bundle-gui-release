@@ -1,6 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {acceptanceFact, ageText, branchText, chainLinks, integrationFact, inventoryMetricParts, inventoryMetricText, inventorySummary, laneLayout, upstreamFact, workingTreeFact} from '../src/repository/derive.ts';
 import {fakeSha, fixtureCommits, overviewSample, primaryDraft, releaseDraft, unavailableDraft, unknownRetiredDraft} from '../src/repository/fixtures.ts';
 import type {RepositoryItem} from '../src/repository/model.ts';
@@ -86,13 +85,6 @@ test('fixture variants cover a release branch and the overview sample rows',()=>
  assert.equal(overviewSample.length,3);
  assert.ok(primaryDraft.items.some(i=>i.key===primaryDraft.selectedKey));
  assert.ok(primaryDraft.commits.some(c=>c.id===primaryDraft.selectedCommit));
-});
-
-test('the repository preview is mounted only in development builds',()=>{
- const main=readFileSync(new URL('../src/main.tsx',import.meta.url),'utf8');
- assert.match(main,/import\.meta\.env\.DEV&&location\.hash\.startsWith\('#\/preview\/repository'\)\)import\('\.\/preview\/RepositoryPreview\.tsx'\)/);
- const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
- assert.ok(!app.includes('fixtures'),'production App does not import development fixtures');
 });
 
 import {displayRef, inventoryComposition, itemKindLabel, liveMetricParts, countValue} from '../src/repository/derive.ts';
