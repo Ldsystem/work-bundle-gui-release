@@ -479,7 +479,7 @@ test('SemanticFlowController overlays flow errors without layout shift, omits re
   initialDetailError:'This reference is unavailable in the current workspace.',
  }));
  assert.match(detailErrHtml,/class="flow-detail hud-panel"/,'displayDetail remains mounted');
- assert.match(detailErrHtml,/class="flow-error-slot flow-detail-error-slot is-active"[^>]*aria-live="assertive"/);
+ assert.match(detailErrHtml,/class="flow-detail-error-slot is-overlay is-active"[^>]*aria-live="assertive"/);
  assert.match(detailErrHtml,/This reference is unavailable in the current workspace\./);
 });
 

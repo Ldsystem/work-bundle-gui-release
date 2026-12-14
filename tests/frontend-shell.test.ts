@@ -23,6 +23,7 @@ import {
 import {
  FullLoginDialog,
  attachClosedByFallback,
+ attachNativeAutofocus,
  handleFullLoginDialogCancel,
  handleFullLoginDialogClose,
 } from '../src/components/FullLoginDialog.tsx';
@@ -564,8 +565,14 @@ test('FullLoginDialog renders native <dialog> without redundant ARIA overrides, 
  assert.doesNotMatch(idleHtml,/role="dialog"/);
  assert.doesNotMatch(idleHtml,/aria-modal=/);
  assert.match(idleHtml,/<header class="full-login-head">[\s\S]*id="full-login-title"[\s\S]*aria-label="Close sign in"/);
- assert.match(idleHtml,/<div class="full-login-body">[\s\S]*class="login-error-slot"[\s\S]*<form id="full-login-form"[\s\S]*autoFocus=""|autofocus=""/i);
+ assert.match(idleHtml,/<div class="full-login-body">[\s\S]*class="login-error-slot"[\s\S]*<form id="full-login-form"[\s\S]*<input[^>]*autofocus=""[^>]*autoComplete="username"/i);
  assert.match(idleHtml,/<footer class="full-login-actions">[\s\S]*type="button"[^>]*>Stay in Scoped Presentation<\/button>[\s\S]*type="submit" form="full-login-form" class="primary"[^>]*>Sign in<\/button>/);
+
+ // Native autofocus ref helper writes DOM content attribute so showModal() focuses Username on every open
+ const attrs=new Map<string,string>();
+ attachNativeAutofocus({setAttribute:(name,value)=>attrs.set(name,value)});
+ assert.equal(attrs.get('autofocus'),'');
+ attachNativeAutofocus(null);
 
  const busyErrorHtml=renderToStaticMarkup(createElement(FullLoginDialog,{
   ...baseProps,

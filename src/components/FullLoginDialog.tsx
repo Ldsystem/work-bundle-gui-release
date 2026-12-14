@@ -13,6 +13,12 @@ export interface FullLoginDialogProps {
   onClose: () => void;
 }
 
+export function attachNativeAutofocus(
+  el: {setAttribute: (name: string, value: string) => void} | null,
+): void {
+  el?.setAttribute('autofocus', '');
+}
+
 export function isPointOutsideRect(
   point: {clientX: number; clientY: number},
   rect: {left: number; right: number; top: number; bottom: number},
@@ -159,12 +165,13 @@ export function FullLoginDialog({
           id="full-login-form"
           onSubmit={event => {
             event.preventDefault();
-            void onSubmit();
+            if (!busy) void onSubmit();
           }}
         >
           <label>
             Username
             <input
+              ref={attachNativeAutofocus}
               autoFocus
               autoComplete="username"
               value={username}

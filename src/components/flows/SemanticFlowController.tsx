@@ -549,10 +549,15 @@ export default function SemanticFlowController({
   const nodeSelectedVisible = !!(s.nodeId && effectiveGraph?.nodes.some(n => n.id === s.nodeId));
   const useInlinePopover = flowDisplayMode === 'graph' && showInspector && nodeSelectedVisible;
 
+  const detailErrorOverlay = Boolean(displayDetail || (s.nodeId && detailBusy));
   const inspectorNode = showInspector ? (
     <>
       <div
-        className={'flow-error-slot flow-detail-error-slot' + (detailError ? ' is-active' : '')}
+        className={
+          'flow-detail-error-slot' +
+          (detailErrorOverlay ? ' is-overlay' : '') +
+          (detailError ? ' is-active' : '')
+        }
         aria-live="assertive"
         aria-atomic="true"
       >
