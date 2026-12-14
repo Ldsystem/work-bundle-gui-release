@@ -11,6 +11,7 @@ import {
  LIVE_REFRESH_KEY,
 } from '../src/refresh.tsx';
 import {
+ AppNoticeStack,
  headerLinkHref,
  layoutModeFor,
  railCollapsedForMode,
@@ -19,6 +20,13 @@ import {
  OperationalSidebar,
  ScopedPresentationBadge,
 } from '../src/App.tsx';
+import {
+ FullLoginDialog,
+ attachClosedByFallback,
+ attachNativeAutofocus,
+ handleFullLoginDialogCancel,
+ handleFullLoginDialogClose,
+} from '../src/components/FullLoginDialog.tsx';
 import {WorkspaceConsole} from '../src/components/workspace/WorkspaceConsole.tsx';
 import {Overview} from '../src/components/workspace/Overview.tsx';
 import {ChannelStatusBanner,InteractionStatus} from '../src/components/InteractionStatus.tsx';
@@ -538,4 +546,114 @@ test('connectPresentationPage preserves multi-attempt reconnect, bootProof, fast
  fake2.trigger('interaction:state',{status:'available',reference:'ref-e',documentRef:'1'.repeat(32)});
  assert.equal(states2.at(-1)?.reason,'CHANNEL_UNAVAILABLE');
  await conn2.dispose();
+});
+
+test('FullLoginDialog renders native <dialog> without redundant ARIA overrides, toggles closedby, and enforces cancel/close/Safari fallback semantics',()=>{
+ const baseProps={
+  open:true,
+  username:'alice',
+  password:'',
+  busy:false,
+  error:'',
+  onUsernameChange:()=>{},
+  onPasswordChange:()=>{},
+  onSubmit:()=>{},
+  onClose:()=>{},
+ };
+ const idleHtml=renderToStaticMarkup(createElement(FullLoginDialog,baseProps));
+ assert.match(idleHtml,/<dialog[^>]*class="full-login-dialog"[^>]*aria-labelledby="full-login-title"[^>]*closedby="any"/);
+ assert.doesNotMatch(idleHtml,/role="dialog"/);
+ assert.doesNotMatch(idleHtml,/aria-modal=/);
+ assert.match(idleHtml,/<header class="full-login-head">[\s\S]*id="full-login-title"[\s\S]*aria-label="Close sign in"/);
+ assert.match(idleHtml,/<div class="full-login-body">[\s\S]*class="login-error-slot"[\s\S]*<form id="full-login-form"[\s\S]*<input[^>]*autofocus=""[^>]*autoComplete="username"/i);
+ assert.match(idleHtml,/<footer class="full-login-actions">[\s\S]*type="button"[^>]*>Stay in Scoped Presentation<\/button>[\s\S]*type="submit" form="full-login-form" class="primary"[^>]*>Sign in<\/button>/);
+
+ // Native autofocus ref helper writes DOM content attribute so showModal() focuses Username on every open
+ const attrs=new Map<string,string>();
+ attachNativeAutofocus({setAttribute:(name,value)=>attrs.set(name,value)});
+ assert.equal(attrs.get('autofocus'),'');
+ attachNativeAutofocus(null);
+
+ const busyErrorHtml=renderToStaticMarkup(createElement(FullLoginDialog,{
+  ...baseProps,
+  busy:true,
+  error:'Sign-in failed. Check your local username and password.',
+ }));
+ assert.match(busyErrorHtml,/closedby="none"/);
+ assert.match(busyErrorHtml,/class="login-error-slot is-active"[^>]*aria-live="assertive"/);
+ assert.match(busyErrorHtml,/role="alert"[^>]*>Sign-in failed\. Check your local username and password\./);
+ assert.match(busyErrorHtml,/>Signing in…<\/button>/);
+
+ // Cancel (Escape) dismisses when idle and blocks dismissal while signing in
+ let closedCount=0;
+ let prevented=0;
+ handleFullLoginDialogCancel({preventDefault:()=>{prevented++;}},false,()=>{closedCount++;});
+ assert.equal(prevented,1);
+ assert.equal(closedCount,1);
+ handleFullLoginDialogCancel({preventDefault:()=>{prevented++;}},true,()=>{closedCount++;});
+ assert.equal(prevented,2);
+ assert.equal(closedCount,1,'busy sign-in blocks Escape dismissal');
+
+ // Native close resets returnValue and syncs open->false only when open && !busy
+ const fakeDialog={returnValue:'stale'};
+ handleFullLoginDialogClose(fakeDialog,{open:true,busy:false},()=>{closedCount++;});
+ assert.equal(fakeDialog.returnValue,'');
+ assert.equal(closedCount,2);
+ fakeDialog.returnValue='stale-2';
+ handleFullLoginDialogClose(fakeDialog,{open:false,busy:false},()=>{closedCount++;});
+ assert.equal(fakeDialog.returnValue,'');
+ assert.equal(closedCount,2,'already closed React state does not double-fire onClose');
+ fakeDialog.returnValue='stale-3';
+ handleFullLoginDialogClose(fakeDialog,{open:true,busy:true},()=>{closedCount++;});
+ assert.equal(fakeDialog.returnValue,'');
+ assert.equal(closedCount,2,'busy state prevents unexpected close sync');
+
+ // Safari closedby fallback requires both pointerdown and pointerup outside dialog rect and respects busy
+ const listeners=new Map<string,(e:any)=>void>();
+ let fallbackCloses=0;
+ let busyFlag=false;
+ const detach=attachClosedByFallback({
+  getBoundingClientRect:()=>({left:100,right:500,top:100,bottom:400}),
+  addEventListener:(type,fn)=>listeners.set(type,fn),
+  removeEventListener:(type,fn)=>{if(listeners.get(type)===fn)listeners.delete(type);},
+  close:()=>{fallbackCloses++;},
+ },()=>busyFlag);
+ // Drag starting inside and releasing outside must NOT dismiss
+ listeners.get('pointerdown')?.({clientX:200,clientY:200});
+ listeners.get('pointerup')?.({clientX:20,clientY:20});
+ assert.equal(fallbackCloses,0,'text-selection drag ending on backdrop must not close dialog');
+ // Click fully outside while idle closes
+ listeners.get('pointerdown')?.({clientX:20,clientY:20});
+ listeners.get('pointerup')?.({clientX:24,clientY:22});
+ assert.equal(fallbackCloses,1);
+ // Click fully outside while busy does not close
+ busyFlag=true;
+ listeners.get('pointerdown')?.({clientX:20,clientY:20});
+ listeners.get('pointerup')?.({clientX:20,clientY:20});
+ assert.equal(fallbackCloses,1);
+ detach();
+ assert.equal(listeners.size,0);
+});
+
+test('AppNoticeStack hosts channel banner, refresh warning, and link notices in a fixed ARIA live region without inline styles',()=>{
+ const emptyHtml=renderToStaticMarkup(createElement(AppNoticeStack,{
+  interactionState:{status:'available'},
+ }));
+ assert.match(emptyHtml,/<div class="app-notice-stack" role="region" aria-label="Notifications" aria-live="polite"/);
+ assert.doesNotMatch(emptyHtml,/style=/);
+
+ const activeHtml=renderToStaticMarkup(createElement(AppNoticeStack,{
+  interactionState:{status:'available',mode:'channel',channelId:'a'.repeat(32),reason:'CHANNEL_OCCUPIED'},
+  takeover:async()=>{},
+  leaveChannel:()=>{},
+  error:'Observation refresh failed.',
+  linkBusy:true,
+  linkError:'Deep link unavailable.',
+ }));
+ assert.match(activeHtml,/class="app-notice-stack has-notices"/);
+ assert.match(activeHtml,/Active in another tab/);
+ assert.match(activeHtml,/class="app-notice-item refresh-warning">Observation refresh failed\./);
+ assert.match(activeHtml,/Resolving admitted destination…/);
+ assert.match(activeHtml,/Deep link unavailable\./);
+ assert.doesNotMatch(activeHtml,/style=/);
 });

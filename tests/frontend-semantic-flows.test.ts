@@ -418,3 +418,96 @@ test('SemanticFlowDetail renders DEC-7 typed option tendency badges directly fro
  assert.match(html,/Stripped by Referrer-Policy: no-referrer\./);
  assert.match(html,/Legacy string choice/);
 });
+
+test('SemanticFlowController overlays flow errors without layout shift, omits redundant selection hint, and keeps detailError visible alongside displayDetail',()=>{
+ const seedModelProj=structuredClone(semanticScaleExample.projections.model_children) as FlowProjection;
+ seedModelProj.scope={...seedModelProj.scope,workspace_id:'wb-example',source_id:'model-work-bundle',node_id:undefined,operation:'roots'};
+
+ // Flow without error renders no redundant flow-selection-hint
+ const cleanHtml=renderToStaticMarkup(createElement(SemanticFlowController,{
+  workspaceId:'wb-example',
+  selection:{...initialSelection,view:'workspace',operation:'flows',workspaceId:'wb-example'},
+  navigate:()=>{},
+  onRead:()=>{},
+  initialCatalogState:'ready',
+  initialModels:[{id:'model-work-bundle',title:'WorkBundle workspace semantic graph'}],
+  seedProjection:seedModelProj,
+ }));
+ assert.doesNotMatch(cleanHtml,/flow-selection-hint/);
+ assert.match(cleanHtml,/class="flow-error-overlay"[^>]*aria-live="assertive"/);
+
+ // Flow error mounts inside .flow-error-overlay inside .flow-workbench/.flow-graph-region (not above .flow-workbench)
+ const errHtml=renderToStaticMarkup(createElement(SemanticFlowController,{
+  workspaceId:'wb-example',
+  selection:{...initialSelection,view:'workspace',operation:'flows',workspaceId:'wb-example'},
+  navigate:()=>{},
+  onRead:()=>{},
+  initialCatalogState:'ready',
+  initialModels:[{id:'model-work-bundle',title:'WorkBundle workspace semantic graph'}],
+  seedProjection:seedModelProj,
+  initialError:'The flow has changed. Reload to read its current version.',
+ }));
+ const workbenchIdx=errHtml.indexOf('class="flow-workbench');
+ const overlayIdx=errHtml.indexOf('class="flow-error-overlay"');
+ const errMsgIdx=errHtml.indexOf('The flow has changed. Reload to read its current version.');
+ assert.ok(workbenchIdx>=0&&overlayIdx>workbenchIdx&&errMsgIdx>overlayIdx,'flow error must mount inside positioned overlay after workbench start');
+
+ // L550 regression check: detailError stays visible in reserved slot even when displayDetail is mounted
+ const specArtifact={
+  id:'spec-example',
+  title:'Example Specification',
+  family:'specification',
+  artifactType:'specification',
+  schemaVersion:3,
+  status:'verified',
+  lifecycle:'active',
+  path:'.work-bundle/orchestration/spec/active/spec-example.yaml',
+  contentRef:'b'.repeat(32),
+  data:semanticExample.specification,
+  references:[],
+ } as any;
+ const specProj=structuredClone(semanticScaleExample.projections.business_detail) as FlowProjection;
+ specProj.scope={...specProj.scope,workspace_id:'wb-example',source_kind:'specification',source_id:specArtifact.id,view:'business',operation:'roots',node_id:undefined};
+ const targetNodeId=specProj.nodes[0].id;
+ const detailErrHtml=renderToStaticMarkup(createElement(SemanticFlowController,{
+  workspaceId:'wb-example',
+  specification:specArtifact,
+  selection:{...initialSelection,view:'workspace',operation:'specifications',workspaceId:'wb-example',flowView:'business',nodeId:targetNodeId},
+  navigate:()=>{},
+  onRead:()=>{},
+  seedProjection:specProj,
+  initialDetailError:'This reference is unavailable in the current workspace.',
+ }));
+ assert.match(detailErrHtml,/class="flow-detail hud-panel"/,'displayDetail remains mounted');
+ assert.match(detailErrHtml,/class="flow-detail-error-slot is-overlay is-active"[^>]*aria-live="assertive"/);
+ assert.match(detailErrHtml,/This reference is unavailable in the current workspace\./);
+});
+
+test('SemanticFlowDetail defaults omitted open-question blocking to true and reserves a constant-height taskError slot',()=>{
+ const proj=structuredClone(semanticScaleExample.projections.business_detail) as FlowProjection;
+ proj.selected_detail!.context={
+  questions:[
+   {id:'OQ-DEFAULT',uncertainty:'Unmarked question defaults to blocking'},
+   {id:'OQ-NONBLOCK',uncertainty:'Explicit non-blocking question',blocking:false},
+   {id:'OQ-RESOLVED',uncertainty:'Resolved question clears blocking',status:'resolved',resolution:'Done'},
+  ] as any,
+ };
+ const noErrHtml=renderToStaticMarkup(createElement(SemanticFlowDetail,{
+  projection:proj,
+  references:flowReferences(proj),
+  ...detailProps,
+ }));
+ const blockingBadges=noErrHtml.match(/>Blocking<\/span>/g)??[];
+ assert.equal(blockingBadges.length,1,'only OQ-DEFAULT renders Blocking (blocking !== false && !resolved)');
+ assert.match(noErrHtml,/>Resolved<\/span>/);
+ assert.match(noErrHtml,/class="flow-error-slot flow-task-error-slot"[^>]*aria-live="assertive"/,'reserved taskError slot is mounted even without an error');
+
+ const withErrHtml=renderToStaticMarkup(createElement(SemanticFlowDetail,{
+  projection:proj,
+  references:flowReferences(proj),
+  taskError:'Task links changed or could not be read.',
+  ...detailProps,
+ }));
+ assert.match(withErrHtml,/class="flow-error-slot flow-task-error-slot is-active"[^>]*aria-live="assertive"/);
+ assert.match(withErrHtml,/Task links changed or could not be read\./);
+});

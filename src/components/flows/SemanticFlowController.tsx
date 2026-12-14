@@ -104,6 +104,8 @@ interface Props {
   initialModels?: NonNullable<FlowData['models']>;
   initialCatalogState?: 'loading' | 'ready' | 'unavailable';
   initialFreshness?: FlowFreshness | null;
+  initialError?: string;
+  initialDetailError?: string;
 }
 
 export default function SemanticFlowController({
@@ -122,6 +124,8 @@ export default function SemanticFlowController({
   initialModels = [],
   initialCatalogState = 'loading',
   initialFreshness = null,
+  initialError = '',
+  initialDetailError = '',
 }: Props) {
   const view: FlowView = specification ? s.flowView : 'model';
   const [models, setModels] = useState<NonNullable<FlowData['models']>>(initialModels);
@@ -140,8 +144,8 @@ export default function SemanticFlowController({
   const [detailBusy, setDetailBusy] = useState(false);
   const [taskBusy, setTaskBusy] = useState(false);
   const [following, setFollowing] = useState(false);
-  const [error, setError] = useState('');
-  const [detailError, setDetailError] = useState('');
+  const [error, setError] = useState(initialError);
+  const [detailError, setDetailError] = useState(initialDetailError);
   const [taskError, setTaskError] = useState('');
   const [retry, setRetry] = useState(0);
   const [highlight, setHighlight] = useState<{scope: string; nodeId: string; outputId: string}>();
@@ -545,13 +549,24 @@ export default function SemanticFlowController({
   const nodeSelectedVisible = !!(s.nodeId && effectiveGraph?.nodes.some(n => n.id === s.nodeId));
   const useInlinePopover = flowDisplayMode === 'graph' && showInspector && nodeSelectedVisible;
 
+  const detailErrorOverlay = Boolean(displayDetail || (s.nodeId && detailBusy));
   const inspectorNode = showInspector ? (
     <>
-      {detailError && !displayDetail && (
-        <p className="flow-message warning" role="alert">
-          {detailError}
-        </p>
-      )}
+      <div
+        className={
+          'flow-detail-error-slot' +
+          (detailErrorOverlay ? ' is-overlay' : '') +
+          (detailError ? ' is-active' : '')
+        }
+        aria-live="assertive"
+        aria-atomic="true"
+      >
+        {detailError && (
+          <p className="flow-message warning" role="alert">
+            {detailError}
+          </p>
+        )}
+      </div>
       {displayDetail ? (
         <SemanticFlowDetail
           projection={displayDetail}
@@ -719,13 +734,15 @@ export default function SemanticFlowController({
               </details>
             </div>
           )}
-          {error && (
-            <p className="flow-message warning" role="alert">
-              {error}
-            </p>
-          )}
           <div className={'flow-workbench' + (focused && showInspector && !useInlinePopover ? ' has-inspector' : '')}>
             <div className="flow-graph-region" aria-busy={busy && !effectiveGraph}>
+              <div className="flow-error-overlay" aria-live="assertive" aria-atomic="true">
+                {error && (
+                  <p className="flow-message warning" role="alert">
+                    {error}
+                  </p>
+                )}
+              </div>
               {effectiveGraph && !effectiveGraph.diagnostic ? (
                 <SemanticFlow
                   projection={effectiveGraph}
@@ -756,11 +773,6 @@ export default function SemanticFlowController({
                   </small>
                 </div>
               )}
-              {!s.nodeId && effectiveGraph?.nodes.length ? (
-                <p className="flow-selection-hint muted">
-                  Click any node to inspect its contracts and decisions beside it, or double-click a container to drill into children.
-                </p>
-              ) : null}
             </div>
             {showInspector && !useInlinePopover && (
               <aside className={'flow-detail-region' + (focused ? ' flow-inspector-drawer' : '')} aria-label="Selected node inspector" aria-busy={detailBusy && !displayDetail}>
