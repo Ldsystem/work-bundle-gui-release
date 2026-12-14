@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {readFileSync} from 'node:fs';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {
@@ -656,4 +657,21 @@ test('AppNoticeStack hosts channel banner, refresh warning, and link notices in 
  assert.match(activeHtml,/Resolving admitted destination…/);
  assert.match(activeHtml,/Deep link unavailable\./);
  assert.doesNotMatch(activeHtml,/style=/);
+});
+
+test('shell and scroll containers establish containing blocks so .sr-only descendants cannot inflate root scroll height',()=>{
+ const css=readFileSync(new URL('../src/styles.css',import.meta.url),'utf8');
+ const ruleBody=(selector:string)=>{
+  const escaped=selector.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const match=css.match(new RegExp(`(?:^|\\n)${escaped}\\{([^}]*)\\}`));
+  assert.ok(match,`expected CSS rule for ${selector}`);
+  return match[1];
+ };
+ const appRule=ruleBody('.application');
+ assert.match(appRule,/\bposition:relative\b/);
+ assert.match(appRule,/\bheight:100dvh\b/);
+ assert.match(appRule,/\boverflow:hidden\b/);
+ for(const selector of ['.app-body','.main-content','.common-sidebar','.workspace-console','.bounded-list','.hud-panel','.table-scroll','.stage-track','.timeline-scroll','.viewer-body','.row-list']){
+  assert.match(ruleBody(selector),/\bposition:relative\b/,`${selector} must contain positioned .sr-only descendants`);
+ }
 });
