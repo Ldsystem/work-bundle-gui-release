@@ -8,7 +8,10 @@ export interface Unresolved { source: string; field: string; targetId: string; r
 export interface Rule { id:string;scope:'toolkit'|'global'|'workspace';workspaceId?:string;path:string;status:string|null;appliesWhen:unknown;metadata:Record<string,unknown>;contentRef?:string;diagnostics:string[] }
 export interface Defect { id:string;status:string|null;lifecycle?:string;severity:string|null;deviation:string|null;action:string|null;path?:string;contentRef?:string }
 export interface Note { id:string;title:string;path:string;status:string|null;tags:string[];relations:{target:string;type:string}[];contentRef?:string;metadata:Record<string,unknown> }
-export interface KnowledgeLanguagePolicy { language:string;source:'workspace'|'global'|'default';valid:boolean;indexCompatibility:'compatible'|'degraded';warning?:string;diagnostics:Diagnostic[] }
+export type KnowledgeLanguageProfileId = 'en' | 'zh' | 'ja-ko' | 'other';
+export type KnowledgeFtsTokenizer = 'unicode61' | 'trigram';
+export interface KnowledgeIndexCompatibility { status:'compatible';profile:KnowledgeLanguageProfileId;embeddingModel:string;embeddingModelVersion:string;dimensions:number;ftsTokenizer:KnowledgeFtsTokenizer;warning:string|null }
+export interface KnowledgeLanguagePolicy { language:string;source:'workspace'|'global'|'default';valid:boolean;indexCompatibility:KnowledgeIndexCompatibility;diagnostics:Diagnostic[] }
 export interface RemoteExecutionEnvironment { osFamily:'linux'|'windows'; arch?:string; purpose?:string; preferredSync?:'auto'|'tar'|'rsync'; syncExcludes?:string[] }
 export interface RemoteExecutionMarker { schemaVersion:1; mode:'required'|'preferred'; defaultEnvironment:string; environments:Record<string,RemoteExecutionEnvironment> }
 export interface RemoteMachineCapabilities { hasTar:boolean|null; hasRsync:boolean|null; hasGit:boolean|null; hasPython3:boolean|null; hasPwsh:boolean|null; hasPowerShell:boolean|null }

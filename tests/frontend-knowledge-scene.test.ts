@@ -156,16 +156,27 @@ test('KnowledgeScene renders full-bleed 3D backdrop, auto-collapsible left catal
   assert.match(emptyHtml, /No curated notes are available/);
   assert.match(emptyHtml, /data-testid="knowledge-language-indicator"/);
   assert.match(emptyHtml, /data-language="en"/);
+  assert.match(emptyHtml, /data-profile="en"/);
+  assert.match(emptyHtml, /data-compatibility="compatible"/);
+  assert.match(emptyHtml, /bge-small-en-v1\.5/);
+  assert.match(emptyHtml, /unicode61/);
+  assert.doesNotMatch(emptyHtml, /data-testid="knowledge-language-warning"/);
 });
 
-test('KnowledgeScene renders knowledge language indicator and non-hover warnings across notes, tags, and empty states', () => {
-  const workspaceOverride = {
+test('KnowledgeScene renders language-keyed index profiles without false non-EN warnings and surfaces invalid settings', () => {
+  const zhPolicy = {
     language: 'zh-CN',
     source: 'workspace' as const,
     valid: true,
-    indexCompatibility: 'degraded' as const,
-    warning:
-      "Configured knowledge language 'zh-CN' is non-English while the active FTS5 (unicode61) and vector (BAAI/bge-small-en-v1.5) backend is English-optimized; lexical and semantic recall may degrade.",
+    indexCompatibility: {
+      status: 'compatible' as const,
+      profile: 'zh' as const,
+      embeddingModel: 'BAAI/bge-small-zh-v1.5',
+      embeddingModelVersion: 'v1.5',
+      dimensions: 512,
+      ftsTokenizer: 'trigram' as const,
+      warning: null,
+    },
     diagnostics: [],
   };
 
@@ -173,7 +184,7 @@ test('KnowledgeScene renders knowledge language indicator and non-hover warnings
     const html = renderToStaticMarkup(
       createElement(KnowledgeScene, {
         notes: SAMPLE_NOTES,
-        knowledgeLanguage: workspaceOverride,
+        knowledgeLanguage: zhPolicy,
         noteId: '',
         mode,
         focusedTag: '',
@@ -184,12 +195,79 @@ test('KnowledgeScene renders knowledge language indicator and non-hover warnings
     assert.match(html, /data-testid="knowledge-language-indicator"/);
     assert.match(html, /data-language="zh-CN"/);
     assert.match(html, /data-source="workspace"/);
-    assert.match(html, /data-compatibility="degraded"/);
+    assert.match(html, /data-compatibility="compatible"/);
+    assert.match(html, /data-profile="zh"/);
+    assert.match(html, /data-embedding-model="BAAI\/bge-small-zh-v1\.5"/);
+    assert.match(html, /data-dimensions="512"/);
+    assert.match(html, /data-fts-tokenizer="trigram"/);
     assert.match(html, /workspace/);
-    assert.match(html, /non-EN index/);
-    assert.match(html, /data-testid="knowledge-language-warning"/);
-    assert.match(html, /BAAI\/bge-small-en-v1\.5/);
+    assert.match(html, /bge-small-zh-v1\.5/);
+    assert.match(html, /trigram/);
+    assert.doesNotMatch(html, /non-EN index/);
+    assert.doesNotMatch(html, /knowledge-language-pill is-warning/);
+    assert.doesNotMatch(html, /data-testid="knowledge-language-warning"/);
   }
+
+  const jaHtml = renderToStaticMarkup(
+    createElement(KnowledgeScene, {
+      notes: SAMPLE_NOTES,
+      knowledgeLanguage: {
+        language: 'ja-JP',
+        source: 'workspace' as const,
+        valid: true,
+        indexCompatibility: {
+          status: 'compatible' as const,
+          profile: 'ja-ko' as const,
+          embeddingModel: 'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2',
+          embeddingModelVersion: 'v2',
+          dimensions: 384,
+          ftsTokenizer: 'trigram' as const,
+          warning: null,
+        },
+        diagnostics: [],
+      },
+      noteId: '',
+      mode: 'notes',
+      focusedTag: '',
+      diagnostics: [],
+      navigate: () => {},
+    }),
+  );
+  assert.match(jaHtml, /data-profile="ja-ko"/);
+  assert.match(jaHtml, /paraphrase-multilingual-MiniLM-L12-v2/);
+  assert.match(jaHtml, /trigram/);
+  assert.doesNotMatch(jaHtml, /non-EN index|data-testid="knowledge-language-warning"/);
+
+  const frHtml = renderToStaticMarkup(
+    createElement(KnowledgeScene, {
+      notes: [],
+      knowledgeLanguage: {
+        language: 'fr',
+        source: 'global' as const,
+        valid: true,
+        indexCompatibility: {
+          status: 'compatible' as const,
+          profile: 'other' as const,
+          embeddingModel: 'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2',
+          embeddingModelVersion: 'v2',
+          dimensions: 384,
+          ftsTokenizer: 'unicode61' as const,
+          warning: null,
+        },
+        diagnostics: [],
+      },
+      noteId: '',
+      mode: 'notes',
+      focusedTag: '',
+      diagnostics: [],
+      navigate: () => {},
+    }),
+  );
+  assert.match(frHtml, /data-profile="other"/);
+  assert.match(frHtml, /data-fts-tokenizer="unicode61"/);
+  assert.match(frHtml, /paraphrase-multilingual-MiniLM-L12-v2/);
+  assert.match(frHtml, /unicode61/);
+  assert.doesNotMatch(frHtml, /non-EN index|data-testid="knowledge-language-warning"/);
 
   const invalidEmptyHtml = renderToStaticMarkup(
     createElement(KnowledgeScene, {
@@ -198,7 +276,15 @@ test('KnowledgeScene renders knowledge language indicator and non-hover warnings
         language: 'en',
         source: 'default',
         valid: false,
-        indexCompatibility: 'compatible',
+        indexCompatibility: {
+          status: 'compatible',
+          profile: 'en',
+          embeddingModel: 'BAAI/bge-small-en-v1.5',
+          embeddingModelVersion: 'v1.5',
+          dimensions: 384,
+          ftsTokenizer: 'unicode61',
+          warning: null,
+        },
         diagnostics: [
           {
             code: 'WB_INFRASTRUCTURE_SCHEMA_INVALID',
@@ -215,6 +301,7 @@ test('KnowledgeScene renders knowledge language indicator and non-hover warnings
   );
   assert.match(invalidEmptyHtml, /data-testid="knowledge-language-indicator"/);
   assert.match(invalidEmptyHtml, /data-valid="false"/);
+  assert.match(invalidEmptyHtml, /knowledge-language-pill is-warning/);
   assert.match(invalidEmptyHtml, /invalid/);
   assert.match(invalidEmptyHtml, /data-testid="knowledge-language-warning"/);
   assert.match(invalidEmptyHtml, /Workspace knowledge language settings failed validation/);

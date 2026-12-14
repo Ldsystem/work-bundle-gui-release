@@ -214,9 +214,22 @@ const DEFAULT_KNOWLEDGE_LANGUAGE: KnowledgeLanguagePolicy = {
   language: 'en',
   source: 'default',
   valid: true,
-  indexCompatibility: 'compatible',
+  indexCompatibility: {
+    status: 'compatible',
+    profile: 'en',
+    embeddingModel: 'BAAI/bge-small-en-v1.5',
+    embeddingModelVersion: 'v1.5',
+    dimensions: 384,
+    ftsTokenizer: 'unicode61',
+    warning: null,
+  },
   diagnostics: [],
 };
+
+function shortEmbeddingModelName(model: string): string {
+  const slash = model.lastIndexOf('/');
+  return slash >= 0 ? model.slice(slash + 1) : model;
+}
 
 export function formatKnowledgeLanguage(tag: string): {label: string; code: string} {
   const code = tag.trim() || 'en';
@@ -285,19 +298,17 @@ export default function KnowledgeScene({
   );
   const effectiveLanguage = knowledgeLanguage ?? DEFAULT_KNOWLEDGE_LANGUAGE;
   const langDisplay = formatKnowledgeLanguage(effectiveLanguage.language);
+  const compat = effectiveLanguage.indexCompatibility;
+  const modelLabel = shortEmbeddingModelName(compat.embeddingModel);
   const languageIssues: Diagnostic[] = [
     ...effectiveLanguage.diagnostics,
-    ...(effectiveLanguage.indexCompatibility === 'degraded' && effectiveLanguage.warning
-      ? [{code: 'KNOWLEDGE_LANGUAGE_INDEX_DEGRADED', message: effectiveLanguage.warning}]
+    ...(compat.warning
+      ? [{code: 'KNOWLEDGE_LANGUAGE_INDEX_WARNING', message: compat.warning}]
       : []),
   ];
-  const hasLanguageAlert = !effectiveLanguage.valid || effectiveLanguage.indexCompatibility === 'degraded';
-  const languageAriaLabel = `Knowledge language: ${langDisplay.label} (${langDisplay.code}), source: ${effectiveLanguage.source}${
-    !effectiveLanguage.valid
-      ? ', invalid language settings'
-      : effectiveLanguage.indexCompatibility === 'degraded'
-        ? ', non-English index compatibility warning'
-        : ''
+  const hasLanguageAlert = !effectiveLanguage.valid || Boolean(compat.warning);
+  const languageAriaLabel = `Knowledge language: ${langDisplay.label} (${langDisplay.code}), source: ${effectiveLanguage.source}, index profile: ${compat.profile}, embedding: ${compat.embeddingModel} (${compat.dimensions}d), FTS5 tokenizer: ${compat.ftsTokenizer}${
+    !effectiveLanguage.valid ? ', invalid language settings' : ''
   }`;
   const languageIndicator = (
     <div
@@ -307,17 +318,22 @@ export default function KnowledgeScene({
       data-language={effectiveLanguage.language}
       data-source={effectiveLanguage.source}
       data-valid={effectiveLanguage.valid ? 'true' : 'false'}
-      data-compatibility={effectiveLanguage.indexCompatibility}
+      data-compatibility={compat.status}
+      data-profile={compat.profile}
+      data-embedding-model={compat.embeddingModel}
+      data-dimensions={String(compat.dimensions)}
+      data-fts-tokenizer={compat.ftsTokenizer}
+      title={`${compat.embeddingModel} (${compat.dimensions}d) · FTS5 ${compat.ftsTokenizer}`}
       aria-label={languageAriaLabel}
     >
       <Globe size={13} aria-hidden="true" />
       <span>{langDisplay.label}</span>
       {langDisplay.label !== langDisplay.code && <span className="mono muted">{langDisplay.code}</span>}
       {effectiveLanguage.source === 'workspace' && <Badge tone="blue">workspace</Badge>}
+      <span className="mono muted" data-testid="knowledge-index-profile">
+        {modelLabel} · {compat.ftsTokenizer}
+      </span>
       {!effectiveLanguage.valid && <Badge tone="amber">invalid</Badge>}
-      {effectiveLanguage.valid && effectiveLanguage.indexCompatibility === 'degraded' && (
-        <Badge tone="amber">non-EN index</Badge>
-      )}
     </div>
   );
 

@@ -21,7 +21,7 @@ import {
 import { remoteAuthorityHost, runRepositoryGit } from './repository-git.ts';
 import { parseRawRemoteExecutionMarker } from '../shared/repository.ts';
 import type { RepositoryContext, RepositoryMember, RepositoryServiceOptions } from './repository.ts';
-import type { Snapshot, Workspace, Repository, Diagnostic, Rule, KnowledgeLanguagePolicy, RemoteExecutionMarker } from '../shared/contracts.ts';
+import type { Snapshot, Workspace, Repository, Diagnostic, Rule, KnowledgeIndexCompatibility, KnowledgeLanguagePolicy, KnowledgeLanguageProfileId, RemoteExecutionMarker } from '../shared/contracts.ts';
 import type {FlowCoreRead} from './semantic-flows.ts';
 export const unloadedInvocations=()=>emptyInvocations('Invocation observations are not loaded for this view','Retained observations only');
 export const unloadedRemoteStatus=()=>projectRemoteStatusSummary(unavailableRemoteStatus('global',null,'Remote status is not loaded for restricted views'));
@@ -42,6 +42,17 @@ export function screenedMetadata(value:unknown,remote=false,inRemoteExecution=fa
  return value;
 }
 const KNOWLEDGE_LANGUAGE_TAG_RE=/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$/;
+const KNOWLEDGE_LANGUAGE_PROFILES:Record<KnowledgeLanguageProfileId,Omit<KnowledgeIndexCompatibility,'status'|'warning'>>={
+ en:{profile:'en',embeddingModel:'BAAI/bge-small-en-v1.5',embeddingModelVersion:'v1.5',dimensions:384,ftsTokenizer:'unicode61'},
+ zh:{profile:'zh',embeddingModel:'BAAI/bge-small-zh-v1.5',embeddingModelVersion:'v1.5',dimensions:512,ftsTokenizer:'trigram'},
+ 'ja-ko':{profile:'ja-ko',embeddingModel:'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2',embeddingModelVersion:'v2',dimensions:384,ftsTokenizer:'trigram'},
+ other:{profile:'other',embeddingModel:'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2',embeddingModelVersion:'v2',dimensions:384,ftsTokenizer:'unicode61'},
+};
+export function resolveKnowledgeIndexCompatibility(language:string):KnowledgeIndexCompatibility {
+ const primary=(language||'en').split('-',1)[0]?.toLowerCase()??'en';
+ const key:KnowledgeLanguageProfileId=primary==='en'?'en':primary==='zh'?'zh':(primary==='ja'||primary==='ko')?'ja-ko':'other';
+ return {status:'compatible',...KNOWLEDGE_LANGUAGE_PROFILES[key],warning:null};
+}
 function parseKnowledgeLanguageScope(container:unknown,scopeLabel:'Global'|'Workspace'):{present:boolean;valid:boolean;language?:string;diagnostics:Diagnostic[]}{
  if(!container||typeof container!=='object'||Array.isArray(container)||!('knowledge' in container))return {present:false,valid:true,diagnostics:[]};
  const block=(container as Record<string,unknown>).knowledge;
@@ -62,10 +73,7 @@ export function resolveKnowledgeLanguage(bootstrap:unknown,workspaceMetadata:unk
  let source:KnowledgeLanguagePolicy['source']='default';
  if(workspaceScope.present&&workspaceScope.valid&&workspaceScope.language){language=workspaceScope.language;source='workspace';}
  else if(globalScope.present&&globalScope.valid&&globalScope.language){language=globalScope.language;source='global';}
- const primary=language.split('-',1)[0]?.toLowerCase()??'en';
- const indexCompatibility:KnowledgeLanguagePolicy['indexCompatibility']=primary==='en'?'compatible':'degraded';
- const warning=indexCompatibility==='degraded'?`Configured knowledge language '${language}' is non-English while the active FTS5 (unicode61) and vector (BAAI/bge-small-en-v1.5) backend is English-optimized; lexical and semantic recall may degrade.`:undefined;
- return {language,source,valid:globalScope.valid&&workspaceScope.valid,indexCompatibility,...(warning?{warning}:{}),diagnostics:[...globalScope.diagnostics,...workspaceScope.diagnostics]};
+ return {language,source,valid:globalScope.valid&&workspaceScope.valid,indexCompatibility:resolveKnowledgeIndexCompatibility(language),diagnostics:[...globalScope.diagnostics,...workspaceScope.diagnostics]};
 }
 function metadataProjection(raw:Record<string,any>):Record<string,unknown>{const result:Record<string,unknown>={};for(const key of ['metadata_version','authority','workspace','industry','prefer_subagent','control_plane','source_repositories','orchestration_control'])if(raw[key]!==undefined)result[key]=screenedMetadata(raw[key]);if(raw.workspace_resources){result.workspace_resources=Object.fromEntries(Object.entries(raw.workspace_resources).map(([key,v])=>[key,key==='credential_store'?{status:(v as any).status??null}:screenedMetadata(v)]))}if(raw.status!==undefined)result.status=raw.status;return result}
 function directMemberPath(repo:any):string|undefined {

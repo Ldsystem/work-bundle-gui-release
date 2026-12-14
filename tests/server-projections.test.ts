@@ -16,6 +16,9 @@ test('typed evidence requires catalog locator namespace and exact optional bindi
  const entries=[{type:'task',id:'task-shared',bindings:{plan:'plan-two',phase:'phase-two'},relation:'validates'},{type:'task',id:'task-shared',bindings:{plan:'plan-one'},relation:'validates'},{type:'root-plan',id:'plan-one',relation:'confirms'},{type:'root-plan',id:'plan-one',bindings:{source_spec:'spec-other'},relation:'confirms'},{type:'task',id:'task-shared',bindings:{plan:'plan-one',phase:'phase-one',state:'active'},relation:'validates'}];
  const linkFor=(rows=entries,artifacts=[target,other,root])=>evidenceLinks({schema_version:2,evidence:rows},'wb-one',catalog,artifacts,[],admitted,[]);
  const links=linkFor();assert.equal(links[0].contentRef,other.contentRef);assert.equal(links[1].contentRef,undefined);assert.equal(links[2].contentRef,root.contentRef,'semantic parent is optional when not in locator');assert.equal(links[3].contentRef,undefined);assert.equal(links[4].contentRef,undefined);
+ const v3Links=evidenceLinks({schema_version:3,evidence:entries},'wb-one',catalog,[target,other,root],[],admitted,[]);
+ assert.equal(v3Links[0].contentRef,other.contentRef,'note-contract-v3 resolves typed catalog artifact evidence');
+ assert.equal(v3Links[2].contentRef,root.contentRef,'note-contract-v3 resolves optional-parent catalog artifact evidence');
  assert.equal(linkFor([entries[0]],[target,other,{...other,path:'duplicate'}])[0].contentRef,undefined);
  const malformed=[{...entries[0],path:'one'},{...entries[0],extra:true},{...entries[0],bindings:{plan:'plan-two',phase:'phase-two',unknown:'value'}},{...entries[0],relation:'accepts'},{...entries[0],id:'../task-shared'},{...entries[0],type:'plan'}];
  for(const entry of malformed)assert.equal(linkFor([entry] as typeof entries)[0].contentRef,undefined);
@@ -33,9 +36,12 @@ test('canonical note IDs, historical paths, unsupported versions and file metada
  for(const type of ['deployment_record','delivery_record','runtime_observation'])assert.equal(linkFor({type,path:file.path,relation:'observes'})[0].contentRef,'file');
  for(const path of ['member/undeclared.ts','credentials/credentials.yaml',note.path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'])assert.equal(linkFor({type:'source_code',path,relation:'implements'})[0].contentRef,undefined,path);
  const legacy={type:'specification',path:'.work-bundle/orchestration/spec/active/spec-one.spec.md',relation:'confirms'};
- for(const version of [undefined,1,2]){const link=linkFor(legacy,[note],version)[0];assert.match(link.label,/spec-one/);assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
+ for(const version of [undefined,1,2,3]){const link=linkFor(legacy,[note],version)[0];assert.match(link.label,/spec-one/);assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
  assert.equal(linkFor(ref,[note],1)[0].contentRef,undefined);
- for(const version of [3,null,'2',0]){const link=linkFor({type:'source_code',path:file.path,relation:'implements'},[note],version)[0];assert.equal(link.contentRef,undefined);assert.match(link.reason!,/Unsupported/);}
+ assert.equal(linkFor(ref,[note],3)[0].contentRef,'n','note-contract-v3 admits typed source_note evidence');
+ assert.equal(linkFor({type:'source_code',path:file.path,relation:'implements'},[note],3)[0].contentRef,'file','note-contract-v3 admits file evidence');
+ assert.equal(evidenceLinks({schema_version:3,embedding:{include:true},evidence:[ref]},'wb-one',catalog,[],[note],admitted,[file])[0].contentRef,'n','note-contract-v3 without embedding.chunk_strategy resolves typed evidence cleanly');
+ for(const version of [4,null,'2','3',0]){const link=linkFor({type:'source_code',path:file.path,relation:'implements'},[note],version)[0];assert.equal(link.contentRef,undefined);assert.match(link.reason!,/Unsupported/);}
  assert.equal(evidenceLinks({evidence:[ref]},'wb-one',catalog,[],[note],admitted,[file])[0].contentRef,undefined,'only absent version defaults to historical v1');
  assert.deepEqual(evidenceLinks({evidence:[]},'wb-one',catalog,[],[note],admitted,[file]),[],'removed references do not persist');
  assert.ok(evidenceLinks({schema_version:2,evidence:{}},'wb-one',catalog,[],[],[],[])[0].reason);
@@ -281,32 +287,67 @@ test('task-plan keys cannot follow a rebound workspace root or inconsistent work
  }finally{await rm(f.root,{recursive:true,force:true})}
 });
 
-test('SnapshotReader resolves knowledgeLanguage with workspace > global > default en precedence and local non-leaking diagnostics',async()=>{
- assert.deepEqual(resolveKnowledgeLanguage({},{}),{language:'en',source:'default',valid:true,indexCompatibility:'compatible',diagnostics:[]});
- assert.deepEqual(resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en-US'}},{}),{language:'en-US',source:'global',valid:true,indexCompatibility:'compatible',diagnostics:[]});
- const wsDegraded=resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en'}},{knowledge:{schema_version:1,language:'zh-CN'}});
- assert.equal(wsDegraded.language,'zh-CN');assert.equal(wsDegraded.source,'workspace');assert.equal(wsDegraded.valid,true);assert.equal(wsDegraded.indexCompatibility,'degraded');assert.match(wsDegraded.warning!,/BAAI\/bge-small-en-v1\.5/);
+test('SnapshotReader resolves language-keyed knowledgeLanguage profiles without derived-index reads and admits sv=1/2/3 notes',async()=>{
+ const enCompat={status:'compatible',profile:'en',embeddingModel:'BAAI/bge-small-en-v1.5',embeddingModelVersion:'v1.5',dimensions:384,ftsTokenizer:'unicode61',warning:null};
+ const zhCompat={status:'compatible',profile:'zh',embeddingModel:'BAAI/bge-small-zh-v1.5',embeddingModelVersion:'v1.5',dimensions:512,ftsTokenizer:'trigram',warning:null};
+ const jaKoCompat={status:'compatible',profile:'ja-ko',embeddingModel:'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2',embeddingModelVersion:'v2',dimensions:384,ftsTokenizer:'trigram',warning:null};
+ const otherCompat={status:'compatible',profile:'other',embeddingModel:'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2',embeddingModelVersion:'v2',dimensions:384,ftsTokenizer:'unicode61',warning:null};
+
+ assert.deepEqual(resolveKnowledgeLanguage({},{}),{language:'en',source:'default',valid:true,indexCompatibility:enCompat,diagnostics:[]});
+ assert.deepEqual(resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en-US'}},{}),{language:'en-US',source:'global',valid:true,indexCompatibility:enCompat,diagnostics:[]});
+ assert.deepEqual(resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en'}},{knowledge:{schema_version:1,language:'zh-CN'}}),{language:'zh-CN',source:'workspace',valid:true,indexCompatibility:zhCompat,diagnostics:[]});
+ assert.deepEqual(resolveKnowledgeLanguage({},{knowledge:{schema_version:1,language:'ja-JP'}}),{language:'ja-JP',source:'workspace',valid:true,indexCompatibility:jaKoCompat,diagnostics:[]});
+ assert.deepEqual(resolveKnowledgeLanguage({},{knowledge:{schema_version:1,language:'ko-KR'}}),{language:'ko-KR',source:'workspace',valid:true,indexCompatibility:jaKoCompat,diagnostics:[]});
+ assert.deepEqual(resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'fr'}},{}),{language:'fr',source:'global',valid:true,indexCompatibility:otherCompat,diagnostics:[]});
+
  const mixedInvalid=resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'fr'}},{knowledge:{schema_version:1,language:'en-us'}});
- assert.equal(mixedInvalid.language,'fr');assert.equal(mixedInvalid.source,'global');assert.equal(mixedInvalid.valid,false);assert.equal(mixedInvalid.diagnostics.length,1);assert.doesNotMatch(mixedInvalid.diagnostics[0].message,/en-us|\/|\\/);
+ assert.equal(mixedInvalid.language,'fr');assert.equal(mixedInvalid.source,'global');assert.equal(mixedInvalid.valid,false);assert.deepEqual(mixedInvalid.indexCompatibility,otherCompat);assert.equal(mixedInvalid.diagnostics.length,1);assert.doesNotMatch(mixedInvalid.diagnostics[0].message,/en-us|\/|\\/);
  const newlineInvalid=resolveKnowledgeLanguage({knowledge:{schema_version:1,language:'en\n'}},{});
- assert.equal(newlineInvalid.valid,false);assert.equal(newlineInvalid.source,'default');assert.equal(newlineInvalid.language,'en');
+ assert.equal(newlineInvalid.valid,false);assert.equal(newlineInvalid.source,'default');assert.equal(newlineInvalid.language,'en');assert.deepEqual(newlineInvalid.indexCompatibility,enCompat);
 
  const root=await mkdtemp(join(tmpdir(),'wb-lang-gui-')),config=join(root,'config');
  const write=async(path:string,data:unknown)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,stringify(data))};
  try{
   const toolkit=await testToolkitRoot();
-  await write(join(root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-lang',slug:'Lang',mode:'multi-repository'},source_repositories:[],knowledge:{schema_version:99,language:'SECRET_CANARY_VALUE'}});
+  await write(join(root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-lang',slug:'Lang',mode:'multi-repository'},source_repositories:[],knowledge:{schema_version:1,language:'zh-CN'}});
+  await mkdir(join(root,'.work-bundle/knowledge/indexes'),{recursive:true});
+  await writeFile(join(root,'.work-bundle/knowledge/indexes/knowledge.sqlite'),'SYNTHETIC_UNTOUCHED_INDEX_CANARY');
+  await mkdir(join(root,'.work-bundle/knowledge/notes'),{recursive:true});
+  await writeFile(join(root,'.work-bundle/knowledge/notes/v1.md'),'---\nid: note-v1\ntitle: Legacy V1\nsensitivity: normal\ntags: [legacy]\n---\nBody');
+  await writeFile(join(root,'.work-bundle/knowledge/notes/v2.md'),'---\nschema_version: 2\nid: note-v2\ntitle: Legacy V2\nsensitivity: normal\ntags: [legacy]\nembedding:\n  include: true\n  chunk_strategy: section\n---\nBody');
+  await writeFile(join(root,'.work-bundle/knowledge/notes/v3.md'),'---\nschema_version: 3\nid: note-v3\ntitle: Current V3\nsensitivity: normal\ntags: [v3]\nembedding:\n  include: true\n---\nBody');
   await write(join(config,'bootstrap.yaml'),{work_bundle_root:toolkit,project_registry:'$work_bundle_config_root/registry/projects.yaml',knowledge:{schema_version:1,language:'en'}});
   await write(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-lang':{workspace_root:root}}});
-  const reader=new SnapshotReader({configRoot:config,ttlMs:0});
-  const snap=await reader.snapshot('wb-lang');
+
+  const indexDir=join(fs.realpathSync(root),'.work-bundle/knowledge/indexes');
+  const originalOpen=fs.openSync;
+  let indexOpens=0;
+  fs.openSync=((...args:any[])=>{if(String(args[0]).startsWith(indexDir))indexOpens++;return (originalOpen as any)(...args)}) as typeof fs.openSync;
+  syncBuiltinESMExports();
+  let snap;
+  try{
+   const reader=new SnapshotReader({configRoot:config,ttlMs:0});
+   snap=await reader.snapshot('wb-lang');
+  }finally{
+   fs.openSync=originalOpen;
+   syncBuiltinESMExports();
+  }
   const ws=snap.workspaces.find(w=>w.id==='wb-lang')!;
-  assert.equal(ws.available,true,'invalid optional knowledge block must not mark workspace unavailable');
-  assert.equal(ws.knowledgeLanguage?.language,'en');
-  assert.equal(ws.knowledgeLanguage?.source,'global');
-  assert.equal(ws.knowledgeLanguage?.valid,false);
-  assert.equal(ws.knowledgeLanguage?.diagnostics.length,1);
-  assert.doesNotMatch(JSON.stringify(ws.knowledgeLanguage),/SECRET_CANARY_VALUE|bootstrap\.yaml|project\.yaml/);
+  assert.equal(ws.available,true);
+  assert.equal(indexOpens,0,'GUI language policy resolution must never read .work-bundle/knowledge/indexes/*');
+  assert.deepEqual(ws.knowledgeLanguage,{language:'zh-CN',source:'workspace',valid:true,indexCompatibility:zhCompat,diagnostics:[]});
+  assert.deepEqual(ws.notes.map(n=>n.id).sort(),['note-v1','note-v2','note-v3']);
+
+  await write(join(root,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id:'wb-lang',slug:'Lang',mode:'multi-repository'},source_repositories:[],knowledge:{schema_version:99,language:'SECRET_CANARY_VALUE'}});
+  const invalidSnap=await new SnapshotReader({configRoot:config,ttlMs:0}).snapshot('wb-lang');
+  const invalidWs=invalidSnap.workspaces.find(w=>w.id==='wb-lang')!;
+  assert.equal(invalidWs.available,true,'invalid optional knowledge block must not mark workspace unavailable');
+  assert.equal(invalidWs.knowledgeLanguage?.language,'en');
+  assert.equal(invalidWs.knowledgeLanguage?.source,'global');
+  assert.equal(invalidWs.knowledgeLanguage?.valid,false);
+  assert.deepEqual(invalidWs.knowledgeLanguage?.indexCompatibility,enCompat);
+  assert.equal(invalidWs.knowledgeLanguage?.diagnostics.length,1);
+  assert.doesNotMatch(JSON.stringify(invalidWs.knowledgeLanguage),/SECRET_CANARY_VALUE|bootstrap\.yaml|project\.yaml/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
 

@@ -71,8 +71,11 @@ test('typed facade evidence uses scoped IDs and independent member file handles 
    const detail=(await facade.getRecord('wb-a',source.recordKey)).data.detail as import('../shared/contracts.ts').Note;assert.deepEqual(detail.tags,['kept']);assert.deepEqual(detail.relations,[{target:'note-target',type:'related_notes'}]);assert.deepEqual(detail.metadata.evidence,evidence);
    // Remove unavailable references without touching the graph/tag metadata.
    await f.write(notePath,'---\n'+stringify({...header,evidence:[]})+'---\n# Source');assert.deepEqual((await facade.getContent('wb-a',source.contentRef!)).data.links,[]);
-   // Historical content remains readable; unsupported versions acquire no action.
-   for(const version of [1,3]){await f.write(notePath,'---\n'+stringify({...header,schema_version:version,evidence:[evidence[2]]})+'---\n# Source');const link=(await facade.getContent('wb-a',source.contentRef!)).data.links[0];assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
+   // Note-contract-v3 admits typed evidence; legacy v1 and unsupported versions acquire no typed action.
+   await f.write(notePath,'---\n'+stringify({...header,schema_version:3,embedding:{include:true},evidence:[evidence[2]]})+'---\n# Source');
+   const v3Link=(await facade.getContent('wb-a',source.contentRef!)).data.links[0];
+   assert.ok(v3Link.contentRef);assert.equal(v3Link.reason,undefined);
+   for(const version of [1,4]){await f.write(notePath,'---\n'+stringify({...header,schema_version:version,evidence:[evidence[2]]})+'---\n# Source');const link=(await facade.getContent('wb-a',source.contentRef!)).data.links[0];assert.ok(link.reason);assert.equal(link.contentRef,undefined);}
    assert.equal(protectedOpens,0);
   }finally{fs.openSync=originalOpen;syncBuiltinESMExports()}
  }finally{await rm(f.root,{recursive:true,force:true})}

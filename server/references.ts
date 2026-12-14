@@ -24,7 +24,7 @@ export function evidenceLinks(metadata:Record<string,unknown>,workspaceId:string
   const label=type+':'+identity+(namespace.length?' ['+namespace.map(([name,id])=>name+'='+id).join(', ')+']':'')+(typeof row.relation==='string'?' · '+row.relation:'');
   const unavailable=(reason:string):ContentLink=>({label,workspaceId,reason});
   const available=(target:AdmittedReference|undefined):ContentLink=>target?.contentRef?{label,workspaceId,contentRef:target.contentRef,...(target.recordKey?{recordKey:target.recordKey}:{})}:unavailable('Evidence target unavailable or ambiguous');
-  if(![1,2].includes(version as number))return unavailable('Unsupported note schema version');
+  if(![1,2,3].includes(version as number))return unavailable('Unsupported note schema version');
   if(typeof row.relation!=='string'||!relations.has(row.relation)||typeof row.type!=='string')return unavailable('Invalid evidence entry');
   if('path' in row){
    if(Object.keys(row).some(k=>!['type','path','relation'].includes(k))||typeof row.path!=='string'||!row.path)return unavailable('Invalid file evidence entry');
@@ -33,7 +33,7 @@ export function evidenceLinks(metadata:Record<string,unknown>,workspaceId:string
    try{validateRelative(row.path)}catch{return unavailable('File evidence unavailable or excluded')}
    const matches=files.filter(f=>f.path===row.path);return available(matches.length===1?matches[0]:undefined);
   }
-  if(version!==2||Object.keys(row).some(k=>!['type','id','relation','bindings'].includes(k))||!canonicalId(row.id)||row.bindings!==undefined&&!object(row.bindings)||Object.values(bindings).some(v=>!canonicalId(v)))return unavailable('Invalid typed evidence entry');
+  if(![2,3].includes(version as number)||Object.keys(row).some(k=>!['type','id','relation','bindings'].includes(k))||!canonicalId(row.id)||row.bindings!==undefined&&!object(row.bindings)||Object.values(bindings).some(v=>!canonicalId(v)))return unavailable('Invalid typed evidence entry');
   if(type==='source_note'){
    if(Object.keys(bindings).length)return unavailable('Invalid source_note bindings');
    // readNotes has a historical fallback display ID; evidence requires the ID
