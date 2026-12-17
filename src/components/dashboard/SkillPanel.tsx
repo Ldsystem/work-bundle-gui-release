@@ -95,7 +95,7 @@ export function SkillCatalog({
     </Badge>
   );
   const harnessNotice = collection?.connectedUndeclared && collection.harnessNotice ? collection.harnessNotice : '';
-  const diagnostics = (collection?.diagnostics ?? []).filter(diag => !(harnessNotice && diag.code === 'SKILL_HARNESS_UNDECLARED' && diag.message === harnessNotice));
+  const diagnostics = (collection?.diagnostics ?? []).filter(diag => !(harnessNotice && diag.code === 'SKILL_HARNESS_UNDECLARED'));
 
   return (
     <HudPanel

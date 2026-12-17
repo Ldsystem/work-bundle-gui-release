@@ -17,7 +17,7 @@ import { DOCUMENT_REF_HEADER, createInteractionClient } from '../server/presenta
 import { BrowserToolDispatcher } from '../libraries/browser-tool-dispatcher.ts';
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { privateFixtureDirectory } from './windows-private-fixtures.ts';
-import type { LiveSkillHarnessId } from '../shared/contracts.ts';
+import type { LiveSkillHarnessId, Skill } from '../shared/contracts.ts';
 
 async function writeText(path: string, text: string) {
   await mkdir(dirname(path), { recursive: true });
@@ -297,7 +297,7 @@ test('Antigravity connected mode enforces precedence, realpath dedup, shadowing,
 
     // Workspace aliases included under antigravity
     for (const alias of ['alias-one', 'alias-two', 'alias-three']) {
-      const hit = result.skills.find(s => s.name === alias);
+      const hit: Skill | undefined = result.skills.find(s => s.name === alias);
       assert.equal(hit?.harness, 'antigravity');
       assert.equal(hit?.scope, 'workspace');
     }

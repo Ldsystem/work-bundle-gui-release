@@ -674,11 +674,14 @@ test('SemanticFlowController breadcrumb helpers clear on root, truncate on Brows
  const detailReq=detailSlot.begin();
  const hydrated:Array<[string,string]>=[];
  const scope={workspaceId:'wb-example',sourceId:'model-ordering',view:'model' as const,nodeId:'repo-production'};
- const makeDetailProjection=(workspaceId:string,nodeId:string,title:string):FlowProjection=>({
-  ...structuredClone(semanticScaleExample.projections.business_detail),
-  scope:{...semanticScaleExample.projections.business_detail.scope,workspace_id:workspaceId,source_id:'model-ordering',view:'model',operation:'detail',node_id:nodeId},
-  selected_detail:{...semanticScaleExample.projections.business_detail.selected_detail!,id:nodeId,title},
- });
+ const makeDetailProjection=(workspaceId:string,nodeId:string,title:string):FlowProjection=>{
+  const base=structuredClone(semanticScaleExample.projections.business_detail) as FlowProjection;
+  return {
+   ...base,
+   scope:{...base.scope,source_kind:'semantic-model',workspace_id:workspaceId,source_id:'model-ordering',view:'model',operation:'detail',node_id:nodeId},
+   selected_detail:{...base.selected_detail!,id:nodeId,title},
+  };
+ };
  await hydrateNodeTitle(
   parentTitleSlot,
   async()=>({state:'available',provenance:{},data:{projection:makeDetailProjection('wb-example','repo-production','Industrial Twin Modeling Framework')}}),

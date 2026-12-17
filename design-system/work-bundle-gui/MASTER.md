@@ -13,7 +13,7 @@
 
 **Migration status:** complete. Every view uses this system: shell, workspace console and login
 (`pages/shell.md`), Dashboard (`pages/dashboard.md`), Overview (`pages/overview.md`), Rules
-(`pages/rules.md`), Credentials (`pages/credentials.md`), Specifications with task drawers
+(`pages/rules.md`), Specifications with task drawers
 (`pages/specifications.md`), Agenda with sprint-group authored updates (`pages/agenda.md`), Knowledge (`pages/knowledge.md`)
 and the read-only viewer (`pages/viewer.md`). The legacy `.panel`, `.section-heading`, `.record-row`
 and `.commit-id` classes are retired.

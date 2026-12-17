@@ -162,13 +162,34 @@ test('SkillPanel renders without a host selector, shows mode/origin/scope/harnes
         activeHarness: null,
         connectedUndeclared: true,
         harnessNotice: 'Connected client did not declare a harness; showing all canonical registries.',
+        diagnostics: [
+          {code: 'SKILL_HARNESS_UNDECLARED', message: 'Connected client did not declare a harness; showing all canonical skill registries.'},
+          {code: 'SKILL_BUILTIN_MOUNT_UNVERIFIED', message: 'Built-in mount state could not be verified from disk.'},
+        ],
       }),
       workspaces: sampleWorkspaces,
       onRead: () => {},
     }),
   );
   assert.match(undeclaredHtml, /All canonical registries/);
-  assert.match(undeclaredHtml, /Connected client did not declare a harness/);
+  assert.match(undeclaredHtml, /Connected client did not declare a harness; showing all canonical registries\./);
+  assert.doesNotMatch(undeclaredHtml, /SKILL_HARNESS_UNDECLARED/);
+  assert.match(undeclaredHtml, /SKILL_BUILTIN_MOUNT_UNVERIFIED/);
+
+  // Without harnessNotice, SKILL_HARNESS_UNDECLARED still surfaces in the diagnostics list.
+  const undeclaredNoNoticeHtml = renderToStaticMarkup(
+    createElement(SkillPanel, {
+      collection: makeCollection(sampleSkills, {
+        mode: 'all',
+        activeHarness: null,
+        connectedUndeclared: true,
+        diagnostics: [{code: 'SKILL_HARNESS_UNDECLARED', message: 'Connected client did not declare a harness.'}],
+      }),
+      workspaces: sampleWorkspaces,
+      onRead: () => {},
+    }),
+  );
+  assert.match(undeclaredNoNoticeHtml, /SKILL_HARNESS_UNDECLARED/);
 
   // Unavailable / missing collection reports honestly.
   assert.equal(skillsIncomplete(undefined), true);

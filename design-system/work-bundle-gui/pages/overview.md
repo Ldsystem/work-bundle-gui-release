@@ -17,7 +17,7 @@
 | Specifications KPI | `counts.specifications`, `specificationCounts.active` | — | — | count; `n in the active folder` or `Folder counts unavailable` |
 | Curated notes KPI | `counts.notes` | — | — | count or `Unavailable` |
 | Visible rules KPI | `counts.rules`, `rules` | `ruleDistribution` | thin `StackedBar` must/should/other | count; enforcement split and bar only when the listed rules equal the count |
-| Credential index entries KPI | `counts.credentials`, `credentials` | — | — | count; `Generated <date>`, `Generation time unavailable` or `Index unavailable` |
+| Visible skills KPI | `counts.skills`, `skills` | `skillDistribution` | thin `StackedBar` global/workspace | count; `Connected: <harness> · n global · m workspace` or `n global · m workspace` when the listed skills match the count (with bar), mode label otherwise, or `Skills unavailable` / `Unavailable` |
 | Source repositories | `repositories` | `repositoryState` | `RepositoryHealth` in panel aside; per-row state `Badge` | id; `Working tree:` Clean / Changes present / Working tree state unavailable, or `Unavailable` + reason; branch and HEAD as mono `Copyable`; latest commit `Clip` (subject · repository · full time) + short date |
 | Specification state | `specificationCounts` | — | `Ring` (active of total) + `StackedBar` with legend | active of total; per-folder counts in legend; `Unavailable` state; `Explore specifications` action in the panel foot |
 
