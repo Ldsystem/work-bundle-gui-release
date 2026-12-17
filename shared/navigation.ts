@@ -3,11 +3,11 @@ const error='SELECTION_UNAVAILABLE';
 export const workspaceIdSchema=z.string({error}).min(1,{error}).max(128,{error}).regex(/^[^\u0000-\u001f\u007f/\\]+$/,{error});
 export const recordKeySchema=z.string({error}).regex(/^[a-f0-9]{64}$/,{error});
 export const contentRefSchema=z.string({error}).regex(/^[a-f0-9]{32}$/,{error});
-export const workspaceViewSchema=z.enum(['overview','agenda','specifications','knowledge','rules','credentials','repository','flows','remote'],{error});
+export const workspaceViewSchema=z.enum(['overview','agenda','specifications','knowledge','rules','skills','repository','flows','remote'],{error});
 export type WorkspaceView=z.output<typeof workspaceViewSchema>;
-export const NON_SENSITIVE_VIEWS=['overview','agenda','specifications','knowledge','rules','flows'] as const;
+export const NON_SENSITIVE_VIEWS=['overview','agenda','specifications','knowledge','rules','skills','flows'] as const;
 export type NonSensitiveWorkspaceView=(typeof NON_SENSITIVE_VIEWS)[number];
-export const SENSITIVE_VIEWS=['repository','credentials','remote'] as const;
+export const SENSITIVE_VIEWS=['repository','remote'] as const;
 export function isNonSensitiveView(view:string|undefined):view is NonSensitiveWorkspaceView {
  return typeof view==='string'&&(NON_SENSITIVE_VIEWS as readonly string[]).includes(view);
 }

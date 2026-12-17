@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import {LIVE_SKILL_HARNESS_IDS,type LiveSkillHarnessId} from './contracts.ts';
 
 export const REFERENCE_PREFIX='wbgui1.';
 export const REFERENCE_LIMIT=2048;
@@ -51,11 +52,12 @@ export function decodePageReference(value:unknown,now=Date.now()):PageReference 
  }catch{throw invalid();}
 }
 export const publicReferenceInput=z.string().min(1).max(REFERENCE_LIMIT);
+export const liveSkillHarnessSchema=z.enum(LIVE_SKILL_HARNESS_IDS);
 export interface InteractionPrompt {requestRef:string;owner:string;workspaceId:string;expiresAt:number}
 export interface InteractionState {
  status:'unavailable'|'disconnected'|'available'|'awaiting-approval'|'controlled';
  mode?:'manual'|'channel';channelId?:string;
- reference?:string;documentRef?:string;prompt?:InteractionPrompt;owner?:string;workspaceId?:string;expiresAt?:number;reason?:string;
+ reference?:string;documentRef?:string;prompt?:InteractionPrompt;owner?:string;harness?:LiveSkillHarnessId;workspaceId?:string;expiresAt?:number;reason?:string;
  movedToAnotherTab?:boolean;
  pendingSelection?:import('./presentation.ts').PresentationSelection;
 }
@@ -68,7 +70,7 @@ export const channelAttachRequestSchema=z.strictObject({
 });
 export type ChannelAttachRequest=z.output<typeof channelAttachRequestSchema>;
 export const interactionRequestSchema=z.discriminatedUnion('operation',[
- z.strictObject({operation:z.literal('register')}),z.strictObject({operation:z.literal('renew')}),z.strictObject({operation:z.literal('close')}),
+ z.strictObject({operation:z.literal('register'),harness:liveSkillHarnessSchema.optional()}),z.strictObject({operation:z.literal('renew'),harness:liveSkillHarnessSchema.optional()}),z.strictObject({operation:z.literal('close')}),
  z.strictObject({operation:z.literal('prepare'),reference:publicReferenceInput,workspaceId:z.string().min(1).max(128)}),
  z.strictObject({operation:z.literal('status'),requestRef:interactionId}),z.strictObject({operation:z.literal('pages')}),
  z.strictObject({operation:z.literal('capabilities'),pageHandle:interactionId}),z.strictObject({operation:z.literal('detach'),pageHandle:interactionId}),

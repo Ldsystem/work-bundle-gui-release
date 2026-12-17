@@ -1,11 +1,22 @@
 export type Availability = 'available' | 'unavailable';
 export interface Diagnostic { code: string; message: string; source?: string }
-export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule'; path?: string; repositoryId?: string; historyAvailable?: boolean; links?: ContentLink[]; description?:string; metadata?:Record<string,unknown> }
+export interface Content { title: string; text: string; kind: 'artifact' | 'note' | 'project-file' | 'rule' | 'skill'; path?: string; repositoryId?: string; historyAvailable?: boolean; links?: ContentLink[]; description?:string; metadata?:Record<string,unknown> }
 export interface Reference { label: string; kind: string; sourceScope?:string; contentRef?: string; reason?: string;artifactTarget?:{path:string;family:string};repositoryTarget?:{repositoryId:string;path:string;commit:string} }
 export interface Artifact { recordKey?:string; id: string; family: string; artifactType: string; title: string; schemaVersion: number; status: string | null; lifecycle: string; path: string; contentRef?: string; data: Record<string,unknown>; references: Reference[] }
 export interface Relationship { source: string; target: string; field: string; stageId?: string }
 export interface Unresolved { source: string; field: string; targetId: string; reason: string }
 export interface Rule { id:string;scope:'toolkit'|'global'|'workspace';workspaceId?:string;path:string;status:string|null;appliesWhen:unknown;metadata:Record<string,unknown>;contentRef?:string;diagnostics:string[] }
+export const LIVE_SKILL_HARNESS_IDS = ['antigravity','codex','claude','cursor','gemini-cli'] as const;
+export type LiveSkillHarnessId = (typeof LIVE_SKILL_HARNESS_IDS)[number];
+/** Adds `'general'` strictly for `~/.agents/skills` labeling; live channels use `LiveSkillHarnessId`. */
+export const SKILL_HARNESS_IDS = [...LIVE_SKILL_HARNESS_IDS,'general'] as const;
+export type SkillHarnessId = (typeof SKILL_HARNESS_IDS)[number];
+export type SkillHarnessScope = 'global' | 'workspace';
+export type SkillOrigin = 'user' | 'built-in';
+/** `path` is a unique redacted logical locator ending in `.md`. */
+export interface Skill { id:string;name:string;description:string;harness:SkillHarnessId;scope:SkillHarnessScope;origin:SkillOrigin;pluginName?:string;workspaceId?:string;path:string;shadowed?:boolean;shadowedBy?:string;contentRef?:string;metadata?:Record<string,unknown>;diagnostics:string[] }
+export interface SkillsSummary { total:number;byScope:Record<SkillHarnessScope,number>;byHarness:Record<SkillHarnessId,number>;byOrigin:Record<SkillOrigin,number> }
+export interface SkillsCollection { mode:'connected'|'all';activeHarness:LiveSkillHarnessId|null;connectedUndeclared?:boolean;harnessNotice?:string;available:boolean;skills:Skill[];diagnostics:Diagnostic[];summary:SkillsSummary }
 export interface Defect { id:string;status:string|null;lifecycle?:string;severity:string|null;deviation:string|null;action:string|null;path?:string;contentRef?:string }
 export interface Note { id:string;title:string;path:string;status:string|null;tags:string[];relations:{target:string;type:string}[];contentRef?:string;metadata:Record<string,unknown> }
 export type KnowledgeLanguageProfileId = 'en' | 'zh' | 'ja-ko' | 'other';
@@ -49,11 +60,11 @@ export interface WorkspaceRecentOutcome { id:string; family:'accepted-task-resul
 export interface WorkspaceAttentionItem { id:string; title:string; family:'specification'|'outline-specification'|'task-plan'; stage:LifecycleStage; status:string|null; lifecycle:string; path:string; recordKey?:string; planId:string|null; activeTaskId:string|null; activeTaskRecordKey?:string; blockingOpenQuestions:number; stageCounts:StageCounts; reason:string; lastUpdated:string|null }
 export interface WorkspaceAttentionSummary { basis:'summary'|'overview'|'detail'; inFlightCount:number; blockedCount:number; reviewingCount:number; executingCount:number; blockingOpenQuestions:number; activeTaskPlans:number; items:WorkspaceAttentionItem[]; recentOutcomes:WorkspaceRecentOutcome[] }
 export interface WorkspaceInvalidationEvent { workspaceId:string; revision:string }
-export interface Workspace { id:string;slug:string;available:boolean;reason?:string;projection?:import('./observation.ts').ProjectionKind;indexedActivityAt?:string;metadata:Record<string,unknown>;repositories:Repository[];specifications:Artifact[];activityRoots?:ActivityRoot[];specLifecycles?:SpecLifecycleSummary[];attention?:WorkspaceAttentionSummary;executionStatus?:PlanExecutionStatusSnapshot;remoteStatus?:WorkspaceRemoteViewData;artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];timelines:TimelinePlan[];planning?:PlanningProjection;notes:Note[];knowledgeLanguage?:KnowledgeLanguagePolicy;rules:Rule[];counts:{specifications:number|null;notes:number|null;rules:number|null;credentials:number|null};specificationCounts:SpecificationCounts|null;latestSpec:Artifact|null;latestCommit:Repository['latestCommit']|null;activity:{date:string;count:number}[];credentials:{state:Availability;reason:string;entries:Record<string,unknown>[];generatedAt?:string};diagnostics:Diagnostic[] }
+export interface Workspace { id:string;slug:string;available:boolean;reason?:string;projection?:import('./observation.ts').ProjectionKind;indexedActivityAt?:string;metadata:Record<string,unknown>;repositories:Repository[];specifications:Artifact[];activityRoots?:ActivityRoot[];specLifecycles?:SpecLifecycleSummary[];attention?:WorkspaceAttentionSummary;executionStatus?:PlanExecutionStatusSnapshot;remoteStatus?:WorkspaceRemoteViewData;artifacts:Artifact[];relationships:Relationship[];unresolved:Unresolved[];timelines:TimelinePlan[];planning?:PlanningProjection;notes:Note[];knowledgeLanguage?:KnowledgeLanguagePolicy;rules:Rule[];skills?:SkillsCollection;counts:{specifications:number|null;notes:number|null;rules:number|null;skills:number|null};specificationCounts:SpecificationCounts|null;latestSpec:Artifact|null;latestCommit:Repository['latestCommit']|null;activity:{date:string;count:number}[];diagnostics:Diagnostic[] }
 export interface InvocationRange { from:string;to:string }
 /** `activity` always covers the full retained window; the other sections follow `range` (null = full window). */
 export interface Invocations { state:Availability;reason?:string;window:{from:string|null;to:string|null};range:InvocationRange|null;activity:{date:string;count:number}[];overall:{samples:number;medianMs:number|null};frequency:{surface:string;command:string;count:number}[];latency:{surface:string;command:string;samples:number;medianMs:number|null}[];failures:{surface:string;command:string;time:string;code:string|null;message:string|null}[];aggregation:string }
-export interface Snapshot { revision:string;capturedAt:string;request?:import('./observation.ts').BrowserObservation;workspaces:Workspace[];rules:Rule[];defects:Defect[];invocations:Invocations;remoteStatus?:RemoteStatusSummary;contracts:{catalog:string;families:{family:string;schema:string}[]};diagnostics:Diagnostic[] }
+export interface Snapshot { revision:string;capturedAt:string;request?:import('./observation.ts').BrowserObservation;workspaces:Workspace[];rules:Rule[];skills?:SkillsCollection;defects:Defect[];invocations:Invocations;remoteStatus?:RemoteStatusSummary;contracts:{catalog:string;families:{family:string;schema:string}[]};diagnostics:Diagnostic[] }
 export type AuthScope = 'full' | 'presentation';
 export interface Session { authenticated:boolean;authScope?:AuthScope;username?:string;scopedWorkspaceId?:string;scopedChannelId?:string;setupRequired:boolean }
 export interface Preferences { workspaceId?:string;operation?:string }
@@ -79,7 +90,7 @@ export interface ElapsedEstimate {state:Availability;totalMs:number|null;endpoin
 export interface Observation<T> {state:Availability|'empty';provenance:Record<string,unknown>;reason?:string;data:T}
 export interface BoundedPage {limit?:number;cursor?:string}
 export type { RepositoryQuery, RepositoryData, RepositorySummary, RepositoryInventory, RepositoryItem, RepositoryCheckout, RepositoryLog, CommitDetail, RepositoryTree, RepositoryBlob } from './repository.ts';
-export type RecordCollection = 'specifications'|'artifacts'|'notes'|'rules'|'defects'|'credentials';
+export type RecordCollection = 'specifications'|'artifacts'|'notes'|'rules'|'skills'|'defects';
 export interface TypedPlanningReference {type:string;id:string;bindings?:Record<string,string>}
 export interface PlanningProgress {acceptedResults:Artifact[];closures:Artifact[];currentAmendment:boolean|null;unresolved?:Unresolved[]}
 export interface PlanningLink {relation?:string;reference:TypedPlanningReference;workspaceId:string;state:Availability;reason?:string;contentRef?:string;recordKey?:string;artifact?:Artifact;progress:PlanningProgress}

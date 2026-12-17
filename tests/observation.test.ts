@@ -3,15 +3,55 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {stringify} from 'yaml';
 import {ObservationFacade} from '../server/facade.ts';import {createTaskPlanIntegrationFixture,specification,task} from './fixtures.ts';
-import {parseObservation,activityTimestamp} from '../shared/observation.ts';
+import {parseObservation,projectionFor,activityTimestamp} from '../shared/observation.ts';
+import {NON_SENSITIVE_VIEWS,SENSITIVE_VIEWS,isNonSensitiveView,selectionSchema,workspaceViewSchema} from '../shared/navigation.ts';
+import {LIVE_SKILL_HARNESS_IDS,SKILL_HARNESS_IDS} from '../shared/contracts.ts';
+import {interactionRequestSchema,liveSkillHarnessSchema} from '../shared/interaction.ts';
 async function fixture(){const root=await mkdtemp(join(tmpdir(),'wb-facade-')),config=join(root,'config'),a=join(root,"A'quoted"),b=join(root,'B');const write=async(path:string,text:string)=>{await mkdir(join(path,'..'),{recursive:true});await writeFile(path,text)};const yaml=async(path:string,data:unknown)=>write(path,stringify(data));for(const [id,path] of [['wb-a',a],['wb-b',b]]){await yaml(join(path,'.work-bundle/project.yaml'),{metadata_version:4,workspace:{id,slug:id,mode:'single-repository'},source_repositories:[]});await write(join(path,'.work-bundle/orchestration/spec/active/spec-one.spec.md'),'---\n'+stringify(specification('spec-one'))+'---\n# Spec\n[Note](../../../knowledge/notes/note.md)\n[Protected](../../../../credentials/credentials.yaml)');await write(join(path,'.work-bundle/knowledge/notes/note.md'),'---\nid: note-one\ntitle: Note\nsensitivity: normal\ntags: []\n---\n# Note');}
  await yaml(join(config,'bootstrap.yaml'),{work_bundle_root:(process.env.WB_GUI_TEST_TOOLKIT_ROOT??resolve('../work-bundle-main')),project_registry:'$work_bundle_config_root/registry/projects.yaml'});await yaml(join(config,'registry/projects.yaml'),{projects:[],device_bindings:{'wb-a':{workspace_root:a},'wb-b':{workspace_root:b}}});return {root,config,a,b,write,yaml}}
 
 test('closed query refuses invalid selectors before reading',async()=>{
- for(const query of ['view=dashboard&view=dashboard','view=dashboard&path=x','view=workspace&workspaceId=wb-a&operation=rules&detail=1','view=workspace&workspaceId=../x&operation=rules','view=workspace&workspaceId=wb-a&operation=invalid'])assert.throws(()=>parseObservation(new URLSearchParams(query)));
+ for(const query of ['view=dashboard&view=dashboard','view=dashboard&path=x','view=dashboard&harness=codex','view=dashboard&documentRef=abc','view=workspace&workspaceId=wb-a&operation=rules&detail=1','view=workspace&workspaceId=wb-a&operation=skills&harness=codex','view=workspace&workspaceId=wb-a&operation=skills&documentRef=abc','view=workspace&workspaceId=../x&operation=rules','view=workspace&workspaceId=wb-a&operation=invalid'])assert.throws(()=>parseObservation(new URLSearchParams(query)));
  assert.equal(parseObservation(new URLSearchParams()),undefined);
  assert.deepEqual(parseObservation(new URLSearchParams('view=workspace&workspaceId=wb-a&operation=rules&detail=false')),{view:'workspace',workspaceId:'wb-a',operation:'rules',detail:false});
+ assert.deepEqual(parseObservation(new URLSearchParams('view=workspace&workspaceId=wb-a&operation=skills')),{view:'workspace',workspaceId:'wb-a',operation:'skills'});
+ assert.deepEqual(parseObservation(new URLSearchParams('view=workspace&workspaceId=wb-a&operation=skills&detail=true')),{view:'workspace',workspaceId:'wb-a',operation:'skills',detail:true});
  assert.equal(activityTimestamp('2026-02-30'),-Infinity);
+});
+test('workspace view partition, skills projections, and live harness interaction schemas stay closed',()=>{
+ assert.deepEqual(NON_SENSITIVE_VIEWS,['overview','agenda','specifications','knowledge','rules','skills','flows']);
+ assert.deepEqual(SENSITIVE_VIEWS,['repository','remote']);
+ assert.equal(workspaceViewSchema.options.length,9);
+ assert.deepEqual(new Set(workspaceViewSchema.options),new Set([...NON_SENSITIVE_VIEWS,...SENSITIVE_VIEWS]));
+ assert.equal(isNonSensitiveView('skills'),true);
+ assert.equal(isNonSensitiveView('repository'),false);
+ assert.equal(isNonSensitiveView('remote'),false);
+ assert.equal(selectionSchema.safeParse({workspaceId:'wb-a',workspaceView:'skills',contentRef:'a'.repeat(32)}).success,true);
+
+ assert.equal(projectionFor(undefined,'wb-a'),'detail');
+ assert.equal(projectionFor('registry','wb-a'),'registry');
+ assert.equal(projectionFor({view:'dashboard'},'wb-a'),'summary');
+ assert.equal(projectionFor({view:'workspace',workspaceId:'wb-a',operation:'skills'},'wb-a'),'skills');
+ assert.equal(projectionFor({view:'workspace',workspaceId:'wb-a',operation:'skills',detail:true},'wb-a'),'detail');
+ assert.equal(projectionFor({view:'workspace',workspaceId:'wb-b',operation:'skills'},'wb-a'),'registry');
+
+ assert.deepEqual(LIVE_SKILL_HARNESS_IDS,['antigravity','codex','claude','cursor','gemini-cli']);
+ assert.deepEqual(SKILL_HARNESS_IDS,['antigravity','codex','claude','cursor','gemini-cli','general']);
+ for(const harness of LIVE_SKILL_HARNESS_IDS){
+  assert.equal(liveSkillHarnessSchema.parse(harness),harness);
+  assert.deepEqual(interactionRequestSchema.parse({operation:'register',harness}),{operation:'register',harness});
+  assert.deepEqual(interactionRequestSchema.parse({operation:'renew',harness}),{operation:'renew',harness});
+ }
+ assert.deepEqual(interactionRequestSchema.parse({operation:'register'}),{operation:'register'});
+ assert.deepEqual(interactionRequestSchema.parse({operation:'renew'}),{operation:'renew'});
+ for(const bad of ['general','unknown','']){
+  assert.equal(liveSkillHarnessSchema.safeParse(bad).success,false);
+  assert.equal(interactionRequestSchema.safeParse({operation:'register',harness:bad}).success,false);
+  assert.equal(interactionRequestSchema.safeParse({operation:'renew',harness:bad}).success,false);
+ }
+ assert.equal(interactionRequestSchema.safeParse({operation:'close',harness:'codex'}).success,false);
+ assert.equal(interactionRequestSchema.safeParse({operation:'register',extra:true}).success,false);
+ assert.equal(interactionRequestSchema.safeParse({operation:'renew',extra:true}).success,false);
 });
 test('summary and selected projections defer unrelated trees; detail re-admits content',async()=>{
  const f=await fixture();try{
@@ -55,7 +95,7 @@ test('workspace overview admits the same lightweight roots as the catalog withou
   const dashboard=(await facade.observe({view:'dashboard'})).workspaces.find(w=>w.id===f.workspaceId)!;
   assert.equal(dashboard.counts.specifications,0);assert.deepEqual(dashboard.artifacts,[]);
   // The existing reader rejects an ambiguous canonical identity in both projections.
-  await f.write(join(f.workspace,'.work-bundle/orchestration/plan/archived/task-plan-visible.task-plan.md'),await fs.promises.readFile(plan.path,'utf8'));
+  await f.write(join(f.workspace,'.work-bundle/orchestration/plan/archived/task-plan-visible.task-plan.yaml'),await fs.promises.readFile(plan.path,'utf8'));
   for(const operation of ['overview','specifications'] as const){const current=await selected(operation);assert.deepEqual(current.artifacts,[]);assert.ok(current.diagnostics.some(d=>d.code==='ARTIFACT_DUPLICATE'));}
  }finally{await f.clean();}
 });
