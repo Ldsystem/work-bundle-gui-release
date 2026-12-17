@@ -8,6 +8,7 @@ import childProcess from 'node:child_process';
 import {promisify} from 'node:util';
 import {parse} from 'yaml';
 import * as installer from '../scripts/install-skill.ts';
+process.env.WORK_BUNDLE_INVOCATION_LOG ??= '0';
 const toolkit=process.env.WB_GUI_TEST_TOOLKIT_ROOT||(parse(readFileSync(join(homedir(),'.work-bundle/bootstrap.yaml'),'utf8')).work_bundle_root as string);
 const id='work-bundle-gui-presentation';
 const body=(ruleId=id,extra='')=>`---\nid: ${ruleId}\napplies_when:\n  - user asks to present registered workspace artifacts\nenforcement: mandatory\nload: conditional\nrequires: []\n---\n# Presentation\n\n## Purpose\nPresent workspace observations.\n\n## Must\nUse registered destinations.${extra}\n\n## Must Not\nInvent observations.\n\n## Validation\nVerify the destination.\n\n## On Violation\nReport the missing destination.\n`;
