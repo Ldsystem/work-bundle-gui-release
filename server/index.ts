@@ -11,11 +11,13 @@ import { ObservationFacade } from './facade.ts';
 import {
  attachPresentation,
  cookieValue,
+ DOCUMENT_REF_HEADER,
  PUBLISH_PATH,
  INTERACTION_PATH,
  CHANNEL_PATH,
  presentationDeadline,
  publishBodySchema,
+ type HarnessResolution,
 } from './presentation.ts';
 import { CHANNEL_BOOT_PROOF_META, parseChannelPath } from '../shared/interaction.ts';
 import { runtimeIdentitySchema, RUNTIME_IDENTITY_PATH } from '../shared/runtime.ts';
@@ -216,6 +218,12 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
    }
 
    const isScopedPresentation=!user&&!!presentSess;
+   const requestHarness=():HarnessResolution=>presentation.resolveHarnessForRequest(
+    isScopedPresentation
+     ?{scope:'presentation',presentChannelId:presentSess!.channelId}
+     :{scope:'full',fullToken:fullToken??''},
+    req.headers[DOCUMENT_REF_HEADER],
+   );
 
    if(path==='/api/flow'&&req.method==='GET'){
     if(isScopedPresentation&&url.searchParams.get('workspaceId')!==presentSess!.workspaceId){requireFullScope(res);return}
@@ -242,11 +250,11 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
       requireFullScope(res);
       return;
      }
-     try{json(res,200,await facade.observe(query,{scopedWorkspaceId:presentSess!.workspaceId}));}
+     try{json(res,200,await facade.observe(query,{scopedWorkspaceId:presentSess!.workspaceId,harness:requestHarness()}));}
      catch{json(res,400,{error:'INVALID_OBSERVATION'});}
      return;
     }
-    try{json(res,200,query?await facade.observe(query):await facade.snapshot())}
+    try{const harness=requestHarness();json(res,200,query?await facade.observe(query,{harness}):await facade.snapshot(undefined,{harness}))}
     catch{json(res,400,{error:'INVALID_OBSERVATION'})}
     return;
    }
@@ -278,7 +286,7 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
     try{workspaceId=decodeURIComponent(match[1])}catch{json(res,404,{error:'RECORD_UNAVAILABLE'});return}
     if(isScopedPresentation&&workspaceId!==presentSess!.workspaceId){requireFullScope(res);return}
     try{
-     const result=await facade.getRecord(workspaceId,match[2],{useScopedCache:true});
+     const result=await facade.getRecord(workspaceId,match[2],{useScopedCache:true,harness:requestHarness()});
      if(isScopedPresentation&&result.data.record.collection==='defects'){
       requireFullScope(res);
       return;
@@ -294,7 +302,7 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
     const ref=path.slice(13);
     if(!/^[a-f0-9]{32}$/.test(ref)){json(res,404,{error:'CONTENT_UNAVAILABLE'});return}
     try{
-     json(res,200,await facade.browserContent(ref,requestedWs,{...(isScopedPresentation?{excludeSensitive:true}:{}),useScopedCache:true}));
+     json(res,200,await facade.browserContent(ref,requestedWs,{...(isScopedPresentation?{excludeSensitive:true}:{}),useScopedCache:true,harness:requestHarness()}));
     }catch{json(res,404,{error:'CONTENT_UNAVAILABLE'})}
     return;
    }
@@ -431,7 +439,7 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
   ...(options.clock?{clock:options.clock}:{}),
  });
 
- return {server,auth,reader,facade,liveExecution,close:async()=>{await presentation.close();if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));auth.close()}};
+ return {server,auth,reader,facade,presentation,liveExecution,close:async()=>{await presentation.close();if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));auth.close()}};
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

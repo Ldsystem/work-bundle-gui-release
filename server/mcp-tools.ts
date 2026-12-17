@@ -278,8 +278,8 @@ export function registerMcpTools(
       .strictObject(
         {
           workspaceId,
-          collection: z.enum(['specifications', 'artifacts', 'notes', 'rules', 'defects'], {
-            error: 'INVALID_ARGUMENTS: collection must be specifications, artifacts, notes, rules, or defects',
+          collection: z.enum(['specifications', 'artifacts', 'notes', 'rules', 'skills', 'defects'], {
+            error: 'INVALID_ARGUMENTS: collection must be specifications, artifacts, notes, rules, skills, or defects',
           }),
           family: z
             .enum(families, { error: 'INVALID_ARGUMENTS: family must be a supported artifact family' })

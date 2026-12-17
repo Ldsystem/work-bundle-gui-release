@@ -11,7 +11,7 @@ test('existing synthetic protected files are excluded before open/read/cache; sy
  const root=await mkdtemp(join(tmpdir(),'wb-safe-'));const outside=await mkdtemp(join(tmpdir(),'wb-outside-'));
  try {
   await writeFile(join(root,'source.ts'),'export const ok=1;');
-  const protectedPaths=['credentials/credentials.yaml','.work-bundle/runtime/dump.md','.git/config.json','.env','.env.local','private.key','data.sqlite3'];
+  const protectedPaths=['credentials/credentials.yaml','.work-bundle/runtime/dump.md','.git/config.json','.ssh/id_rsa.txt','.gnupg/pubring.txt','.env','.env.local','private.key','data.sqlite3'];
   for(const p of protectedPaths){await mkdir(join(root,p,'..'),{recursive:true});await writeFile(join(root,p),'SYNTHETIC_PROTECTED_CANARY');}
   await writeFile(join(outside,'outside.ts'),'SYNTHETIC_OUTSIDE_CANARY');await symlink(join(outside,'outside.ts'),join(root,'escape.ts'));await symlink(outside,join(root,'external'));
   const original=fs.openSync;let opened=0;fs.openSync=((...args:any[])=>{opened++;return (original as any)(...args)}) as typeof fs.openSync;syncBuiltinESMExports();
