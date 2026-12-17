@@ -192,6 +192,47 @@ export function OperationalSidebar({
 
 const currentLocationKey=()=>window.location.pathname+window.location.search+window.location.hash;
 
+export function consumeLocationChange(lastObserved:{current:string},nextKey:string):boolean{
+ if(lastObserved.current===nextKey)return false;
+ lastObserved.current=nextKey;
+ return true;
+}
+
+export function pushSyncedHistory(
+ lastObserved:{current:string},
+ targetUrl:string,
+ readKey:()=>string=currentLocationKey,
+ hist:Pick<History,'pushState'>=window.history,
+):void{
+ if(readKey()!==targetUrl)hist.pushState(null,'',targetUrl);
+ lastObserved.current=readKey();
+}
+
+export function replaceSyncedHistory(
+ lastObserved:{current:string},
+ targetUrl:string,
+ readKey:()=>string=currentLocationKey,
+ hist:Pick<History,'replaceState'>=window.history,
+):void{
+ hist.replaceState(null,'',targetUrl);
+ lastObserved.current=readKey();
+}
+
+export function leaveSyncedChannelRoute(
+ lastObserved:{current:string},
+ loc:Pick<Location,'pathname'>|null=typeof window!=='undefined'?window.location:null,
+ hist:Pick<History,'replaceState'>|null=typeof window!=='undefined'?window.history:null,
+ readKey:()=>string=currentLocationKey,
+):boolean{
+ if(!leaveRevokedChannelRoute(loc,hist))return false;
+ lastObserved.current=readKey();
+ return true;
+}
+
+export function isTrustedInAppFlowSelection(next:Pick<Selection,'view'|'operation'|'recordKey'|'specificationKey'|'taskKey'|'itemRef'>):boolean{
+ return next.view==='workspace'&&next.operation==='flows'&&!next.recordKey&&!next.specificationKey&&!next.taskKey&&!next.itemRef;
+}
+
 export default function App(){
  const [live,setLive]=useState(()=>{try{return readLivePreference(window.localStorage)}catch{return true}});const liveRef=useRef(live);liveRef.current=live;const refreshLoop=useRef<RefreshLoop<Snapshot>|null>(null);
  const [invalidationBus]=useState(()=>new WorkspaceInvalidationBus());
@@ -210,18 +251,22 @@ export default function App(){
  const pendingCommit=useRef<{value:ResolvedPresentation;targetUrl:string;request:NavigationRequest;resolve:()=>void;reject:(error:unknown)=>void;abort:()=>void}|null>(null);
  const [viewer,setViewer]=useState<ViewerTarget|null>(null);const [username,setUsername]=useState('');const [password,setPassword]=useState('');const [loginBusy,setLoginBusy]=useState(false);const [showFullLogin,setShowFullLogin]=useState(false);const [fullLoginError,setFullLoginError]=useState('');const [takeoverBusy,setTakeoverBusy]=useState(false);const main=useRef<HTMLElement>(null);const scrolls=useRef(new Map<string,number>());
  const [linkBusy,setLinkBusy]=useState(false);const [linkError,setLinkError]=useState('');const resolvedLocation=useRef('');
+ const lastObservedLocation=useRef(currentLocationKey());
+ const pushHistory=useCallback((targetUrl:string)=>pushSyncedHistory(lastObservedLocation,targetUrl),[]);
+ const replaceHistory=useCallback((targetUrl:string)=>replaceSyncedHistory(lastObservedLocation,targetUrl),[]);
+ const leaveChannelRoute=useCallback(()=>leaveSyncedChannelRoute(lastObservedLocation),[]);
  const isScopedPresentation=session?.authenticated===true&&session.authScope==='presentation';
  const scopedWorkspaceId=isScopedPresentation?session.scopedWorkspaceId:undefined;
 
  const openFullLogin=useCallback(()=>{setFullLoginError('');setShowFullLogin(true);},[]);
  const resetToRootRoute=useCallback(()=>{
-  if(leaveRevokedChannelRoute()){
+  if(leaveChannelRoute()){
    setRoutePathname('/');
    setRouteSearch('');
    setRouteHash('');
    resolvedLocation.current='';
   }
- },[]);
+ },[leaveChannelRoute]);
 
  const toggleRail=useCallback(()=>{setRailPref(prev=>railCollapsedForMode(layoutModeFor(selectionRef.current),prev)?'expanded':'collapsed');},[]);
 
@@ -238,9 +283,23 @@ export default function App(){
   }
   navigation.cancel();setLinkBusy(false);
   const nextHash=selectionHash(next);
+  if(isTrustedInAppFlowSelection(next)){
+   const pathname=window.location.pathname;
+   const targetUrl=pathname+nextHash;
+   pushHistory(targetUrl);
+   resolvedLocation.current=targetUrl;
+   selectionRef.current=next;
+   setRoutePathname(pathname);
+   setRouteSearch('');
+   setRouteHash(nextHash);
+   setViewer(null);
+   setLinkError('');
+   setSelection(next);
+   return;
+  }
   if(window.location.search){
    // Clear query string when manually navigating via hash so query-first parsing never overrides user clicks.
-   window.history.pushState(null,'',window.location.pathname+nextHash);
+   pushHistory(window.location.pathname+nextHash);
    resolvedLocation.current='';
    setRoutePathname(window.location.pathname);
    setRouteSearch('');
@@ -251,7 +310,7 @@ export default function App(){
   }else{
    window.location.hash=nextHash;
   }
- },[navigation,openFullLogin]);
+ },[navigation,openFullLogin,pushHistory]);
 
  const read=useCallback((target:ViewerTarget)=>{navigation.cancel();setLinkBusy(false);setViewer(target);},[navigation]);
  const closeViewer=useCallback(()=>{navigation.cancel();setLinkBusy(false);setViewer(null);},[navigation]);
@@ -260,7 +319,7 @@ export default function App(){
   request.check();const abort=()=>{if(pendingCommit.current?.request===request)pendingCommit.current=null;reject(request.signal.reason);};
   const committedValue:ResolvedPresentation={selection:{...value.selection},viewer:value.viewer};
   pendingCommit.current={value:committedValue,targetUrl,request,resolve,reject,abort};request.signal.addEventListener('abort',abort,{once:true});
-  if(currentLocationKey()!==targetUrl)window.history.pushState(null,'',targetUrl);
+  pushHistory(targetUrl);
   resolvedLocation.current=targetUrl;
   selectionRef.current=committedValue.selection;
   setRoutePathname(window.location.pathname);
@@ -270,10 +329,11 @@ export default function App(){
   setViewer(committedValue.viewer);
   setPresentationRevision(n=>n+1);
   setLinkBusy(false);setLinkError('');
- }),[]);
+ }),[pushHistory]);
 
  useEffect(()=>{
   const changed=()=>{
+   if(!consumeLocationChange(lastObservedLocation,currentLocationKey()))return;
    navigation.cancel();
    resolvedLocation.current='';
    const pathname=window.location.pathname,search=window.location.search,fragment=window.location.hash;
@@ -423,7 +483,7 @@ export default function App(){
    onPendingSelection:pendingSel=>{
     if(disposed||window.location.search||window.location.hash)return;
     const targetUrl=window.location.pathname+encodeSelectionQuery(pendingSel);
-    window.history.replaceState(null,'',targetUrl);
+    replaceHistory(targetUrl);
     resolvedLocation.current='';
     setRoutePathname(window.location.pathname);
     setRouteSearch(window.location.search);
@@ -455,7 +515,7 @@ export default function App(){
    });
   }).catch(()=>setInteractionState({status:'unavailable'}));
   return ()=>{disposed=true;invalidationBus.setTransport(null);navigation.cancel('AUTH_REQUIRED');const connection=page.current;page.current=null;if(connection)void connection.dispose();};
- },[session?.authenticated,session?.authScope,routePathname,applyPresentation,navigation,invalidationBus]);
+ },[session?.authenticated,session?.authScope,routePathname,applyPresentation,navigation,invalidationBus,replaceHistory]);
 
  useEffect(()=>{page.current?.update();},[effectiveSelection.view,effectiveSelection.workspaceId,effectiveSelection.operation]);
 
@@ -473,7 +533,7 @@ export default function App(){
  const handleLeaveChannel=useCallback(()=>{
   navigation.cancel('PAGE_UNAVAILABLE');
   setLinkBusy(false);
-  leaveRevokedChannelRoute();
+  leaveChannelRoute();
   setRoutePathname('/');
   setRouteSearch('');
   setRouteHash('');
@@ -488,7 +548,7 @@ export default function App(){
    setSelection({...initialSelection,view:'dashboard'});
    setViewer(null);
   }
- },[navigation]);
+ },[navigation,leaveChannelRoute]);
 
  const workspace=snapshot?.workspaces.find(w=>w.id===effectiveSelection.workspaceId);const selectedView=effectiveSelection.view==='workspace';
  const interactionWorkspaceName=interactionState.workspaceId

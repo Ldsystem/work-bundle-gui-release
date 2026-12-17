@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {FlowReadSlot,mergeFlowPage,flowDiagnosticMessage} from '../src/semanticFlowState.ts';
@@ -20,12 +22,28 @@ import {
   layoutSemanticFlow,
 } from '../src/semanticFlowLayout.ts';
 import {resolveBranchItemsForBadge, type ResolvedNodeAttributes} from '../src/specFlowModel.ts';
-import SemanticFlowController, {reconcileFlowGraph,sameFlowProjection,isDetailGenerationConflict} from '../src/components/flows/SemanticFlowController.tsx';
+import SemanticFlowController, {
+  advanceBreadcrumbTrail,
+  hydrateNodeTitle,
+  isDetailGenerationConflict,
+  mergeNodeTitles,
+  reconcileBreadcrumbTrail,
+  reconcileFlowGraph,
+  resolveActiveBreadcrumbs,
+  sameFlowProjection,
+} from '../src/components/flows/SemanticFlowController.tsx';
+import {
+  consumeLocationChange,
+  isTrustedInAppFlowSelection,
+  leaveSyncedChannelRoute,
+  pushSyncedHistory,
+  replaceSyncedHistory,
+} from '../src/App.tsx';
 import {SemanticFlowDetail} from '../src/components/flows/SemanticFlowDetail.tsx';
 import {flowReferences} from '../server/semantic-flows.ts';
 import {readSelection,selectionHash,initialSelection} from '../src/state.ts';
 import {encodeSelection,decodeSelection} from '../shared/navigation.ts';
-import {resolvePresentation} from '../src/presentation.ts';
+import {LatestNavigation,resolvePresentation} from '../src/presentation.ts';
 import type {FlowFreshness, FlowProjection} from '../shared/semantic-flows.ts';
 import {semanticExample} from './fixtures/semantic-flows.ts';
 import {semanticScaleExample} from './fixtures/semantic-flows-v2.ts';
@@ -510,4 +528,190 @@ test('SemanticFlowDetail defaults omitted open-question blocking to true and res
  }));
  assert.match(withErrHtml,/class="flow-error-slot flow-task-error-slot is-active"[^>]*aria-live="assertive"/);
  assert.match(withErrHtml,/Task links changed or could not be read\./);
+});
+
+test('duplicate popstate/hashchange events at the same location do not cancel in-flight #wb= navigation, while genuine location changes do',async()=>{
+ const lastObserved={current:'/#/workspace?model=model-ordering&parent=entity-intake&workspace=wb-example&op=flows'};
+ const nav=new LatestNavigation();
+ let cancels=0;
+ let releaseLoad!:()=>void;
+ const loaded=new Promise<void>(r=>{releaseLoad=r;});
+
+ const dispatchChanged=(nextKey:string)=>{
+  if(!consumeLocationChange(lastObserved,nextKey))return false;
+  cancels++;
+  nav.cancel();
+  return true;
+ };
+
+ const rootHash=selectionHash({...initialSelection,view:'workspace',operation:'flows',workspaceId:'wb-example',modelId:'model-ordering'});
+ assert.match(rootHash,/^#wb=/);
+ const targetKey='/'+rootHash;
+
+ // First event (popstate) observes the new location and starts resolvePresentation.
+ assert.equal(dispatchChanged(targetKey),true);
+ let committed=false;
+ const pending=nav.run(async req=>{
+  await loaded;
+  req.check();
+  return 'admitted';
+ },()=>{committed=true;});
+
+ // Duplicate event (hashchange) at the identical location is ignored without aborting the in-flight request.
+ assert.equal(dispatchChanged(targetKey),false);
+ assert.equal(cancels,1);
+ releaseLoad();
+ assert.equal(await pending,'admitted');
+ assert.equal(committed,true);
+
+ // A distinct location change (e.g. Browser Back/Forward) cancels the active in-flight request.
+ let aborted=false;
+ const second=nav.run(req=>new Promise<void>((_res,rej)=>{req.signal.addEventListener('abort',()=>{aborted=true;rej(req.signal.reason);});}),()=>{});
+ assert.equal(dispatchChanged('/#/dashboard'),true);
+ assert.equal(cancels,2);
+ await assert.rejects(()=>second,/NAVIGATION_SUPERSEDED/);
+ assert.equal(aborted,true);
+});
+
+test('history sync helpers keep lastObservedLocation aligned across pushState, replaceState, and channel leave so Browser Back is never dropped',()=>{
+ const loc={pathname:'/',search:'?wb=spec-entry',hash:''};
+ const readKey=()=>loc.pathname+loc.search+loc.hash;
+ const applyUrl=(url:string)=>{
+  const parsed=new URL(url,'http://127.0.0.1');
+  loc.pathname=parsed.pathname;loc.search=parsed.search;loc.hash=parsed.hash;
+ };
+ let pushes=0,replaces=0;
+ const hist={
+  pushState:(_s:unknown,_t:string,url?:string|URL|null)=>{pushes++;applyUrl(String(url));},
+  replaceState:(_s:unknown,_t:string,url?:string|URL|null)=>{replaces++;applyUrl(String(url));},
+ };
+
+ const lastObserved={current:readKey()};
+ assert.equal(consumeLocationChange(lastObserved,readKey()),false,'initial location is already observed');
+
+ // Non-flows navigation clearing window.location.search must update lastObserved so Back to /?wb=spec-entry fires.
+ pushSyncedHistory(lastObserved,'/#/workspace?workspace=wb-example&op=knowledge',readKey,hist);
+ assert.equal(pushes,1);
+ assert.equal(lastObserved.current,'/#/workspace?workspace=wb-example&op=knowledge');
+
+ // Pushing the identical URL does not append a duplicate history entry.
+ pushSyncedHistory(lastObserved,'/#/workspace?workspace=wb-example&op=knowledge',readKey,hist);
+ assert.equal(pushes,1);
+
+ // Browser Back returns to /?wb=spec-entry and must be processed.
+ applyUrl('/?wb=spec-entry');
+ assert.equal(consumeLocationChange(lastObserved,readKey()),true);
+
+ // replaceState (e.g. pending channel selection) keeps lastObserved synced.
+ replaceSyncedHistory(lastObserved,'/p/'+'a'.repeat(32)+'?wb=pending',readKey,hist);
+ assert.equal(replaces,1);
+ assert.equal(lastObserved.current,'/p/'+'a'.repeat(32)+'?wb=pending');
+ assert.equal(consumeLocationChange(lastObserved,readKey()),false);
+
+ // Leaving a /p/:channelId route resets to / and updates lastObserved.
+ assert.equal(leaveSyncedChannelRoute(lastObserved,loc,hist,readKey),true);
+ assert.equal(readKey(),'/');
+ assert.equal(lastObserved.current,'/');
+ assert.equal(leaveSyncedChannelRoute(lastObserved,loc,hist,readKey),false);
+});
+
+test('trusted in-app flows classification gates synchronous commits while App.tsx wires dedup, all 5 history sites, and preserves resolvePresentation rejection',async()=>{
+ const baseFlow={...initialSelection,view:'workspace' as const,operation:'flows' as const,workspaceId:'wb-example',modelId:'model-ordering'};
+ assert.equal(isTrustedInAppFlowSelection(baseFlow),true);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,nodeId:'entity-intake'}),true);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,flowParentId:'entity-intake'}),true);
+ assert.match(selectionHash(baseFlow),/^#wb=/);
+
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,recordKey:'a'.repeat(64)}),false);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,specificationKey:'b'.repeat(64)}),false);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,taskKey:'c'.repeat(64)}),false);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,itemRef:'ref-1'}),false);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,view:'dashboard'}),false);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,operation:'specifications'}),false);
+ assert.equal(isTrustedInAppFlowSelection({...baseFlow,operation:'repository'}),false);
+
+ // External/Back-Forward/MCP root-level #wb= flow links still go through resolvePresentation and reject unavailable models.
+ const snapshot={workspaces:[{id:'wb-example',available:true}]} as any;
+ await assert.rejects(
+  ()=>resolvePresentation({workspaceId:'wb-example',workspaceView:'flows',modelId:'model-missing'},snapshot,{record:async()=>{throw Error('unexpected');},content:async()=>{throw Error('unexpected');},flow:async()=>({state:'unavailable',provenance:{},data:{}})},new AbortController().signal),
+  /TARGET_UNAVAILABLE/,
+ );
+
+ const appSrc=readFileSync(resolve('src/App.tsx'),'utf8');
+ const appBody=appSrc.slice(appSrc.indexOf('export default function App()'));
+ assert.match(appBody,/const lastObservedLocation=useRef\(currentLocationKey\(\)\)/);
+ assert.equal((appBody.match(/window\.history\.(?:pushState|replaceState)\(/g)??[]).length,0,'App() must route history mutations through synced helpers');
+ assert.equal((appBody.match(/leaveRevokedChannelRoute\(/g)??[]).length,0,'App() must route channel resets through leaveChannelRoute');
+ const changedMatch=/const changed=\(\)=>\{([\s\S]*?)window\.addEventListener\('hashchange'/.exec(appBody);
+ assert.ok(changedMatch);
+ const dedupIdx=changedMatch[1].indexOf('consumeLocationChange(lastObservedLocation');
+ const cancelIdx=changedMatch[1].indexOf('navigation.cancel()');
+ assert.ok(dedupIdx>=0&&cancelIdx>dedupIdx,'changed() must deduplicate before calling navigation.cancel()');
+ assert.match(appBody,/if\(isTrustedInAppFlowSelection\(next\)\)/);
+});
+
+test('SemanticFlowController breadcrumb helpers clear on root, truncate on Browser Back, preserve cached titles across Inspect close, and hydrate via a separate FlowReadSlot',async()=>{
+ const initial=[{id:'a',title:'Alpha'},{id:'b',title:'Beta'}];
+ assert.deepEqual(reconcileBreadcrumbTrail(initial,''),[]);
+ assert.deepEqual(reconcileBreadcrumbTrail(initial,'a'),[{id:'a',title:'Alpha'}]);
+ assert.equal(reconcileBreadcrumbTrail(initial,'b'),initial);
+
+ // Caching preserves human parent titles after activeDetail clears (Inspect closed) without churn on identical entries.
+ const titles0=mergeNodeTitles({},[['repo-production','Industrial Twin Modeling Framework']]);
+ assert.equal(mergeNodeTitles(titles0,[['repo-production','Industrial Twin Modeling Framework']]),titles0);
+ assert.deepEqual(resolveActiveBreadcrumbs([],'repo-production',id=>titles0[id]),[{id:'repo-production',title:'Industrial Twin Modeling Framework'}]);
+ assert.deepEqual(resolveActiveBreadcrumbs(initial,'a',()=>undefined),[{id:'a',title:'Alpha'}]);
+ assert.deepEqual(resolveActiveBreadcrumbs([{id:'repo-production',title:'repo-production'}],'repo-production',id=>titles0[id]),[{id:'repo-production',title:'Industrial Twin Modeling Framework'}]);
+ assert.deepEqual(
+  advanceBreadcrumbTrail([],'repo-production','child-1',id=>id==='child-1'?'Child One':titles0[id]),
+  [{id:'repo-production',title:'Industrial Twin Modeling Framework'},{id:'child-1',title:'Child One'}],
+ );
+ assert.deepEqual(advanceBreadcrumbTrail(initial,'b','a',()=>undefined),[{id:'a',title:'Alpha'}]);
+
+ // Separate parentTitleSlot hydrates a missing parent title without disturbing an active detailSlot.
+ const detailSlot=new FlowReadSlot();
+ const parentTitleSlot=new FlowReadSlot();
+ const detailReq=detailSlot.begin();
+ const hydrated:Array<[string,string]>=[];
+ const scope={workspaceId:'wb-example',sourceId:'model-ordering',view:'model' as const,nodeId:'repo-production'};
+ const makeDetailProjection=(workspaceId:string,nodeId:string,title:string):FlowProjection=>({
+  ...structuredClone(semanticScaleExample.projections.business_detail),
+  scope:{...semanticScaleExample.projections.business_detail.scope,workspace_id:workspaceId,source_id:'model-ordering',view:'model',operation:'detail',node_id:nodeId},
+  selected_detail:{...semanticScaleExample.projections.business_detail.selected_detail!,id:nodeId,title},
+ });
+ await hydrateNodeTitle(
+  parentTitleSlot,
+  async()=>({state:'available',provenance:{},data:{projection:makeDetailProjection('wb-example','repo-production','Industrial Twin Modeling Framework')}}),
+  scope,
+  (id,title)=>{hydrated.push([id,title]);},
+ );
+ assert.deepEqual(hydrated,[['repo-production','Industrial Twin Modeling Framework']]);
+ assert.equal(detailReq.signal.aborted,false,'parent hydration must not abort detailSlot');
+ assert.equal(detailReq.current(),true);
+
+ // Cancelled/stale hydration, mismatched scope, and failed reads are ignored cleanly without throwing.
+ let releaseStale!:()=>void;
+ const stalePromise=hydrateNodeTitle(
+  parentTitleSlot,
+  async()=>{await new Promise<void>(r=>{releaseStale=r;});return {state:'available',provenance:{},data:{projection:makeDetailProjection('wb-example','repo-production','Stale Title')}};},
+  scope,
+  (id,title)=>{hydrated.push([id,title]);},
+ );
+ parentTitleSlot.cancel();
+ releaseStale();
+ await stalePromise;
+ await hydrateNodeTitle(
+  parentTitleSlot,
+  async()=>({state:'available',provenance:{},data:{projection:makeDetailProjection('wb-other','repo-production','Wrong Workspace')}}),
+  scope,
+  (id,title)=>{hydrated.push([id,title]);},
+ );
+ await hydrateNodeTitle(parentTitleSlot,async()=>{throw new Error('network');},scope,(id,title)=>{hydrated.push([id,title]);});
+ assert.equal(hydrated.length,1);
+
+ // jumpToRoot delegates to navigate without eagerly clearing trail before navigation commits.
+ const ctrlSrc=readFileSync(resolve('src/components/flows/SemanticFlowController.tsx'),'utf8');
+ const jumpMatch=/const jumpToRoot\s*=\s*\(\)\s*=>\s*\{([\s\S]*?)\};/.exec(ctrlSrc);
+ assert.ok(jumpMatch);
+ assert.doesNotMatch(jumpMatch[1],/setTrail\(/);
 });

@@ -88,6 +88,89 @@ export function isDetailGenerationConflict(
   );
 }
 
+export interface BreadcrumbCrumb {
+  id: string;
+  title: string;
+}
+
+const EMPTY_NODE_TITLES: Readonly<Record<string, string>> = {};
+
+export function reconcileBreadcrumbTrail(
+  prev: readonly BreadcrumbCrumb[],
+  flowParentId: string,
+): BreadcrumbCrumb[] {
+  if (!flowParentId) return prev.length === 0 ? (prev as BreadcrumbCrumb[]) : [];
+  const idx = prev.findIndex(item => item.id === flowParentId);
+  if (idx >= 0) return idx === prev.length - 1 ? (prev as BreadcrumbCrumb[]) : prev.slice(0, idx + 1);
+  return prev as BreadcrumbCrumb[];
+}
+
+export function mergeNodeTitles(
+  prev: Readonly<Record<string, string>>,
+  entries: Iterable<readonly [string, string | undefined]>,
+): Record<string, string> {
+  let next: Record<string, string> | null = null;
+  for (const [id, title] of entries) {
+    const trimmed = title?.trim();
+    if (!id || !trimmed || (next ?? prev)[id] === trimmed) continue;
+    if (!next) next = {...prev};
+    next[id] = trimmed;
+  }
+  return next ?? (prev as Record<string, string>);
+}
+
+export function resolveActiveBreadcrumbs(
+  trail: readonly BreadcrumbCrumb[],
+  flowParentId: string,
+  titleLookup: (id: string) => string | undefined,
+): BreadcrumbCrumb[] {
+  if (!flowParentId) return [];
+  const idx = trail.findIndex(crumb => crumb.id === flowParentId);
+  if (idx >= 0) {
+    return trail.slice(0, idx + 1).map(crumb => ({id: crumb.id, title: titleLookup(crumb.id) ?? crumb.title}));
+  }
+  return [{id: flowParentId, title: titleLookup(flowParentId) ?? flowParentId}];
+}
+
+export function advanceBreadcrumbTrail(
+  prev: readonly BreadcrumbCrumb[],
+  currentParentId: string,
+  nextId: string,
+  titleLookup: (id: string) => string | undefined,
+): BreadcrumbCrumb[] {
+  const base = resolveActiveBreadcrumbs(prev, currentParentId, titleLookup);
+  const idx = base.findIndex(item => item.id === nextId);
+  if (idx >= 0) return base.slice(0, idx + 1);
+  return [...base, {id: nextId, title: titleLookup(nextId) ?? nextId}];
+}
+
+export async function hydrateNodeTitle(
+  slot: FlowReadSlot,
+  load: (signal: AbortSignal) => Promise<Observation<FlowData>>,
+  expectedScope: {workspaceId: string; sourceId: string; view: FlowView; nodeId: string},
+  onTitle: (id: string, title: string) => void,
+): Promise<void> {
+  const request = slot.begin();
+  try {
+    const result = await load(request.signal);
+    if (!request.current() || result.state === 'unavailable') return;
+    const projection = result.data.projection;
+    if (!projection || projection.diagnostic || !projection.selected_detail) return;
+    if (
+      projection.selected_detail.id !== expectedScope.nodeId ||
+      projection.scope.workspace_id !== expectedScope.workspaceId ||
+      projection.scope.source_id !== expectedScope.sourceId ||
+      projection.scope.view !== expectedScope.view
+    ) {
+      return;
+    }
+    const title = projection.selected_detail.title?.trim();
+    if (title) onTitle(projection.selected_detail.id, title);
+  } catch {
+    // Opportunistic parent-title hydration retains the raw node ID fallback without modifying detailError.
+  }
+}
+
 interface Props {
   workspaceId: string;
   selection: Selection;
@@ -131,11 +214,16 @@ export default function SemanticFlowController({
   const [models, setModels] = useState<NonNullable<FlowData['models']>>(initialModels);
   const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'unavailable'>(initialCatalogState);
   const [flowDisplayMode, setFlowDisplayMode] = useState<'graph' | 'list'>('graph');
-  const [trail, setTrail] = useState<Array<{id: string; title: string}>>([]);
+  const [trail, setTrail] = useState<BreadcrumbCrumb[]>([]);
   const [freshness, setFreshness] = useState<FlowFreshness | null>(initialFreshness);
   const effectiveModelId = specification ? '' : s.modelId || (models.length >= 1 ? models[0].id : '');
   const sourceId = specification?.id ?? effectiveModelId;
   const scopeKey = JSON.stringify([workspaceId, sourceId, view]);
+  const [nodeTitleCache, setNodeTitleCache] = useState<{scope: string; entries: Record<string, string>}>(() => ({
+    scope: scopeKey,
+    entries: {},
+  }));
+  const nodeTitles = nodeTitleCache.scope === scopeKey ? nodeTitleCache.entries : EMPTY_NODE_TITLES;
   const refreshEpoch = JSON.stringify([scopeKey, refresh, s.flowParentId]);
   const [graph, setGraph] = useState<FlowProjection | null>(null);
   const [detailData, setDetailData] = useState<FlowData | null>(null);
@@ -152,6 +240,7 @@ export default function SemanticFlowController({
   const [catalogSlot] = useState(() => new FlowReadSlot());
   const [graphSlot] = useState(() => new FlowReadSlot());
   const [detailSlot] = useState(() => new FlowReadSlot());
+  const [parentTitleSlot] = useState(() => new FlowReadSlot());
   const [taskSlot] = useState(() => new FlowReadSlot());
   const [followSlot] = useState(() => new FlowReadSlot());
   const graphSnapshotRef = useRef<FlowProjectionSnapshot | null>(null);
@@ -160,6 +249,17 @@ export default function SemanticFlowController({
   const currentNode = useRef(s.nodeId);
   currentScope.current = scopeKey;
   currentNode.current = s.nodeId;
+
+  const rememberTitles = (entries: Iterable<readonly [string, string | undefined]>, scope = scopeKey) => {
+    setNodeTitleCache(prev => {
+      if (currentScope.current !== scope) return prev;
+      const base = prev.scope === scope ? prev.entries : {};
+      const next = mergeNodeTitles(base, entries);
+      if (prev.scope === scope && next === prev.entries) return prev;
+      if (prev.scope !== scope && Object.keys(next).length === 0) return prev;
+      return {scope, entries: next};
+    });
+  };
 
   const specAttributes = useMemo(
     () =>
@@ -201,13 +301,19 @@ export default function SemanticFlowController({
     setTaskBusy(false);
     setHighlight(undefined);
     setTrail([]);
+    setNodeTitleCache(prev => (prev.scope === scopeKey && Object.keys(prev.entries).length === 0 ? prev : {scope: scopeKey, entries: {}}));
     return () => {
       graphSlot.cancel();
       detailSlot.cancel();
+      parentTitleSlot.cancel();
       taskSlot.cancel();
       followSlot.cancel();
     };
   }, [scopeKey]);
+
+  useEffect(() => {
+    setTrail(prev => reconcileBreadcrumbTrail(prev, s.flowParentId));
+  }, [s.flowParentId]);
 
   useEffect(() => {
     if (!specification && catalogState === 'ready' && !s.modelId && models.length >= 1) {
@@ -291,6 +397,7 @@ export default function SemanticFlowController({
         if (decision.projection) {
           graphSnapshotRef.current = {projection: decision.projection, epoch};
           if (decision.action === 'update') setGraph(decision.projection);
+          rememberTitles(decision.projection.nodes.map(n => [n.id, n.title] as const), scopeKey);
           setFreshness(result.data.freshness ?? null);
         }
         if (p.diagnostic) setError(flowDiagnosticMessage(p));
@@ -342,6 +449,7 @@ export default function SemanticFlowController({
         }
         detailSnapshotRef.current = {data: result.data, epoch};
         setDetailData(prev => (prev && JSON.stringify(prev) === JSON.stringify(result.data) ? prev : result.data));
+        rememberTitles([[p.selected_detail.id, p.selected_detail.title]], scopeKey);
       })
       .catch(() => {
         if (request.current()) {
@@ -363,18 +471,10 @@ export default function SemanticFlowController({
     navigate({nodeId: id});
   };
   const browse = (id: string) => {
-    const title =
-      effectiveGraph?.nodes.find(n => n.id === id)?.title ??
-      (activeDetail?.selected_detail?.id === id ? activeDetail.selected_detail.title : id);
-    setTrail(prev => {
-      const idx = prev.findIndex(item => item.id === id);
-      if (idx >= 0) return prev.slice(0, idx + 1);
-      return [...prev, {id, title}];
-    });
+    setTrail(prev => advanceBreadcrumbTrail(prev, s.flowParentId, id, resolveTitle));
     navigate({flowParentId: id, nodeId: ''});
   };
   const jumpToRoot = () => {
-    setTrail([]);
     navigate({flowParentId: '', nodeId: ''});
   };
   const changeView = (next: FlowView, id = '') => {
@@ -442,6 +542,7 @@ export default function SemanticFlowController({
       const merged = mergeFlowPage(graph, p);
       graphSnapshotRef.current = {projection: merged, epoch: graphSnapshotRef.current?.epoch ?? refreshEpoch};
       setGraph(merged);
+      rememberTitles(p.nodes.map(n => [n.id, n.title] as const), scopeKey);
     } catch {
       if (request.current()) {
         graphSnapshotRef.current = null;
@@ -529,16 +630,36 @@ export default function SemanticFlowController({
     [displayDetail, specAttributes],
   );
 
-  const parentLabel = s.flowParentId
-    ? activeDetail?.selected_detail?.id === s.flowParentId
-      ? activeDetail.selected_detail.title
-      : s.flowParentId
-    : '';
-  const activeCrumbs = s.flowParentId
-    ? trail.some(c => c.id === s.flowParentId)
-      ? trail
-      : [{id: s.flowParentId, title: parentLabel}]
-    : [];
+  const resolveTitle = (id: string): string | undefined =>
+    (displayDetail?.selected_detail?.id === id ? displayDetail.selected_detail.title : undefined) ??
+    effectiveGraph?.nodes.find(n => n.id === id)?.title ??
+    nodeTitles[id];
+  const activeCrumbs = resolveActiveBreadcrumbs(trail, s.flowParentId, resolveTitle);
+  const hasKnownParentTitle = Boolean(
+    s.flowParentId &&
+      (resolveTitle(s.flowParentId) ?? trail.find(c => c.id === s.flowParentId && c.title !== s.flowParentId)?.title),
+  );
+  const parentIsSelectedNode = Boolean(s.flowParentId && s.nodeId === s.flowParentId);
+
+  useEffect(() => {
+    if (!matchingSeedGraph) return;
+    rememberTitles(matchingSeedGraph.nodes.map(n => [n.id, n.title] as const), scopeKey);
+  }, [matchingSeedGraph, scopeKey]);
+
+  useEffect(() => {
+    if (!s.flowParentId || !sourceId || hasKnownParentTitle || parentIsSelectedNode) {
+      parentTitleSlot.cancel();
+      return;
+    }
+    const scope = scopeKey;
+    void hydrateNodeTitle(
+      parentTitleSlot,
+      signal => read(query('detail', s.flowParentId), signal),
+      {workspaceId, sourceId, view, nodeId: s.flowParentId},
+      (id, title) => rememberTitles([[id, title]], scope),
+    );
+    return () => parentTitleSlot.cancel();
+  }, [scopeKey, s.flowParentId, sourceId, hasKnownParentTitle, parentIsSelectedNode, retry, read, parentTitleSlot]);
   const selectedNodeTitle =
     displayDetail?.selected_detail?.title ??
     effectiveGraph?.nodes.find(n => n.id === s.nodeId)?.title ??
