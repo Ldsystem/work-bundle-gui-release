@@ -2,14 +2,14 @@ import {Network} from 'lucide-react';
 import {RepositoryController} from './components/repository/RepositoryController.tsx';
 import {LiveRefresh,LIVE_REFRESH_KEY,readLivePreference,observationFor,observationReady,canRenderProgressively,refreshControl,WorkspaceInvalidationBus,WorkspaceInvalidationContext} from './refresh.tsx';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { LayoutDashboard, FolderOpen, FileText, BookOpen, ShieldCheck, KeyRound, Lock, LogOut, Moon, RefreshCw, Sun, Terminal, Clock3, ListTodo, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { LayoutDashboard, FolderOpen, FileText, BookOpen, ShieldCheck, Sparkles, Lock, LogOut, Moon, RefreshCw, Sun, Terminal, Clock3, ListTodo, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import type { Session, Snapshot, Workspace as WorkspaceData } from '../shared/contracts.ts';
 import { api, ApiError } from './api.ts';
 import { readSelectionFromLocation, repositoryOptions, selectionHash, reconcileSnapshot, RefreshLoop, type Selection, type Operation, exactArtifact, clearExploration, admittedSelectionFromLocation, QUICK_OPERATIONS, initialSelection } from './state.ts';
 import Dashboard from './components/dashboard/Dashboard.tsx';
 import { Clip } from './components/viz/Clip.tsx';
 import StoragePanel from './components/StoragePanel.tsx';
-import { CredentialsView } from './components/workspace/CredentialsView.tsx';
+import { SkillsView } from './components/workspace/SkillsView.tsx';
 import { Overview } from './components/workspace/Overview.tsx';
 import { RemoteView } from './components/workspace/RemoteView.tsx';
 import { SpecificationExplorer } from './components/workspace/SpecificationExplorer.tsx';
@@ -27,7 +27,7 @@ import {InFlightSidebarPanel} from './components/InFlightSidebarPanel.tsx';
 import {parseChannelPath,type InteractionState} from '../shared/interaction.ts';
 const SemanticFlowController=lazy(()=>import('./components/flows/SemanticFlowController.tsx'));
 const KnowledgeScene=lazy(()=>import('./components/KnowledgeScene.tsx'));
-const operationMeta:Record<(typeof QUICK_OPERATIONS)[number],{label:string;icon:typeof FileText}>={flows:{label:'Business flow',icon:Network},overview:{label:'Overview',icon:LayoutDashboard},specifications:{label:'Specifications',icon:FileText},knowledge:{label:'Knowledge base',icon:BookOpen},agenda:{label:'Agenda',icon:ListTodo},rules:{label:'Visible Rules',icon:ShieldCheck},credentials:{label:'Credentials',icon:KeyRound}};
+const operationMeta:Record<(typeof QUICK_OPERATIONS)[number],{label:string;icon:typeof FileText}>={flows:{label:'Business flow',icon:Network},overview:{label:'Overview',icon:LayoutDashboard},specifications:{label:'Specifications',icon:FileText},knowledge:{label:'Knowledge base',icon:BookOpen},agenda:{label:'Agenda',icon:ListTodo},rules:{label:'Visible Rules',icon:ShieldCheck},skills:{label:'Visible Skills',icon:Sparkles}};
 const operations:{id:Operation;label:string;icon:typeof FileText}[]=QUICK_OPERATIONS.map(id=>({id,...operationMeta[id]}));
 
 export type LayoutMode='operational'|'focused';
@@ -97,7 +97,7 @@ export function AppNoticeStack({
 }
 
 export function ScopedPresentationBadge({onSignIn}:{onSignIn:()=>void}){
- return <button type="button" className="scoped-presentation-badge" onClick={onSignIn} title="Sign in for Full Console access (all workspaces, Repository, Credentials, Remote, and Storage)">
+ return <button type="button" className="scoped-presentation-badge" onClick={onSignIn} title="Sign in for Full Console access (all workspaces, Repository, Remote, and Storage)">
   <span className="scoped-presentation-icon" aria-hidden="true"><Lock size={14} aria-hidden="true"/></span>
   <span className="scoped-presentation-label">Scoped Presentation · Sign in for Full Console</span>
  </button>;
@@ -132,7 +132,7 @@ function Workspace({
  onRequireFullSignIn?:()=>void;
 }){
  if(scopedPresentation&&!isNonSensitiveView(selection.operation)){
-  const label=selection.operation==='repository'?'Repository':selection.operation==='credentials'?'Credentials':'Remote execution';
+  const label=selection.operation==='repository'?'Repository':'Remote execution';
   return <ScopedFullSignInGate feature={label} onSignIn={()=>onRequireFullSignIn?.()}/>;
  }
  if(!workspace)return <div className="hud-panel panel-state"><p>Select a registered workspace.</p></div>;
@@ -145,7 +145,7 @@ function Workspace({
   case 'specifications':return <SpecificationExplorer workspace={workspace} selection={selection} navigate={navigate} onRead={onRead} refresh={refresh} section={selection.section||undefined} presentationRevision={presentationRevision} scopedPresentation={scopedPresentation} onRequireFullSignIn={onRequireFullSignIn}/>;
   case 'knowledge':return <Suspense fallback={<div className="scene-loading skeleton">Loading knowledge scene…</div>}><KnowledgeScene key={workspace.id} notes={workspace.notes} knowledgeLanguage={workspace.knowledgeLanguage} noteId={selection.noteId} mode={selection.knowledgeView} focusedTag={selection.knowledgeTag} diagnostics={workspace.diagnostics} navigate={patch=>navigate(patch)}/></Suspense>;
   case 'rules':return <RulesView workspace={workspace} onRead={onRead}/>;
-  case 'credentials':return <CredentialsView workspace={workspace}/>;
+  case 'skills':return <SkillsView workspace={workspace} onRead={onRead}/>;
   default:return <Overview workspace={workspace} navigate={navigate} refresh={refresh} scopedPresentation={scopedPresentation} onRequireFullSignIn={onRequireFullSignIn}/>;
  }
 }
@@ -229,9 +229,19 @@ export function leaveSyncedChannelRoute(
  return true;
 }
 
-export function isTrustedInAppFlowSelection(next:Pick<Selection,'view'|'operation'|'recordKey'|'specificationKey'|'taskKey'|'itemRef'>):boolean{
+export function isTrustedInAppFlowSelection(next:Selection):boolean{
  return next.view==='workspace'&&next.operation==='flows'&&!next.recordKey&&!next.specificationKey&&!next.taskKey&&!next.itemRef;
 }
+
+export function connectionBindingKey(state:Pick<InteractionState,'status'|'harness'|'channelId'|'documentRef'>):string{
+ return state.status==='controlled'?(state.harness??'undeclared')+':'+(state.channelId??'')+':'+(state.documentRef??''):'';
+}
+
+const readersForDocument=(documentRef:string|undefined)=>({
+ flow:api.flow,
+ record:(workspaceId:string,key:string,signal:AbortSignal)=>api.record(workspaceId,key,signal,documentRef),
+ content:(ref:string,signal:AbortSignal,workspaceId?:string)=>api.content(ref,signal,workspaceId,documentRef),
+});
 
 export default function App(){
  const [live,setLive]=useState(()=>{try{return readLivePreference(window.localStorage)}catch{return true}});const liveRef=useRef(live);liveRef.current=live;const refreshLoop=useRef<RefreshLoop<Snapshot>|null>(null);
@@ -393,10 +403,11 @@ export default function App(){
   return ()=>window.removeEventListener('wb-auth-expired',expired);
  },[navigation,resetToRootRoute]);
 
+ const connectionBinding=connectionBindingKey(interactionState);
  useEffect(()=>{if(!session?.authenticated)return;setLoading(true);
   const loop=new RefreshLoop({
    automatic:liveRef.current,
-   load:signal=>{pendingLoad.current=signal;setInFlight(true);return api.snapshot(signal,query).finally(()=>{if(pendingLoad.current===signal){pendingLoad.current=null;setInFlight(false);}});},
+   load:signal=>{pendingLoad.current=signal;setInFlight(true);return api.snapshot(signal,query,interactionStateRef.current.documentRef).finally(()=>{if(pendingLoad.current===signal){pendingLoad.current=null;setInFlight(false);}});},
    commit:next=>{setSnapshot(old=>reconcileSnapshot(old,next));setLoading(false);setError('');},
    fail:e=>{
     setLoading(false);
@@ -415,7 +426,7 @@ export default function App(){
    cancel:()=>{},
   });
   refreshLoop.current=loop;const visibility=()=>loop.setActive(!document.hidden);document.addEventListener('visibilitychange',visibility);visibility();if(!liveRef.current)loop.refresh();return ()=>{document.removeEventListener('visibilitychange',visibility);loop.dispose();if(refreshLoop.current===loop)refreshLoop.current=null;};
- },[session?.authenticated,session?.authScope,queryKey,resetToRootRoute]);
+ },[session?.authenticated,session?.authScope,queryKey,connectionBinding,resetToRootRoute]);
 
  useEffect(()=>{refreshLoop.current?.setAutomatic(live);try{window.localStorage.setItem(LIVE_REFRESH_KEY,String(live))}catch{}},[live]);
  useEffect(()=>{
@@ -433,7 +444,7 @@ export default function App(){
   if(resolvedLocation.current===targetUrl)return;
   const controller=new AbortController();setLinkBusy(true);setLinkError('');
   let request:NavigationRequest|undefined;
-  void navigation.run(async active=>{request=active;return resolvePresentation(opaque,snapshotRef.current!,api,active.signal);},(value,active)=>commitPresentation(value,active,targetUrl),{signal:controller.signal})
+  void navigation.run(async active=>{request=active;return resolvePresentation(opaque,snapshotRef.current!,readersForDocument(interactionStateRef.current.documentRef),active.signal);},(value,active)=>commitPresentation(value,active,targetUrl),{signal:controller.signal})
    .catch(()=>{if(controller.signal.aborted||request?.signal.aborted)return;setLinkError('Deep link unavailable. The exact target or its owner could not be admitted.');})
    .finally(()=>{if(!controller.signal.aborted&&!request?.signal.aborted)setLinkBusy(false);});
   return ()=>controller.abort();
@@ -451,8 +462,9 @@ export default function App(){
   try{
    await navigation.run(async active=>{
     request=active;const exactTarget=!!(input.recordKey||input.specificationKey||input.taskKey||input.contentRef);
-    const current=await api.snapshot(active.signal,{view:'workspace',workspaceId:input.workspaceId,operation:input.workspaceView??'overview',detail:exactTarget});active.check();
-    const value=await resolvePresentation(input,current,api,active.signal);
+    const docRef=interactionStateRef.current.documentRef;
+    const current=await api.snapshot(active.signal,{view:'workspace',workspaceId:input.workspaceId,operation:input.workspaceView??'overview',detail:exactTarget},docRef);active.check();
+    const value=await resolvePresentation(input,current,readersForDocument(docRef),active.signal);
     const ordinarySession=await api.session(active.signal);active.check();
     if(!ordinarySession.authenticated||!sessionRef.current?.authenticated)throw new Error('AUTH_REQUIRED');
     return {value,current};
@@ -564,7 +576,7 @@ export default function App(){
    {layoutMode==='operational'&&<OperationalSidebar scope={selectedView?'workspace':'dashboard'} workspaces={snapshot?.workspaces??[]} workspace={workspace} refresh={snapshot?.revision??''} navigate={navigate} scopedPresentation={isScopedPresentation}/>}
   </div>
   <AppNoticeStack interactionState={interactionState} takeoverBusy={takeoverBusy} takeover={handleTakeover} leaveChannel={handleLeaveChannel} error={error} linkBusy={linkBusy} linkError={linkError}/>
-  {viewer&&<div className="global-viewer-container"><ReadOnlyViewer target={{...viewer,workspaceId:viewer.workspaceId??(effectiveSelection.workspaceId||undefined)}} scopedPresentation={isScopedPresentation} onRequireFullSignIn={openFullLogin} onClose={closeViewer}/></div>}
+  {viewer&&<div className="global-viewer-container"><ReadOnlyViewer target={{...viewer,workspaceId:viewer.workspaceId??(viewer.type==='skill'&&viewer.scope==='global'&&!selectedView&&!isScopedPresentation?undefined:effectiveSelection.workspaceId||undefined)}} documentRef={interactionState.documentRef} scopedPresentation={isScopedPresentation} onRequireFullSignIn={openFullLogin} onClose={closeViewer}/></div>}
   {isScopedPresentation&&<FullLoginDialog open={showFullLogin} username={username} password={password} busy={loginBusy} error={fullLoginError} onUsernameChange={setUsername} onPasswordChange={setPassword} onClose={()=>setShowFullLogin(false)} onSubmit={async()=>{setLoginBusy(true);setFullLoginError('');try{const result=await api.login(username,password);setPassword('');setSession(result);setShowFullLogin(false);}catch{setFullLoginError('Sign-in failed. Check your local username and password.');}finally{setLoginBusy(false);}}}/>}
  </div></WorkspaceInvalidationContext></LiveRefresh>;
 }

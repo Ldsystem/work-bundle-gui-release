@@ -8,9 +8,9 @@ import {
   FileText,
   GitBranch,
   GitCommitHorizontal,
-  KeyRound,
   Server,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import type {
   SpecLifecycleSummary,
@@ -18,7 +18,7 @@ import type {
   WorkspaceAttentionItem,
   WorkspaceRecentOutcome,
 } from '../../../shared/contracts.ts';
-import {countBy, remoteMarkerSummary, repositoryState, ruleDistribution} from '../../dashboard.ts';
+import {countBy, remoteMarkerSummary, repositoryState, ruleDistribution, skillDistribution} from '../../dashboard.ts';
 import {orchestrationRoots} from '../../orchestration-roots.ts';
 import {clearExploration, type Selection} from '../../state.ts';
 import {formatCount, shortDate} from '../dashboard/display.ts';
@@ -436,12 +436,17 @@ export function Overview({
   const roots = w.specificationCounts === null || w.projection === 'summary' || w.projection === 'registry' ? null : orchestrationRoots(w);
   const rules = ruleDistribution(w.rules);
   const rulesMatch = w.counts.rules !== null && w.counts.rules === rules.total && rules.total > 0;
-  const credentials =
-    w.credentials.state === 'unavailable'
-      ? 'Index unavailable'
-      : w.credentials.generatedAt
-        ? 'Generated ' + shortDate(w.credentials.generatedAt)
-        : 'Generation time unavailable';
+  const skills = w.skills ? skillDistribution(w.skills.skills) : null;
+  const skillsMatch = w.counts.skills !== null && skills !== null && w.counts.skills === skills.total && skills.total > 0;
+  const skillModeLabel =
+    w.skills?.mode === 'connected' && w.skills.activeHarness ? `Connected: ${w.skills.activeHarness}` : 'All canonical registries';
+  const skillsDetail = !w.skills
+    ? undefined
+    : !w.skills.available && w.skills.skills.length === 0
+      ? 'Skills unavailable'
+      : skillsMatch
+        ? `${w.skills.mode === 'connected' && w.skills.activeHarness ? `${skillModeLabel} · ` : ''}${w.skills.summary.byScope.global} global · ${w.skills.summary.byScope.workspace} workspace`
+        : skillModeLabel;
 
   return (
     <div className="workspace-view">
@@ -484,7 +489,26 @@ export function Overview({
             )
           }
         />
-        <KpiTile label="Credential index entries" icon={KeyRound} tone="amber" value={formatCount(w.counts.credentials)} detail={credentials} />
+        <KpiTile
+          label="Visible skills"
+          icon={Sparkles}
+          tone="cyan"
+          value={formatCount(w.counts.skills)}
+          detail={skillsDetail}
+          visual={
+            skillsMatch &&
+            w.skills && (
+              <StackedBar
+                thin
+                label="Skills by scope"
+                segments={[
+                  {key: 'global', label: 'Global', value: w.skills.summary.byScope.global, tone: 'cyan'},
+                  {key: 'workspace', label: 'Workspace', value: w.skills.summary.byScope.workspace, tone: 'blue'},
+                ]}
+              />
+            )
+          }
+        />
       </dl>
 
       <ActiveSpecLifecycles workspace={w} navigate={navigate} />

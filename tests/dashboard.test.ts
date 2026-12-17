@@ -7,14 +7,14 @@ import {estimateTaskCardHeight,layoutTimeline,TIMELINE} from '../src/timelineLay
 import type {CalendarDay} from '../src/dashboard.ts';
 import {QUICK_OPERATIONS} from '../src/state.ts';
 
-test('quick operations start with Overview and end with Visible Rules and Credentials',()=>{
- assert.deepEqual(QUICK_OPERATIONS,['overview','specifications','flows','knowledge','agenda','rules','credentials']);
- assert.deepEqual(QUICK_OPERATIONS.slice(-2),['rules','credentials']);
+test('quick operations start with Overview and end with Visible Rules and Visible Skills',()=>{
+ assert.deepEqual(QUICK_OPERATIONS,['overview','specifications','flows','knowledge','agenda','rules','skills']);
+ assert.deepEqual(QUICK_OPERATIONS.slice(-2),['rules','skills']);
 });
 import type {TimelinePlan,TimelineTask} from '../shared/contracts.ts';
 import {activityCalendar,activityContribution,calendarWeeks,countBy,enforcementOf,formatBytes,isLegacyEnforcement,memberProgress,memberProgressCounts,defectDistribution,fleetSummary,invocationSummary,keyed,latencyBand,latencyBySlowest,monthLabels,recordColumns,remoteCapabilitiesList,remoteMarkerSummary,repositoryState,ruleDistribution,sharedValue,weeklyActivity,workspacesByRecentActivity} from '../src/dashboard.ts';
 
-const workspace=(id:string,patch:Partial<Workspace>={}):Workspace=>({id,slug:id,available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:0,notes:0,rules:0,credentials:null},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'No index',entries:[]},diagnostics:[],...patch});
+const workspace=(id:string,patch:Partial<Workspace>={}):Workspace=>({id,slug:id,available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:0,notes:0,rules:0,skills:null},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],diagnostics:[],...patch});
 const artifact=(data:Record<string,unknown>):Artifact=>({id:'record',family:'agenda',artifactType:'agenda',title:'Record',schemaVersion:1,status:'open',lifecycle:'active',path:'record.agenda.yaml',data,references:[]});
 test('recent source and canonical activity outrank a legacy project regardless of registry order or record volume',()=>{
  const legacy=workspace('legacy',{artifacts:Array.from({length:100},()=>artifact({last_updated:'2025-12-01'}))});
@@ -37,9 +37,9 @@ test('planned or malformed dates do not create activity; unknown dates sort last
 });
 
 test('fleet totals sum only known counts and keep unknown inputs unavailable rather than zero',()=>{
- const a=workspace('a',{specificationCounts:{active:3,archived:2,superseded:1,total:6},counts:{specifications:6,notes:4,rules:0,credentials:null}});
- const b=workspace('b',{specificationCounts:{active:1,archived:0,superseded:0,total:1},counts:{specifications:1,notes:null,rules:0,credentials:null}});
- const down=workspace('down',{available:false,counts:{specifications:null,notes:null,rules:null,credentials:null}});
+ const a=workspace('a',{specificationCounts:{active:3,archived:2,superseded:1,total:6},counts:{specifications:6,notes:4,rules:0,skills:null}});
+ const b=workspace('b',{specificationCounts:{active:1,archived:0,superseded:0,total:1},counts:{specifications:1,notes:null,rules:0,skills:null}});
+ const down=workspace('down',{available:false,counts:{specifications:null,notes:null,rules:null,skills:null}});
  assert.deepEqual(fleetSummary([a,b,down]),{workspaces:{total:3,available:2},specifications:{active:4,archived:2,superseded:1,total:7,missing:1},notes:{value:4,missing:2}});
  assert.deepEqual(fleetSummary([down]),{workspaces:{total:1,available:0},specifications:null,notes:{value:null,missing:1}});
  assert.equal(fleetSummary([workspace('zero')]).notes.value,0,'a known zero stays zero');

@@ -69,7 +69,7 @@ test('copy targets retain complete rule ID and path independently of filter acti
  for(const button of nodes(view.render()).filter(n=>n.type==='button'))assert.equal(nodes(button).some(n=>n.type===Copyable),false,'copy controls must never nest inside filter buttons');
 });
 test('Dashboard and Rules page provide the same RulePanel with observed workspace labels',()=>{
- const workspace={...workspaces[0],rules,counts:{specifications:0,notes:0,rules:4,credentials:null},diagnostics:[]} as Workspace;
+ const workspace={...workspaces[0],rules,counts:{specifications:0,notes:0,rules:4,skills:null},diagnostics:[]} as Workspace;
  const workspacePanel=nodes(RulesView({workspace,onRead:()=>{}})).find(n=>n.type===RulePanel)!;assert.deepEqual(workspacePanel.props.workspaces,[workspace]);
  const snapshot={capturedAt:'2026-10-28T00:00:00Z',workspaces:[workspace],rules,contracts:{catalog:'test',families:[]},diagnostics:[]} as unknown as Snapshot;
  const dashboardPanel=nodes(Dashboard({snapshot,navigate:()=>{},onRead:()=>{}})).find(n=>n.type===RulePanel)!;assert.deepEqual(dashboardPanel.props.workspaces,[workspace]);

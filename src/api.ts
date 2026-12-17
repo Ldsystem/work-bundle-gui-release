@@ -9,8 +9,13 @@ export type RecordObservation=Awaited<ReturnType<ObservationFacade['getRecord']>
 export class ApiError extends Error {
  constructor(public status:number,public code:string,public scopeRequired?:string){super(code);}
 }
-export async function request<T>(path:string,signal?:AbortSignal,body?:unknown):Promise<T>{
- const response=await fetch(path,{signal,credentials:'same-origin',headers:body?{'Content-Type':'application/json'}:undefined,method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
+export const DOCUMENT_REF_HEADER='X-WB-Document-Ref';
+export function documentRefHeaders(documentRef?:string):Record<string,string>|undefined{
+ return documentRef?{[DOCUMENT_REF_HEADER]:documentRef}:undefined;
+}
+export async function request<T>(path:string,signal?:AbortSignal,body?:unknown,extraHeaders?:Record<string,string>):Promise<T>{
+ const headers:Record<string,string>={...(extraHeaders??{}),...(body?{'Content-Type':'application/json'}:{})};
+ const response=await fetch(path,{signal,credentials:'same-origin',headers:Object.keys(headers).length?headers:undefined,method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
  let value:Record<string,unknown>={};
  try{
   const parsed=await response.json();
@@ -61,10 +66,10 @@ export const api={
  session:(signal?:AbortSignal)=>request<Session>('/api/session',signal),
  login:(username:string,password:string)=>request<Session>('/api/auth/login',undefined,{username,password}),
  logout:()=>request<Session>('/api/auth/logout',undefined,{}),
- snapshot:(signal:AbortSignal,query?:BrowserObservation)=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query??{}))if(value!==undefined)params.set(key,String(value));return request<Snapshot>('/api/snapshot'+(query?'?'+params:''),signal)},
+ snapshot:(signal:AbortSignal,query?:BrowserObservation,documentRef?:string)=>{const params=new URLSearchParams();for(const [key,value] of Object.entries(query??{}))if(value!==undefined)params.set(key,String(value));return request<Snapshot>('/api/snapshot'+(query?'?'+params:''),signal,undefined,documentRefHeaders(documentRef))},
  invocations:(from:string,to:string,signal:AbortSignal)=>request<Invocations>('/api/invocations?'+new URLSearchParams({from,to}),signal),
- record:(workspaceId:string,key:string,signal:AbortSignal)=>request<RecordObservation>('/api/record/'+encodeURIComponent(workspaceId)+'/'+encodeURIComponent(key),signal),
- content:(ref:string,signal:AbortSignal,workspaceId?:string)=>request<Content>('/api/content/'+encodeURIComponent(ref)+(workspaceId?'?'+new URLSearchParams({workspaceId}):''),signal),
+ record:(workspaceId:string,key:string,signal:AbortSignal,documentRef?:string)=>request<RecordObservation>('/api/record/'+encodeURIComponent(workspaceId)+'/'+encodeURIComponent(key),signal,undefined,documentRefHeaders(documentRef)),
+ content:(ref:string,signal:AbortSignal,workspaceId?:string,documentRef?:string)=>request<Content>('/api/content/'+encodeURIComponent(ref)+(workspaceId?'?'+new URLSearchParams({workspaceId}):''),signal,undefined,documentRefHeaders(documentRef)),
  history:(ref:string,signal:AbortSignal,workspaceId?:string)=>request<GitHistory>('/api/git/'+encodeURIComponent(ref)+'/history'+(workspaceId?'?'+new URLSearchParams({workspaceId}):''),signal),
  revision:(ref:string,commit:string,signal:AbortSignal,workspaceId?:string)=>request<GitRevision>('/api/git/'+encodeURIComponent(ref)+'/revision?'+new URLSearchParams({commit,...(workspaceId?{workspaceId}:{})}),signal),
  sprintPolicy:(workspaceId:string,signal:AbortSignal)=>request<Observation<SprintPolicy>>('/api/sprint-policy/'+encodeURIComponent(workspaceId),signal),

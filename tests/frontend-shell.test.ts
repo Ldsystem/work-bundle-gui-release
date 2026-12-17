@@ -52,7 +52,7 @@ test('readLivePreference defaults to Event-Driven Live (true) when unset or unav
 test('layoutModeFor separates Operational mode (Dashboard/Overview) from Focused Topic mode',()=>{
  assert.equal(layoutModeFor({...initialSelection,view:'dashboard'}),'operational');
  assert.equal(layoutModeFor({...initialSelection,view:'workspace',operation:'overview'}),'operational');
- for(const op of ['specifications','flows','knowledge','agenda','rules','credentials','repository','remote'] as const){
+ for(const op of ['specifications','flows','knowledge','agenda','rules','skills','repository','remote'] as const){
   assert.equal(layoutModeFor({...initialSelection,view:'workspace',operation:op}),'focused',op);
  }
 });
@@ -81,7 +81,7 @@ test('shouldToggleRailKey toggles on plain "[" and ignores editable targets and 
  assert.equal(shouldToggleRailKey({...base,target:{tagName:'DIV',closest:(s:string)=>s.includes('.monaco-editor')?{}:null}}),false);
 });
 
-test('LiveIndicator renders visible Live, Paused, and Refresh failed pills without hover-only hiding',()=>{
+test('LiveIndicator renders Live, Paused, and Refresh failed status badges with toggle metadata',()=>{
  const liveHtml=renderToStaticMarkup(createElement(LiveIndicator,{capturedAt:'2026-11-21T12:00:00Z',failed:false,live:true,inFlight:false,toggle:()=>{},refresh:()=>{}}));
  assert.match(liveHtml,/>Live</);
  assert.match(liveHtml,/aria-pressed="true"/);
@@ -94,7 +94,7 @@ test('LiveIndicator renders visible Live, Paused, and Refresh failed pills witho
 });
 
 test('WorkspaceConsole renders collapsible left rail with topic navigation and workspace switcher',()=>{
- const ws={id:'wb-alpha',slug:'Alpha',available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:1,notes:0,rules:0,credentials:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'',entries:[]},diagnostics:[]} as Workspace;
+ const ws={id:'wb-alpha',slug:'Alpha',available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:1,notes:0,rules:0,skills:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],diagnostics:[]} as Workspace;
  const expanded=renderToStaticMarkup(createElement(WorkspaceConsole,{
   workspaces:[ws],
   workspace:ws,
@@ -290,12 +290,11 @@ test('Scoped Presentation mode renders sign-in badge and suppresses StoragePanel
   timelines:[],
   notes:[],
   rules:[],
-  counts:{specifications:1,notes:2,rules:3,credentials:0},
+  counts:{specifications:1,notes:2,rules:3,skills:0},
   specificationCounts:{active:1,archived:0,superseded:0,total:1},
   latestSpec:null,
   latestCommit:null,
   activity:[],
-  credentials:{state:'unavailable' as const,reason:'Scoped',entries:[]},
   diagnostics:[],
  } as Workspace;
 
@@ -331,7 +330,7 @@ test('Scoped Presentation mode renders sign-in badge and suppresses StoragePanel
  assert.match(overviewHtml,/Repository details require Full Console sign-in\./);
  assert.match(overviewHtml,/data-requires-full-auth="true"/);
 
- // WorkspaceConsole marks sensitive views (repository, credentials, remote) as requiring full auth
+ // WorkspaceConsole marks sensitive views (repository, remote) as requiring full auth and keeps skills accessible
  const consoleHtml=renderToStaticMarkup(createElement(WorkspaceConsole,{
   workspaces:[ws,{...ws,id:'wb-other',slug:'Other WS'}],
   workspace:ws,
@@ -343,7 +342,8 @@ test('Scoped Presentation mode renders sign-in badge and suppresses StoragePanel
   onRequireFullSignIn:()=>{},
  }));
  assert.match(consoleHtml,/data-operation="repository"[^>]*data-requires-full-auth="true"/);
- assert.match(consoleHtml,/data-operation="credentials"[^>]*data-requires-full-auth="true"/);
+ assert.match(consoleHtml,/data-operation="skills"/);
+ assert.doesNotMatch(consoleHtml,/data-operation="skills"[^>]*data-requires-full-auth="true"/);
  assert.match(consoleHtml,/data-operation="remote"[^>]*data-requires-full-auth="true"/);
  assert.match(consoleHtml,/Sign in for all workspaces/);
 

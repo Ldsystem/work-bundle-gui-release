@@ -202,12 +202,11 @@ function buildWorkspaceWithOutline(outline: Artifact): Workspace {
     timelines: [],
     notes: [],
     rules: [],
-    counts: {specifications: 1, notes: 0, rules: 0, credentials: 0},
+    counts: {specifications: 1, notes: 0, rules: 0, skills: 0},
     specificationCounts: null,
     latestSpec: outline,
     latestCommit: null,
     activity: [],
-    credentials: {state: 'unavailable', reason: 'not configured', entries: []},
     diagnostics: [],
     specLifecycles: [],
   };

@@ -1,11 +1,13 @@
 import {activityTimestamp} from '../shared/observation.ts';
-import type {Defect,Invocations,RemoteExecutionMarker,RemoteMachineCapabilities,Rule,Snapshot,Workspace} from '../shared/contracts.ts';
+import {SKILL_HARNESS_IDS,type Defect,type Invocations,type RemoteExecutionMarker,type RemoteMachineCapabilities,type Rule,type Skill,type SkillHarnessId,type SkillHarnessScope,type SkillOrigin,type SkillsCollection,type Snapshot,type Workspace} from '../shared/contracts.ts';
 
 /** Returned records do not establish a complete total when an input index or workspace was unreadable. */
 export const ruleIndexIncomplete=(snapshot:Pick<Snapshot,'diagnostics'|'workspaces'>):boolean=>
  snapshot.diagnostics.some(d=>d.code==='BOOTSTRAP_UNAVAILABLE'||d.code==='RULE_INDEX_UNAVAILABLE')||snapshot.workspaces.some(w=>!w.available||w.counts.rules===null);
 export const defectIndexIncomplete=(snapshot:Pick<Snapshot,'diagnostics'>):boolean=>
  snapshot.diagnostics.some(d=>d.code==='BOOTSTRAP_UNAVAILABLE'||d.code==='DEFECT_INDEX_UNAVAILABLE');
+export const skillsIncomplete=(collection:Pick<SkillsCollection,'available'|'diagnostics'>|undefined):boolean=>
+ !collection||!collection.available||collection.diagnostics.some(d=>d.code==='BOOTSTRAP_UNAVAILABLE'||d.code==='SKILL_ROOT_UNAVAILABLE');
 
 const activityFields=['date_created','last_updated','created_at','updated_at','started_at','accepted_at'] as const;
 const activityTime=activityTimestamp;
@@ -59,6 +61,21 @@ export function ruleDistribution(rules:readonly Rule[]):{total:number;enforcemen
  const enforcement=empty(),byScope=new Map<Rule['scope'],EnforcementCounts>(ruleScopes.map(s=>[s,empty()]));
  for(const rule of rules){const e=enforcementOf(rule),legacy=isLegacyEnforcement(rule)?1:0;const scope=byScope.get(rule.scope)??empty();byScope.set(rule.scope,scope);for(const c of [enforcement,scope]){c[e]++;c.legacy+=legacy;c.total++;}}
  return {total:rules.length,enforcement,scopes:[...byScope].map(([scope,counts])=>({scope,counts}))};
+}
+
+export const skillScopes=['global','workspace'] as const satisfies readonly SkillHarnessScope[];
+export const skillOrigins=['user','built-in'] as const satisfies readonly SkillOrigin[];
+export interface SkillOriginCounts {user:number;'built-in':number;shadowed:number;total:number}
+export function skillDistribution(skills:readonly Skill[]):{total:number;origins:SkillOriginCounts;scopes:{scope:SkillHarnessScope;counts:SkillOriginCounts}[];harnesses:{harness:SkillHarnessId;count:number}[]}{
+ const empty=():SkillOriginCounts=>({user:0,'built-in':0,shadowed:0,total:0});
+ const origins=empty(),byScope=new Map<SkillHarnessScope,SkillOriginCounts>(skillScopes.map(s=>[s,empty()])),byHarness=new Map<SkillHarnessId,number>();
+ for(const skill of skills){
+  const scope=byScope.get(skill.scope)??empty();byScope.set(skill.scope,scope);
+  const shadowed=skill.shadowed?1:0;
+  for(const c of [origins,scope]){c[skill.origin]++;c.shadowed+=shadowed;c.total++;}
+  byHarness.set(skill.harness,(byHarness.get(skill.harness)??0)+1);
+ }
+ return {total:skills.length,origins,scopes:[...byScope].map(([scope,counts])=>({scope,counts})),harnesses:SKILL_HARNESS_IDS.filter(h=>(byHarness.get(h)??0)>0).map(harness=>({harness,count:byHarness.get(harness)!}))};
 }
 
 export interface SeverityRow {severity:string|null;active:number;archived:number;other:number;total:number}

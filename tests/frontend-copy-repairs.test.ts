@@ -9,7 +9,7 @@ import DocumentMetadata from '../src/components/DocumentMetadata.tsx';
 
 test('fleet copy controls target the complete workspace, specification and commit identities',()=>{
  const id='wb-complete-workspace-identity',commit='a'.repeat(40),spec='spec-complete-identity';
- const w={id,slug:'Readable workspace',available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:1,notes:0,rules:0,credentials:null},specificationCounts:{active:1,archived:0,superseded:0,total:1},latestSpec:{id:spec,title:'Latest work',artifactType:'specification',data:{date_created:'2026-10-28'}},latestCommit:{id:commit,repositoryId:'gui',subject:'Keep full identity',date:'2026-10-28T00:00:00Z'},activity:[],credentials:{state:'unavailable',reason:'No index',entries:[]},diagnostics:[]} as unknown as Workspace;
+ const w={id,slug:'Readable workspace',available:true,metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:1,notes:0,rules:0,skills:null},specificationCounts:{active:1,archived:0,superseded:0,total:1},latestSpec:{id:spec,title:'Latest work',artifactType:'specification',data:{date_created:'2026-10-28'}},latestCommit:{id:commit,repositoryId:'gui',subject:'Keep full identity',date:'2026-10-28T00:00:00Z'},activity:[],diagnostics:[]} as unknown as Workspace;
  const html=renderToStaticMarkup(createElement(WorkspaceFleet,{workspaces:[w],endDay:'2026-10-28',onOpen:()=>{}}));
  for(const value of [id,spec,commit])assert.ok(html.includes('data-copy-value="'+value+'"'),'missing copy target '+value);
  assert.ok(html.includes('Open workspace'),'copy must retain navigation');

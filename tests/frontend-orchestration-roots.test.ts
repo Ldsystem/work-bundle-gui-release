@@ -10,7 +10,7 @@ import {initialSelection,type Selection} from '../src/state.ts';
 const artifact=(id:string,family:string,lifecycle='active',status='active'):Artifact=>({id,family,artifactType:family,title:id,schemaVersion:1,status,lifecycle,path:`${family}/${lifecycle}/${id}.md`,data:{},references:[]});
 const workspace=(records:Artifact[]):Workspace=>{
  const specifications=records.filter(a=>['specification','outline-specification'].includes(a.family));
- return {id:'wb-test',slug:'Test',available:true,projection:'overview',metadata:{},repositories:[],specifications,artifacts:records,relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:specifications.length,notes:0,rules:0,credentials:null},specificationCounts:{total:specifications.length,active:0,archived:0,superseded:0},latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'Not loaded',entries:[]},diagnostics:[]};
+ return {id:'wb-test',slug:'Test',available:true,projection:'overview',metadata:{},repositories:[],specifications,artifacts:records,relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:specifications.length,notes:0,rules:0,skills:null},specificationCounts:{total:specifications.length,active:0,archived:0,superseded:0},latestSpec:null,latestCommit:null,activity:[],diagnostics:[]};
 };
 const overview=(w:Workspace)=>renderToStaticMarkup(createElement(Overview,{workspace:w,navigate:()=>{}}));
 const catalog=(w:Workspace)=>renderToStaticMarkup(createElement(SpecificationExplorer,{workspace:w,selection:initialSelection,navigate:()=>{},onRead:()=>{}}));

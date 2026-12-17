@@ -247,12 +247,11 @@ function makeWorkspace(patch:Partial<Workspace>={}):Workspace{
   timelines:[],
   notes:[],
   rules:[],
-  counts:{specifications:0,notes:0,rules:0,credentials:0},
+  counts:{specifications:0,notes:0,rules:0,skills:0},
   specificationCounts:{active:0,archived:0,superseded:0,total:0},
   latestSpec:null,
   latestCommit:null,
   activity:[],
-  credentials:{state:'unavailable',reason:'No index',entries:[]},
   diagnostics:[],
   ...patch,
  };

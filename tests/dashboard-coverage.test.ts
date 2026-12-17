@@ -40,7 +40,7 @@ test('KpiStrip and Overview render mandatory/advisory counts cleanly and roll up
  assert.match(mixedKpi,/2 mandatory · 1 advisory · 0 other · 2 legacy/);
  assert.match(mixedKpi,/Rule enforcement: Mandatory 2, Advisory 1, Other or undeclared 0/);
 
- const workspace={id:'wb-1',slug:'Alpha',available:true,projection:'overview',metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:mixedRules,counts:{specifications:0,notes:0,rules:3,credentials:0},specificationCounts:{active:0,archived:0,superseded:0,total:0},latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'No index',entries:[]},diagnostics:[]} as Workspace;
+ const workspace={id:'wb-1',slug:'Alpha',available:true,projection:'overview',metadata:{},repositories:[],specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:mixedRules,counts:{specifications:0,notes:0,rules:3,skills:0},specificationCounts:{active:0,archived:0,superseded:0,total:0},latestSpec:null,latestCommit:null,activity:[],diagnostics:[]} as Workspace;
  const overviewHtml=renderToStaticMarkup(createElement(Overview,{workspace,navigate:()=>{}}));
  assert.match(overviewHtml,/2 mandatory · 1 advisory · 0 other · 2 legacy/);
  assert.match(overviewHtml,/Rule enforcement: Mandatory 2, Advisory 1, Other or undeclared 0/);

@@ -45,12 +45,11 @@ function makeWorkspace(id:string,slug:string,records:Artifact[],available=true):
   timelines:[],
   notes:[],
   rules:[],
-  counts:{specifications:available?specifications.length:null,notes:0,rules:0,credentials:null},
+  counts:{specifications:available?specifications.length:null,notes:0,rules:0,skills:null},
   specificationCounts:available?{active:0,archived:specifications.length,superseded:0,total:specifications.length}:null,
   latestSpec:specifications[0]??null,
   latestCommit:null,
   activity:[],
-  credentials:{state:'unavailable',reason:'Not loaded',entries:[]},
   diagnostics:[],
  };
 }

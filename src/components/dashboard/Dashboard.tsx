@@ -13,6 +13,7 @@ import {KpiStrip} from './KpiStrip.tsx';
 import {RemoteMachinesPanel} from './RemoteMachinesPanel.tsx';
 import {RulePanel} from './RulePanel.tsx';
 import {SchedulePanel} from './SchedulePanel.tsx';
+import {SkillPanel} from './SkillPanel.tsx';
 import {WorkspaceFleet} from './WorkspaceFleet.tsx';
 import {localDay} from './display.ts';
 
@@ -97,8 +98,9 @@ export default function Dashboard({
           incomplete={ruleIndexIncomplete(snapshot)}
           onRead={onRead}
         />
-        <DefectPanel defects={snapshot.defects} incomplete={defectIndexIncomplete(snapshot)} />
+        <SkillPanel collection={snapshot.skills} workspaces={snapshot.workspaces} onRead={onRead} />
       </div>
+      <DefectPanel defects={snapshot.defects} incomplete={defectIndexIncomplete(snapshot)} />
       <details className="disclosure">
         <summary>
           Supported contracts and observation diagnostics

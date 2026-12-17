@@ -424,12 +424,11 @@ test('buildTaskPlanFlowModel builds Goal -> Steps -> Outcome flowchart for both 
     timelines: [],
     notes: [],
     rules: [],
-    counts: {specifications: 1, notes: 0, rules: 0, credentials: 0},
+    counts: {specifications: 1, notes: 0, rules: 0, skills: 0},
     specificationCounts: {active: 1, archived: 0, superseded: 0, total: 1},
     latestSpec: spec,
     latestCommit: null,
     activity: [],
-    credentials: {state: 'available', reason: 'ok', entries: []},
     diagnostics: [],
   };
   const explorerHtml = renderToStaticMarkup(

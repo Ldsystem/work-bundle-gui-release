@@ -51,10 +51,10 @@ export function isStructuredYamlContent(content: Content, targetLabel = ''): boo
 }
 
 export function AdmittedMarkdown({content}: {content: Content}) {
-  const document =
-    content.description !== undefined
-      ? {body: content.description, metadata: content.metadata ?? null, raw: content.text}
-      : parseMarkdownDocument(content.text);
+  const parsed = content.kind !== 'skill' && content.description !== undefined ? null : parseMarkdownDocument(content.text);
+  const document = parsed
+    ? {...parsed, metadata: parsed.metadata ?? content.metadata ?? null}
+    : {body: content.description ?? '', metadata: content.metadata ?? null, raw: content.text};
   return (
     <>
       <DocumentMetadata key={(content.path ?? '') + '\u0000' + content.title} {...document} />
@@ -140,12 +140,14 @@ export default function ReadOnlyViewer({
   target,
   onClose,
   scene = false,
+  documentRef,
   scopedPresentation = false,
   onRequireFullSignIn,
 }: {
   target: ViewerTarget;
   onClose: () => void;
   scene?: boolean;
+  documentRef?: string;
   scopedPresentation?: boolean;
   onRequireFullSignIn?: () => void;
 }) {
@@ -220,7 +222,7 @@ export default function ReadOnlyViewer({
 
     const controller = new AbortController();
     const load = async () => {
-      const value = await api.content(activeTarget.ref, controller.signal, activeTarget.workspaceId);
+      const value = await api.content(activeTarget.ref, controller.signal, activeTarget.workspaceId, documentRef);
       const retained =
         !scopedPresentation && value.kind === 'project-file' && value.historyAvailable
           ? await api.history(activeTarget.ref, controller.signal, activeTarget.workspaceId).catch(e => {
@@ -254,7 +256,7 @@ export default function ReadOnlyViewer({
     });
 
     return () => controller.abort();
-  }, [activeTarget.ref, activeTarget.workspaceId, reloadNonce, scopedPresentation]);
+  }, [activeTarget.ref, activeTarget.workspaceId, reloadNonce, scopedPresentation, documentRef]);
 
   useEffect(() => {
     if (scopedPresentation || mode === 'current' || !to || (mode === 'diff' && !from)) {
@@ -289,7 +291,8 @@ export default function ReadOnlyViewer({
     setLinkBusy(true);
     setLinkError('');
     try {
-      const record = !link.contentRef && link.recordKey ? await api.record(link.workspaceId, link.recordKey, controller.signal) : undefined;
+      const record =
+        !link.contentRef && link.recordKey ? await api.record(link.workspaceId, link.recordKey, controller.signal, documentRef) : undefined;
       const ref = link.contentRef ?? record?.data.record.contentRef;
       if (!ref) throw new Error('Content unavailable');
       if (controller.signal.aborted) return;

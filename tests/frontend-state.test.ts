@@ -246,7 +246,7 @@ test('unresolved task-plan sources stay unavailable while the retained plan rema
 test('every explicit workspace view starts fresh and reads no record or content for an empty destination',async()=>{
  const {current}=presentationFixture();const signal=new AbortController().signal;
  const readers:PresentationReaders={record:async()=>assert.fail('unexpected record lookup'),content:async()=>assert.fail('unexpected content lookup')};
- for(const operation of ['overview','agenda','specifications','knowledge','rules','credentials'] as const){
+ for(const operation of ['overview','agenda','specifications','knowledge','rules','skills'] as const){
   const encoded=encodeSelection({workspaceId:'w',workspaceView:operation});const pending=readSelection(encoded);assert.equal(pending.operation,operation);
   const resolved=await resolvePresentation(decodeSelection(encoded)!,current,readers,signal);
   assert.deepEqual(resolved,{selection:{...initialSelection,view:'workspace',workspaceId:'w',operation},viewer:null});
@@ -380,7 +380,7 @@ test('completed missing or unavailable exact workspace requests leave loading an
 });
 
 test('view-only opaque links keep section projections; opaque targets explicitly demand detail',()=>{
- for(const operation of ['rules','credentials','remote'] as const){const query=observationFor(initialSelection,encodeSelection({workspaceId:'w',workspaceView:operation}));assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation,detail:false});}
+ for(const operation of ['rules','skills','remote'] as const){const query=observationFor(initialSelection,encodeSelection({workspaceId:'w',workspaceView:operation}));assert.deepEqual(query,{view:'workspace',workspaceId:'w',operation,detail:false});}
  assert.equal((observationFor(initialSelection,encodeSelection({workspaceId:'w',recordKey:'a'.repeat(64)})) as {detail?:boolean}).detail,true);
 });
 test('pausing an enabled automatic history read clears busy; explicit retained read remains usable while paused',async()=>{

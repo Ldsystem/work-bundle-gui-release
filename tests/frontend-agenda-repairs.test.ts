@@ -12,7 +12,7 @@ import {ArtifactRepositories} from '../src/components/ArtifactRepositories.tsx';
 import {compareArtifacts} from '../src/artifact-order.ts';
 
 const artifact=(id:string,date?:string,status='open'):Artifact=>({id,family:'specification',artifactType:'specification',title:id,schemaVersion:1,status,lifecycle:'active',path:`spec/${id}.md`,data:date?{date_created:date}:{},references:[]});
-const workspace=(specifications:Artifact[]=[]):Workspace=>({id:'workspace-id',slug:'Workspace',available:true,metadata:{},repositories:[],specifications,artifacts:specifications,relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:specifications.length,notes:0,rules:0,credentials:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'available',reason:'',entries:[]},diagnostics:[]});
+const workspace=(specifications:Artifact[]=[]):Workspace=>({id:'workspace-id',slug:'Workspace',available:true,metadata:{},repositories:[],specifications,artifacts:specifications,relationships:[],unresolved:[],timelines:[],notes:[],rules:[],counts:{specifications:specifications.length,notes:0,rules:0,skills:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],diagnostics:[]});
 const selection={...initialSelection,workspaceId:'workspace-id'};
 const renderSpec=(w:Workspace)=>renderToStaticMarkup(createElement(SpecificationExplorer,{workspace:w,selection,navigate:()=>{},onRead:()=>{}}));
 

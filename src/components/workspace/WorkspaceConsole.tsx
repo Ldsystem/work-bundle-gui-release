@@ -4,7 +4,6 @@ import {
  FileText,
  FolderOpen,
  GitBranch,
- KeyRound,
  LayoutDashboard,
  ListTodo,
  Lock,
@@ -13,6 +12,7 @@ import {
  PanelLeftOpen,
  Server,
  ShieldCheck,
+ Sparkles,
 } from 'lucide-react';
 import type {Workspace} from '../../../shared/contracts.ts';
 import {isNonSensitiveView} from '../../../shared/navigation.ts';
@@ -29,7 +29,7 @@ export const RAIL_OPERATIONS:Array<{id:Operation;label:string;icon:typeof FileTe
    knowledge:{label:'Knowledge base',icon:BookOpen},
    agenda:{label:'Agenda',icon:ListTodo},
    rules:{label:'Visible Rules',icon:ShieldCheck},
-   credentials:{label:'Credentials',icon:KeyRound},
+   skills:{label:'Visible Skills',icon:Sparkles},
   } as const)[id],
  })),
  {id:'repository',label:'Repository',icon:GitBranch},

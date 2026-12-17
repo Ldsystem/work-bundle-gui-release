@@ -2802,26 +2802,9 @@
   }
 }
 
-/* ---------- Human-Oriented Views, Disclosures, Credentials Table & Reserved Status Slots ---------- */
+/* ---------- Human-Oriented Views, Disclosures & Reserved Status Slots ---------- */
 .panel-foot.warning {
   color: var(--warning);
-}
-
-.credentials-table .c-id {
-  width: 34%;
-}
-.credentials-table .c-severity {
-  width: 16%;
-}
-.credentials-table .c-operation {
-  width: 24%;
-}
-.credentials-table .c-kind {
-  width: 26%;
-}
-table.credentials-table th:last-child,
-table.credentials-table td:last-child {
-  text-align: left;
 }
 
 .status-slot {

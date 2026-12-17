@@ -291,12 +291,11 @@ function buildWorkspaceFixture(patch: Partial<Workspace> = {}): Workspace {
     timelines: [plan],
     notes: [],
     rules: [],
-    counts: {specifications: 1, notes: 2, rules: 3, credentials: 0},
+    counts: {specifications: 1, notes: 2, rules: 3, skills: 0},
     specificationCounts: {active: 1, archived: 0, superseded: 0, total: 1},
     latestSpec: spec,
     latestCommit: null,
     activity: [],
-    credentials: {state: 'available', reason: 'ok', entries: []},
     diagnostics: [],
     ...patch,
   };
