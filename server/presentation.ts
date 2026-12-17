@@ -19,10 +19,10 @@ import {
  type PresentDestination,
 } from '../shared/presentation.ts';
 import * as z from 'zod/v4';
-import type { Observation } from '../shared/contracts.ts';
+import type { LiveSkillHarnessId, Observation } from '../shared/contracts.ts';
 import type { ObservationFacade } from './facade.ts';
 import type { Auth } from './auth.ts';
-import { FAST_RELOAD_GRACE_MS, InteractionBroker, OWNER_LEASE_MS } from './interaction.ts';
+import { FAST_RELOAD_GRACE_MS, InteractionBroker, OWNER_LEASE_MS, type ChannelHarnessResolution } from './interaction.ts';
 import {
  CHANNEL_ROUTE_PREFIX,
  channelAttachRequestSchema,
@@ -36,6 +36,15 @@ import { WorkspaceWatcher } from './workspace-watcher.ts';
 export const PUBLISH_PATH='/api/presentation/publish';
 export const INTERACTION_PATH='/api/presentation/interaction';
 export const CHANNEL_PATH='/api/presentation/channel';
+export const DOCUMENT_REF_HEADER='x-wb-document-ref';
+export type RequestHarnessAuth=
+ | { scope: 'full'; fullToken: string }
+ | { scope: 'presentation'; presentChannelId: string };
+export type HarnessResolution=ChannelHarnessResolution;
+export interface InteractionClientOptions {
+ now?:()=>number;
+ getHarness?:()=>LiveSkillHarnessId|undefined;
+}
 const channelCreateSchema=z.strictObject({workspaceId:workspaceIdSchema});
 const channelErrorReasons=new Set(['CHANNEL_REVOKED','CHANNEL_OCCUPIED','CHANNEL_ROUTE_REQUIRED','CHANNEL_UNAVAILABLE','AUTH_REQUIRED','PAGE_OWNED','PAGE_UNAVAILABLE']);
 
@@ -454,7 +463,7 @@ export function attachPresentation(
     if(code==='OWNER_UNAVAILABLE')throw new Error('OWNER_UNAVAILABLE');
     if(code==='CHANNEL_NOT_OPEN'){
      try{interaction.setPendingSelection(ownerCredential,channelId,destination.data.selection);}catch{}
-     // Layer 2: mint ~60s single-use ticket ONLY for the 6 non-sensitive views; omit for repository/credentials/remote.
+     // Layer 2: mint ~60s single-use ticket ONLY for the 7 non-sensitive views; omit for repository/remote.
      const ticket=isNonSensitiveView(input.view)
       ? auth.mintPresentationTicket({channelId,workspaceId:input.workspaceId,instanceId})
       : undefined;
@@ -504,8 +513,8 @@ export function attachPresentation(
   signal?.throwIfAborted();const request=interactionRequestSchema.parse(raw);
   const admit=(workspaceId:string)=>admitPresentation(()=>facade.presentDestination(workspaceId,'overview',{},publishedOrigin!,signal),Date.now()+5000,signal);
   switch(request.operation){
-   case 'register':return interaction.registerOwner();
-   case 'renew':return interaction.renew(credential);
+   case 'register':return interaction.registerOwner(request.harness);
+   case 'renew':return interaction.renew(credential,request.harness);
    case 'close':return interaction.closeOwner(credential);
    case 'prepare':await admit(request.workspaceId);signal?.throwIfAborted();return interaction.prepare(credential,request.reference,request.workspaceId);
    case 'status':{const result=interaction.status(credential,request.requestRef);if('page' in result&&result.page){await admit(result.page.workspaceId);signal?.throwIfAborted();return interaction.status(credential,request.requestRef);}return result;}
@@ -550,6 +559,24 @@ export function attachPresentation(
   }
  }
 
+ function tokensEqual(left:string,right:string):boolean {
+  const a=Buffer.from(left,'utf8'),b=Buffer.from(right,'utf8');
+  return a.length>0&&a.length===b.length&&timingSafeEqual(a,b);
+ }
+
+ function resolveHarnessForRequest(caller:RequestHarnessAuth,documentRefHeader?:string|string[]):HarnessResolution {
+  if(caller.scope==='presentation'){
+   // Pin exclusively to the verified wb_present_session channelId; ignore any client-supplied header.
+   return interaction.resolveChannelHarness(caller.presentChannelId);
+  }
+  if(typeof documentRefHeader!=='string'||!documentRefHeader)return {connected:false};
+  const resolved=interaction.resolveDocumentHarness(documentRefHeader);
+  if(!resolved.connected||!resolved.clientId)return {connected:false};
+  const state=socketAuth.get(resolved.clientId);
+  if(!state||state.scope!=='full'||!tokensEqual(state.token,caller.fullToken))return {connected:false};
+  return {connected:true,...(resolved.harness?{harness:resolved.harness}:{})};
+ }
+
  async function close(){if(disposed)return;disposed=true;clearInterval(expire);watcher.close();interaction.close();await bridge.dispose();await new Promise<void>(resolve=>io.close(()=>resolve()));if(capabilityPath&&publishedOrigin)try{if(readLocator(stateRoot,publishedOrigin,instanceId).capability===capability)unlinkSync(capabilityPath)}catch{}}
 
  return {
@@ -563,6 +590,9 @@ export function attachPresentation(
   issueChannelBootProof:(channelId:string)=>interaction.issueChannelBootProof(channelId),
   isChannelLive:(channelId:string)=>interaction.isChannelLive(channelId),
   getChannelInfo:(channelId:string)=>interaction.getChannelInfo(channelId),
+  resolveDocumentHarness:(documentRef:string)=>interaction.resolveDocumentHarness(documentRef),
+  resolveChannelHarness:(channelId:string)=>interaction.resolveChannelHarness(channelId),
+  resolveHarnessForRequest,
  };
 }
 
@@ -655,9 +685,10 @@ interface AllocatedChannel {
 }
 
 /** One instance per isolated stdio adapter/runtime. Private provisioning never crosses tool I/O. */
-export function createInteractionClient(stateRoot:string,origin:string,instanceId='fixture-instance',options:{now?:()=>number}={}) {
+export function createInteractionClient(stateRoot:string,origin:string,instanceId='fixture-instance',options:InteractionClientOptions={}) {
  const now=options.now??(()=>Date.now());
- let credential:string|undefined,ownerExpiresAt=0,registration:Promise<void>|undefined,timer:ReturnType<typeof setInterval>|undefined,closed=false;
+ const currentHarness=():LiveSkillHarnessId|undefined=>options.getHarness?.();
+ let credential:string|undefined,ownerExpiresAt=0,lastSentHarness:LiveSkillHarnessId|undefined,registration:Promise<void>|undefined,harnessSync:Promise<boolean>|undefined,timer:ReturnType<typeof setInterval>|undefined,closed=false;
  const activeChannels=new Map<string,AllocatedChannel>();
  let lastWorkspaceId:string|undefined;
  const expected='http://127.0.0.1:'+new URL(localOrigin(origin)).port;
@@ -665,6 +696,7 @@ export function createInteractionClient(stateRoot:string,origin:string,instanceI
  function clearOwnerState(){
   credential=undefined;
   ownerExpiresAt=0;
+  lastSentHarness=undefined;
   activeChannels.clear();
   lastWorkspaceId=undefined;
   if(timer){clearInterval(timer);timer=undefined;}
@@ -689,27 +721,73 @@ export function createInteractionClient(stateRoot:string,origin:string,instanceI
   return response.json();
  }
 
+ async function syncHarness(signal?:AbortSignal):Promise<boolean>{
+  if(closed)return false;
+  if(registration)await registration.catch(()=>{});
+  if(harnessSync)return harnessSync;
+  const run=(async():Promise<boolean>=>{
+   let updated=false;
+   while(!closed&&credential){
+    const harness=currentHarness();
+    if(harness===undefined||harness===lastSentHarness)break;
+    const sentCredential=credential;
+    try{
+     await request({operation:'renew',harness},signal);
+     if(closed||credential!==sentCredential)break;
+     ownerExpiresAt=now()+OWNER_LEASE_MS;
+     lastSentHarness=harness;
+     updated=true;
+    }catch(error){
+     if(error instanceof Error&&error.message==='OWNER_UNAVAILABLE'&&!closed&&credential===sentCredential){
+      clearOwnerState();
+     }
+     break;
+    }
+   }
+   return updated;
+  })().finally(()=>{harnessSync=undefined;});
+  harnessSync=run;
+  return run;
+ }
+
  async function register(){
   if(closed)throw Error('INTERACTION_UNAVAILABLE');
   // Clear stale credentials proactively when the local 30s owner lease window elapsed (e.g. laptop sleep/wake).
   if(credential&&ownerExpiresAt<=now()+2000)clearOwnerState();
-  if(credential)return;
+  if(credential){
+   const pendingHarness=currentHarness();
+   if(pendingHarness!==undefined&&pendingHarness!==lastSentHarness){
+    await syncHarness();
+   }
+   if(credential)return;
+  }
   registration??=(async()=>{
-   const result=await request({operation:'register'});
+   const harness=currentHarness();
+   const result=await request({operation:'register',...(harness!==undefined?{harness}:{})});
    if(!/^[a-f0-9]{64}$/.test(result.credential))throw Error('INTERACTION_UNAVAILABLE');
    credential=result.credential;
    ownerExpiresAt=now()+OWNER_LEASE_MS;
+   lastSentHarness=harness;
    if(closed){await request({operation:'close'}).catch(()=>{});clearOwnerState();return;}
    if(timer)clearInterval(timer);
    timer=setInterval(()=>{
-    void request({operation:'renew'}).then(()=>{
+    const sentCredential=credential;
+    const nextHarness=currentHarness();
+    void request({operation:'renew',...(nextHarness!==undefined?{harness:nextHarness}:{})}).then(()=>{
+     if(closed||credential!==sentCredential)return;
      ownerExpiresAt=now()+OWNER_LEASE_MS;
-    }).catch(()=>{clearOwnerState();});
+     if(nextHarness!==undefined)lastSentHarness=nextHarness;
+    }).catch(()=>{if(!closed&&credential===sentCredential)clearOwnerState();});
    },10000);
    timer.unref();
   })().finally(()=>{registration=undefined;});
   await registration;
   if(!credential)throw Error('INTERACTION_UNAVAILABLE');
+  const latestHarness=currentHarness();
+  if(latestHarness!==undefined&&latestHarness!==lastSentHarness){
+   await syncHarness();
+   if(!credential)throw Error('OWNER_UNAVAILABLE');
+  }
  }
 
  async function createChannelOnce(workspaceId:string,signal?:AbortSignal,deadline=Date.now()+5000):Promise<AllocatedChannel>{
@@ -766,6 +844,9 @@ export function createInteractionClient(stateRoot:string,origin:string,instanceI
  );
 
  async function publish(input:PresentationInput,destination:Observation<PresentDestination>,deadline=Date.now()+5000,signal?:AbortSignal):Promise<Observation<PresentationData>>{
+  if(credential&&!signal?.aborted&&deadline>Date.now()&&currentHarness()!==undefined&&currentHarness()!==lastSentHarness){
+   await syncHarness(signal);
+  }
   if(input.channelMode==='auto'){
    if(signal?.aborted)return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PRESENTATION_CANCELLED'}}};
    if(deadline<=Date.now())return {...destination,data:{...destination.data,delivery:{status:'not_delivered',reason:'PRESENTATION_EXPIRED'}}};
@@ -847,6 +928,7 @@ export function createInteractionClient(stateRoot:string,origin:string,instanceI
   activeChannel:(workspaceId?:string)=>workspaceId?activeChannels.get(workspaceId):(lastWorkspaceId?activeChannels.get(lastWorkspaceId):activeChannels.values().next().value),
   activeChannels:()=>activeChannels as ReadonlyMap<string,AllocatedChannel>,
   publish,
+  syncHarness,
   close:async()=>{closed=true;const currentCred=credential;clearOwnerState();if(currentCred){credential=currentCred;await request({operation:'close'}).catch(()=>{});credential=undefined;}},
  };
 }

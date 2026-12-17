@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { refreshMcpSession, registerMcpSession } from '../server/mcp-session.ts';
 
 const hookDir = resolve('hooks/antigravity');
 const hooksJsonPath = join(hookDir, 'hooks.json');
@@ -632,6 +633,32 @@ test('Stop fails silently when host-PID auto-present MCP lease is absent, mismat
 
     // 2-hop shell wrapper (`sh -c` / `cmd /c`) matches grandparent host_pid
     assertContinueReminder(runHook(stopPayload, { shellWrap: true }).parsed);
+
+    // Additive harness metadata written by registerMcpSession/refreshMcpSession stays <= 1024 bytes and preserves hook reminder
+    const harnessDir = join(dir, 'with-harness');
+    const releaseHarness = registerMcpSession({
+      sessionsRoot: harnessDir,
+      pid: process.pid,
+      hostPid: process.pid,
+      grants: { read: true, start: true, present: true, autoPresent: true },
+    });
+    try {
+      assert.equal(
+        refreshMcpSession({
+          sessionsRoot: harnessDir,
+          pid: process.pid,
+          hostPid: process.pid,
+          grants: { read: true, start: true, present: true, autoPresent: true },
+          harness: 'gemini-cli',
+        }),
+        true,
+      );
+      const leaseStat = await stat(join(harnessDir, `${process.pid}.json`));
+      assert.ok(leaseStat.size <= 1024);
+      assertContinueReminder(runHook(stopPayload, { sessionsDir: harnessDir }).parsed);
+    } finally {
+      releaseHarness();
+    }
 
     // No-transcript prose fallback ignores non-WorkBundle workspaces cleanly
     const nonWbProse = JSON.stringify({

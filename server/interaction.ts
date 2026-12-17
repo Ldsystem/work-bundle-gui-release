@@ -1,5 +1,6 @@
 import {randomBytes,createHash} from 'node:crypto';
-import {CHANNEL_ROUTE_PREFIX,channelIdSchema,decodePageReference,encodePageReference,type ChannelAttachMode,type InteractionPageSummary,type InteractionPrompt,type InteractionState} from '../shared/interaction.ts';
+import {CHANNEL_ROUTE_PREFIX,channelIdSchema,decodePageReference,encodePageReference,interactionId,liveSkillHarnessSchema,type ChannelAttachMode,type InteractionPageSummary,type InteractionPrompt,type InteractionState} from '../shared/interaction.ts';
+import type {LiveSkillHarnessId} from '../shared/contracts.ts';
 import type {PresentationSelection} from '../shared/presentation.ts';
 
 const id=()=>randomBytes(16).toString('hex');
@@ -15,7 +16,7 @@ export const FAST_RELOAD_GRACE_MS=1000;
 const MAX_REVOKED_CHANNELS=2000;
 const MAX_BOOT_PROOFS_PER_CHANNEL=32;
 
-interface Owner {key:string;label:string;expiresAt:number}
+interface Owner {key:string;label:string;expiresAt:number;harness?:LiveSkillHarnessId}
 interface Binding {owner:Owner;handle:string;workspaceId:string;connectedAt:number;expiresAt:number;cancel:AbortController;channelId?:string}
 interface Document {
  clientId:string;
@@ -54,6 +55,17 @@ export interface AttachChannelOptions {
  takeover?:boolean;
 }
 
+export interface DocumentHarnessResolution {
+ connected:boolean;
+ harness?:LiveSkillHarnessId;
+ clientId?:string;
+}
+
+export interface ChannelHarnessResolution {
+ connected:boolean;
+ harness?:LiveSkillHarnessId;
+}
+
 /** Product policy stays here; transport and canonical navigation stay with their owners. */
 export class InteractionBroker {
  private owners=new Map<string,Owner>();
@@ -66,10 +78,11 @@ export class InteractionBroker {
 
  constructor(readonly runtimeRef:string,private now=()=>Date.now(),private options:InteractionBrokerOptions={}){}
 
- registerOwner(){
+ registerOwner(harness?:LiveSkillHarnessId){
   this.sweep();
+  if(harness!==undefined&&!liveSkillHarnessSchema.safeParse(harness).success)throw Error('INTERACTION_UNAVAILABLE');
   if(this.owners.size>=100)throw Error('OWNER_CAPACITY');
-  const credential=randomBytes(32).toString('hex'),key=digest(credential),owner={key,label:id(),expiresAt:this.now()+OWNER_LEASE_MS};
+  const credential=randomBytes(32).toString('hex'),key=digest(credential),owner:Owner={key,label:id(),expiresAt:this.now()+OWNER_LEASE_MS,...(harness?{harness}:{})};
   this.owners.set(key,owner);
   return {credential,expiresAt:owner.expiresAt};
  }
@@ -80,9 +93,16 @@ export class InteractionBroker {
   return owner;
  }
 
- renew(credential:string){
+ renew(credential:string,harness?:LiveSkillHarnessId){
+  if(harness!==undefined&&!liveSkillHarnessSchema.safeParse(harness).success)throw Error('INTERACTION_UNAVAILABLE');
   const owner=this.owner(credential);
   owner.expiresAt=this.now()+OWNER_LEASE_MS;
+  if(harness!==undefined&&owner.harness!==harness){
+   owner.harness=harness;
+   for(const doc of this.documents.values()){
+    if(doc.binding?.owner===owner&&this.bindingLive(doc,doc.binding))this.notify(doc);
+   }
+  }
   return {status:'renewed',expiresAt:owner.expiresAt};
  }
 
@@ -122,6 +142,27 @@ export class InteractionBroker {
   if(!channelIdSchema.safeParse(channelId).success||this.revokedChannels.has(channelId))return false;
   const channel=this.channels.get(channelId);
   return !!channel&&this.channelLive(channel);
+ }
+
+ /** Resolves harness strictly from a live Document.binding and valid owner lease (never channels.get alone). */
+ resolveDocumentHarness(documentRef:string):DocumentHarnessResolution {
+  if(!interactionId.safeParse(documentRef).success)return {connected:false};
+  for(const doc of this.documents.values()){
+   if(doc.ref!==documentRef)continue;
+   const binding=doc.binding;
+   if(!binding||!this.bindingLive(doc,binding))return {connected:false};
+   if(binding.channelId&&(!this.isChannelLive(binding.channelId)||this.channels.get(binding.channelId)?.attachedClientId!==doc.clientId))return {connected:false};
+   return {connected:true,clientId:doc.clientId,...(binding.owner.harness?{harness:binding.owner.harness}:{})};
+  }
+  return {connected:false};
+ }
+
+ /** Resolves harness strictly when the channel is active/live and unrevoked. */
+ resolveChannelHarness(channelId:string):ChannelHarnessResolution {
+  if(!channelIdSchema.safeParse(channelId).success||this.revokedChannels.has(channelId))return {connected:false};
+  const channel=this.channels.get(channelId);
+  if(!channel||!this.channelLive(channel))return {connected:false};
+  return {connected:true,...(channel.owner.harness?{harness:channel.owner.harness}:{})};
  }
 
  getChannelInfo(channelId:string){
@@ -229,6 +270,7 @@ export class InteractionBroker {
    documentRef:doc.ref,
    ...(active?{
     owner:binding!.owner.label,
+    ...(ready&&binding!.owner.harness?{harness:binding!.owner.harness}:{}),
     workspaceId:binding!.workspaceId,
     expiresAt:binding!.expiresAt,
     ...(binding!.channelId?{mode:'channel' as const,channelId:binding!.channelId}:{}),

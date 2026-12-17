@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { userDataRoot } from './state-paths.ts';
+import { LIVE_SKILL_HARNESS_IDS, type LiveSkillHarnessId } from '../shared/contracts.ts';
 
 export interface McpSessionGrants {
   read: boolean;
@@ -23,6 +24,7 @@ export interface McpSessionGrants {
 
 export interface McpSessionOptions {
   grants: McpSessionGrants;
+  harness?: LiveSkillHarnessId;
   pid?: number;
   hostPid?: number;
   sessionsRoot?: string;
@@ -30,6 +32,7 @@ export interface McpSessionOptions {
 
 const SESSION_FILE_PATTERN = /^\d+\.json$/;
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const LIVE_HOSTS = new Set<string>(LIVE_SKILL_HARNESS_IDS);
 
 /**
  * Resolve the non-secret per-host MCP capability lease directory, kept outside
@@ -103,18 +106,38 @@ function sweepDeadSessions(root: string, selfPid: number): void {
   }
 }
 
-/**
- * Publish an atomic `<pid>.json` capability lease binding this MCP process to
- * its hosting harness `host_pid` (`process.ppid`), and return an idempotent releaser.
- */
-export function registerMcpSession(options: McpSessionOptions): () => void {
+function writeMcpSession(
+  options: McpSessionOptions,
+  requireExisting: boolean,
+): { root: string; pid: number; target: string } | null {
   const pid = options.pid ?? process.pid;
   const hostPid = options.hostPid ?? process.ppid;
   if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(hostPid) || hostPid <= 0) {
     throw new Error('INVALID_MCP_SESSION_PID');
   }
+  if (options.harness !== undefined && !LIVE_HOSTS.has(options.harness)) {
+    throw new Error('INVALID_MCP_SESSION_HARNESS');
+  }
   const root = resolve(options.sessionsRoot ?? defaultMcpSessionsRoot());
-  ensureSafeDirectory(root);
+  if (requireExisting) {
+    try {
+      const dirStat = lstatSync(root);
+      if (
+        dirStat.isSymbolicLink() ||
+        !dirStat.isDirectory() ||
+        (process.platform !== 'win32' && dirStat.uid !== process.getuid?.())
+      ) {
+        throw new Error('UNSAFE_MCP_SESSION_DIR');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return null;
+      }
+      throw error;
+    }
+  } else {
+    ensureSafeDirectory(root);
+  }
 
   const target = join(root, `${pid}.json`);
   try {
@@ -128,7 +151,11 @@ export function registerMcpSession(options: McpSessionOptions): () => void {
       throw new Error('UNSAFE_MCP_SESSION_FILE');
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      if (requireExisting) {
+        return null;
+      }
+    } else {
       throw error;
     }
   }
@@ -143,6 +170,7 @@ export function registerMcpSession(options: McpSessionOptions): () => void {
       present: Boolean(options.grants.present),
       auto_present: Boolean(options.grants.autoPresent),
     },
+    ...(options.harness !== undefined ? { harness: options.harness } : {}),
   };
 
   const temporary = join(root, `.${pid}-${randomUUID()}.tmp`);
@@ -172,6 +200,24 @@ export function registerMcpSession(options: McpSessionOptions): () => void {
     }
   }
 
+  return { root, pid, target };
+}
+
+/**
+ * Atomically refresh an existing `<pid>.json` capability lease (for example,
+ * to record a harness resolved during MCP initialization) without recreating a
+ * released or absent lease.
+ */
+export function refreshMcpSession(options: McpSessionOptions): boolean {
+  return writeMcpSession(options, true) !== null;
+}
+
+/**
+ * Publish an atomic `<pid>.json` capability lease binding this MCP process to
+ * its hosting harness `host_pid` (`process.ppid`), and return an idempotent releaser.
+ */
+export function registerMcpSession(options: McpSessionOptions): () => void {
+  const { root, pid, target } = writeMcpSession(options, false)!;
   sweepDeadSessions(root, pid);
 
   let released = false;

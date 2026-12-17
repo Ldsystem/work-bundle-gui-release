@@ -1,13 +1,18 @@
 import {privateFixtureDirectory} from './windows-private-fixtures.ts';
-import { test } from 'node:test';
+import { test,before,after } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync,lstatSync,writeFileSync,readFileSync } from 'node:fs';
+import { existsSync,rmSync,lstatSync,writeFileSync,readFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { io } from 'socket.io-client';
+import { createServer } from 'node:http';
 import { createApp } from '../server/index.ts';
-import { SESSION_SLIDING_TTL_MS } from '../server/auth.ts';
+import { Auth, SESSION_SLIDING_TTL_MS } from '../server/auth.ts';
 import { CHANNEL_IDLE_TTL_MS, OWNER_LEASE_MS } from '../server/interaction.ts';
-import { createPresentationPublisher,createInteractionClient,PUBLISH_PATH,CHANNEL_PATH } from '../server/presentation.ts';
+import { attachPresentation,createPresentationPublisher,createInteractionClient,PUBLISH_PATH,CHANNEL_PATH,INTERACTION_PATH } from '../server/presentation.ts';
+import type { LiveSkillHarnessId } from '../shared/contracts.ts';
 import { BrowserToolDispatcher } from '../libraries/browser-tool-dispatcher.ts';
 import { SocketMcpTransport } from '../libraries/socket-transport.ts';
 import { presentationSelectionSchema,presentationDeliverySchema } from '../shared/presentation.ts';
@@ -18,6 +23,25 @@ import { readSelection,selectionHash,initialSelection } from '../src/state.ts';
 import { InteractionStatus } from '../src/components/InteractionStatus.tsx';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+
+const distIndexPath=fileURLToPath(new URL('../dist/index.html',import.meta.url));
+let restoreReadFile:(()=>void)|undefined;
+// Isolated worktrees without a prior web build lack gitignored dist/index.html; serve src/index.html in-memory only when absent.
+before(()=>{
+ if(existsSync(distIndexPath))return;
+ const fallbackHtml=readFileSync(new URL('../src/index.html',import.meta.url));
+ const original=fsPromises.readFile;
+ (fsPromises as any).readFile=(async(path:any,...rest:any[])=>{
+  if(String(path)===distIndexPath&&!existsSync(distIndexPath)){
+   const encoding=typeof rest[0]==='string'?rest[0]:rest[0]?.encoding;
+   return encoding?fallbackHtml.toString(encoding as BufferEncoding):Buffer.from(fallbackHtml);
+  }
+  return (original as any)(path,...rest);
+ }) as typeof original;
+ syncBuiltinESMExports();
+ restoreReadFile=()=>{fsPromises.readFile=original;syncBuiltinESMExports();};
+});
+after(()=>{restoreReadFile?.();restoreReadFile=undefined;});
 
 async function fixture(opts:{reloadGraceMs?:number}={}){const root=privateFixtureDirectory('wb-present-');let now=100;const stateRoot=join(root,'private');const app=createApp({statePath:join(root,'gui.sqlite'),configRoot:join(root,'absent-config'),presentationStateRoot:stateRoot,clock:()=>now,reloadGraceMs:opts.reloadGraceMs??120});await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(app.server.address() as {port:number}).port;app.auth.create('test','synthetic-long-password');const token=app.auth.login('test','synthetic-long-password')!;let resolutions=0;
  app.facade.presentDestination=async(workspaceId,view,target)=>{resolutions++;const selection={workspaceId,workspaceView:view,...(target?.section?{section:target.section}:{})};return {state:'available',provenance:{workspaceId,source:'authenticated-local-gui'},data:{url:origin+'/'+encodeSelectionQuery(selection),selection}}};
@@ -484,7 +508,7 @@ test('Layer 2 ticket omits sensitive views, never downgrades full wb_session, sc
  const dispatchers:BrowserToolDispatcher[]=[];
  try{
   // 1. Sensitive views NEVER mint ?ticket=... on CHANNEL_NOT_OPEN
-  for(const sensitiveView of ['repository','credentials','remote'] as const){
+  for(const sensitiveView of ['repository','remote'] as const){
    const sel={workspaceId:'wb-a',workspaceView:sensitiveView};
    const dest={state:'available' as const,provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelectionQuery(sel),selection:sel}};
    const out=await f.owner.publish({workspaceId:'wb-a',view:sensitiveView,channelMode:'auto'},dest);
@@ -545,8 +569,8 @@ test('Layer 2 ticket omits sensitive views, never downgrades full wb_session, sc
   assert.equal(liveOk.data.delivery.status,'applied');
   assert.deepEqual(appliedViews,['knowledge']);
 
-  // Live sensitive presentation targeting repository/credentials/remote on wb_present_session-only tab is REJECTED with AUTH_REQUIRED without calling browser!
-  for(const sensitiveView of ['repository','credentials','remote'] as const){
+  // Live sensitive presentation targeting repository/remote on wb_present_session-only tab is REJECTED with AUTH_REQUIRED without calling browser!
+  for(const sensitiveView of ['repository','remote'] as const){
    const sensSel={workspaceId:'wb-a',workspaceView:sensitiveView};
    const rejected=await f.owner.publish({workspaceId:'wb-a',view:sensitiveView,channelMode:'auto'},{state:'available',provenance:{workspaceId:'wb-a'},data:{url:f.origin+'/'+encodeSelectionQuery(sensSel),selection:sensSel}});
    assert.equal(rejected.data.delivery.status,'rejected',sensitiveView);
@@ -589,14 +613,14 @@ test('Layer 2 ticket omits sensitive views, never downgrades full wb_session, sc
  }
 });
 
-test('deep section anchors round-trip through navigation hash, resolvePresentation, and InteractionStatus renders Agent Live + 1-click Disconnect',async()=>{
+test('deep section anchors round-trip through navigation hash, resolvePresentation, and InteractionStatus renders Agent Live trigger with dialog Disconnect agent',async()=>{
  for(const section of PRESENTATION_SECTIONS){
   const encoded=encodeSelection({workspaceId:'wb-a',workspaceView:'specifications',section});
   assert.equal(decodeSelection(encoded)?.section,section);
   const sel=readSelection(encoded);
   assert.equal(sel.section,section);
   assert.equal(readSelection(selectionHash(sel)).section,section);
-  const resolved=await resolvePresentation(decodeSelection(encoded)!,{revision:'r',capturedAt:'now',workspaces:[{id:'wb-a',slug:'A',available:true,specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],repositories:[],metadata:{},counts:{specifications:0,notes:0,rules:0,credentials:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'',entries:[]},diagnostics:[]}],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]} as any,{record:async()=>{throw Error('unexpected');},content:async()=>{throw Error('unexpected');}},new AbortController().signal);
+  const resolved=await resolvePresentation(decodeSelection(encoded)!,{revision:'r',capturedAt:'now',workspaces:[{id:'wb-a',slug:'A',available:true,specifications:[],artifacts:[],relationships:[],unresolved:[],timelines:[],notes:[],rules:[],repositories:[],metadata:{},counts:{specifications:0,notes:0,rules:0,skills:0},specificationCounts:null,latestSpec:null,latestCommit:null,activity:[],diagnostics:[]}],rules:[],defects:[],invocations:{state:'unavailable'},contracts:{catalog:'current',families:[]},diagnostics:[]} as any,{record:async()=>{throw Error('unexpected');},content:async()=>{throw Error('unexpected');}},new AbortController().signal);
   assert.equal(resolved.selection.section,section);
  }
  assert.equal(decodeSelection('#wb='+encodeURIComponent(JSON.stringify({workspaceId:'wb-a',workspaceView:'specifications',section:'invalid'}))),null);
@@ -606,7 +630,10 @@ test('deep section anchors round-trip through navigation hash, resolvePresentati
 
  const channelHtml=renderToStaticMarkup(createElement(InteractionStatus,{state:{status:'controlled',mode:'channel',channelId:'a'.repeat(32),owner:'agent-1',expiresAt:Date.now()+60000},approve:async()=>{},detach:async()=>{}}));
  assert.match(channelHtml,/Agent Live/);
- assert.match(channelHtml,/aria-label="Disconnect agent"/);
+ const dialogMatch=/<dialog[^>]*class="[^"]*\binteraction-dialog\b[^"]*"[^>]*>([\s\S]*?)<\/dialog>/.exec(channelHtml);
+ assert.ok(dialogMatch,'expected .interaction-dialog markup');
+ assert.match(dialogMatch[1],/<button[^>]*type="button"[^>]*>[\s\S]*?Disconnect agent<\/button>/);
+ assert.doesNotMatch(channelHtml,/aria-label="Disconnect agent"/);
  assert.match(channelHtml,/data-wb-interaction-mode="channel"/);
 
  const revokedHtml=renderToStaticMarkup(createElement(InteractionStatus,{state:{status:'available',mode:'channel',channelId:'a'.repeat(32),reference:'wbgui1.test',reason:'CHANNEL_REVOKED'},approve:async()=>{},detach:async()=>{}}));
@@ -664,8 +691,8 @@ test('taskPlanContext and resolvePresentation treat null/undefined source_spec_i
    {source:outlineArt.path,target:planUndefined.path,field:'stages.task_plan_id'},
   ],
   unresolved:[],timelines:[],notes:[],rules:[],repositories:[],metadata:{},
-  counts:{specifications:1,notes:0,rules:0,credentials:0},specificationCounts:null,
-  latestSpec:outlineArt,latestCommit:null,activity:[],credentials:{state:'unavailable',reason:'',entries:[]},diagnostics:[],
+  counts:{specifications:1,notes:0,rules:0,skills:0},specificationCounts:null,
+  latestSpec:outlineArt,latestCommit:null,activity:[],diagnostics:[],
  } as any;
 
  const ctxNull=taskPlanContext(baseWorkspace,planNull);
@@ -699,5 +726,137 @@ test('taskPlanContext and resolvePresentation treat null/undefined source_spec_i
   assert.equal(resolved.selection.artifactPath,target.path);
   assert.equal(resolved.selection.artifactFamily,'task-plan');
   assert.deepEqual(resolved.selection.breadcrumbs,[outlineArt.path,target.path]);
+ }
+});
+
+test('createInteractionClient propagates lazy harness via register and in-place renew, and resolveHarnessForRequest verifies fullToken ownership and pins wb_present_session',async()=>{
+ const root=privateFixtureDirectory('wb-present-harness-');
+ const stateRoot=join(root,'private');
+ const auth=new Auth(join(root,'gui.sqlite'));
+ auth.create('test','synthetic-long-password');
+ const tokenA=auth.login('test','synthetic-long-password')!;
+ const tokenB=auth.login('test','synthetic-long-password')!;
+ let origin='';
+ const fakeFacade={
+  reader:{configRoot:join(root,'absent'),invalidate:()=>{},snapshot:async()=>({workspaces:[]}),workspaceRoot:()=>undefined},
+  presentDestination:async(workspaceId:string,view:any)=>({state:'available',provenance:{workspaceId},data:{url:origin+'/?workspaceId='+workspaceId+'&view='+view,selection:{workspaceId,workspaceView:view}}}),
+ } as unknown as ObservationFacade;
+ let presentation!:ReturnType<typeof attachPresentation>;
+ const server=createServer(async(req,res)=>{
+  const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);
+  const body=chunks.length?JSON.parse(Buffer.concat(chunks).toString('utf8')):{};
+  const owner=typeof req.headers['x-wb-interaction-owner']==='string'?req.headers['x-wb-interaction-owner']:'';
+  const send=(code:number,data:unknown)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
+  if(!presentation.authorized(req)){send(403,{error:'PUBLISHER_DENIED'});return;}
+  try{
+   if(req.url===INTERACTION_PATH)send(200,await presentation.interact(body,owner));
+   else if(req.url===CHANNEL_PATH)send(200,await presentation.createChannel(body,owner));
+   else send(404,{error:'NOT_FOUND'});
+  }catch(error){send(400,{error:error instanceof Error&&error.message==='OWNER_UNAVAILABLE'?'OWNER_UNAVAILABLE':'INTERACTION_UNAVAILABLE'});}
+ });
+ presentation=attachPresentation(server,auth,fakeFacade,stateRoot,'inst-harness',{reloadGraceMs:40});
+ const sockets:Array<ReturnType<typeof io>>=[];
+ const dispatchers:BrowserToolDispatcher[]=[];
+ let clientA:ReturnType<typeof createInteractionClient>|undefined;
+ let clientB:ReturnType<typeof createInteractionClient>|undefined;
+ try{
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
+  const port=(server.address() as {port:number}).port;
+  origin='http://127.0.0.1:'+port;
+  const locator=JSON.parse(readFileSync(join(stateRoot,'presentation-'+port+'.json'),'utf8'));
+
+  // Reject 'general' on register and renew at the interaction schema boundary.
+  const badReg=await fetch(origin+INTERACTION_PATH,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+locator.capability},body:JSON.stringify({operation:'register',harness:'general'})});
+  assert.equal(badReg.status,400);
+
+  let dynamicHarness:LiveSkillHarnessId|undefined;
+  clientA=createInteractionClient(stateRoot,origin,'inst-harness',{getHarness:()=>dynamicHarness});
+  clientB=createInteractionClient(stateRoot,origin,'inst-harness',{getHarness:()=>'antigravity'});
+
+  // syncHarness before registration is a safe no-op (does not register prematurely).
+  assert.equal(await clientA.syncHarness(),false);
+
+  const chA=await clientA.createChannel('wb-a');
+  const bootA=presentation.issueChannelBootProof(chA.channelId)!;
+
+  const connectTab=async(cookie:string,channelId:string,bootProof:string,takeover=false)=>{
+   const sock=io(origin,{transports:['websocket'],autoConnect:false,reconnection:false,extraHeaders:{Origin:origin,Cookie:cookie}});
+   sockets.push(sock);
+   const disp=new BrowserToolDispatcher({name:'harness-page',version:'1'});
+   await disp.connect(new SocketMcpTransport(sock));
+   dispatchers.push(disp);
+   const states:any[]=[];
+   let resolveControlled:((state:any)=>void)|undefined;
+   const controlledP=new Promise<any>(r=>{resolveControlled=r;});
+   sock.on('interaction:state',s=>{states.push(s);if(s.status==='controlled')resolveControlled?.(s);});
+   const docP=new Promise<any>(r=>sock.once('interaction:document',r));
+   sock.on('connect',()=>sock.emit('presentation:state',{workspaceId:'wb-a',workspaceView:'skills'}));
+   sock.connect();
+   const doc=await docP;
+   const ack=await sock.timeout(2000).emitWithAck('interaction:attach-channel',{context:doc.context,channelId,routePath:'/p/'+channelId,bootProof,...(takeover?{takeover:true}:{})});
+   const controlled=ack.status==='controlled'?ack:ack.status==='available'?await Promise.race([controlledP,new Promise((_,rej)=>setTimeout(()=>rej(new Error('CONTROLLED_TIMEOUT')),1000))]):undefined;
+   return {sock,doc,ack,controlled,states};
+  };
+
+  const tab1=await connectTab('wb_session='+tokenA,chA.channelId,bootA);
+  assert.equal(tab1.ack.channelId,chA.channelId);
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},tab1.doc.documentRef),{connected:true});
+
+  // In-place renew via syncHarness updates harness without revoking chA and pushes interaction:state to Tab 1.
+  const updatedState=new Promise<any>(resolve=>{
+   const check=(s:any)=>{if(s.status==='controlled'&&s.harness==='cursor'){tab1.sock.off('interaction:state',check);resolve(s);}};
+   tab1.sock.on('interaction:state',check);
+  });
+  dynamicHarness='cursor';
+  assert.equal(await clientA.syncHarness(),true);
+  assert.equal(await clientA.syncHarness(),false);
+  const pushed=await Promise.race([updatedState,new Promise((_,rej)=>setTimeout(()=>rej(new Error('HARNESS_STATE_TIMEOUT')),1000))]);
+  assert.equal(pushed.harness,'cursor');
+  assert.equal(presentation.isChannelLive(chA.channelId),true);
+
+  // Full session checks fullToken ownership and rejects missing, array, or foreign-token headers.
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},tab1.doc.documentRef),{connected:true,harness:'cursor'});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},undefined),{connected:false});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},[tab1.doc.documentRef]),{connected:false});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenB},tab1.doc.documentRef),{connected:false});
+
+  // CHANNEL_OCCUPIED tab resolves disconnected; takeover switches resolution from Tab 1 to Tab 2.
+  const tab2=await connectTab('wb_session='+tokenA,chA.channelId,bootA);
+  assert.deepEqual(tab2.ack,{status:'unavailable',reason:'CHANNEL_OCCUPIED'});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},tab2.doc.documentRef),{connected:false});
+  const takeAck=await tab2.sock.timeout(1000).emitWithAck('interaction:attach-channel',{context:tab2.doc.context,channelId:chA.channelId,routePath:'/p/'+chA.channelId,bootProof:bootA,takeover:true});
+  assert.equal(takeAck.status,'controlled');
+  assert.equal(takeAck.harness,'cursor');
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},tab1.doc.documentRef),{connected:false});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},tab2.doc.documentRef),{connected:true,harness:'cursor'});
+
+  // Scoped wb_present_session pins exclusively to its own channelId (ignoring Tab 2's header),
+  // and full wb_session cannot resolve a scoped socket's documentRef.
+  const chB=await clientB.createChannel('wb-a');
+  const ticket=auth.mintPresentationTicket({channelId:chB.channelId,workspaceId:'wb-a',instanceId:'inst-harness'});
+  const redeemed=auth.redeemPresentationTicket(ticket,chB.channelId,'inst-harness')!;
+  const bootB=presentation.issueChannelBootProof(chB.channelId)!;
+  const scopedTab=await connectTab('wb_present_session='+redeemed.token,chB.channelId,bootB);
+  assert.equal(scopedTab.controlled?.harness,'antigravity');
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'presentation',presentChannelId:chB.channelId},tab2.doc.documentRef),{connected:true,harness:'antigravity'});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},scopedTab.doc.documentRef),{connected:false});
+
+  // Revoking chB flips scoped resolution to disconnected.
+  await scopedTab.sock.timeout(1000).emitWithAck('interaction:detach',{context:scopedTab.doc.context});
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'presentation',presentChannelId:chB.channelId}),{connected:false});
+
+  // Logging out tokenA flips full-session resolution to disconnected.
+  auth.logout(tokenA);
+  presentation.logout(tokenA);
+  assert.deepEqual(presentation.resolveHarnessForRequest({scope:'full',fullToken:tokenA},tab2.doc.documentRef),{connected:false});
+ }finally{
+  await clientA?.close();
+  await clientB?.close();
+  for(const s of sockets)s.disconnect();
+  for(const d of dispatchers)await d.dispose().catch(()=>{});
+  await presentation.close();
+  if(server.listening)await new Promise<void>(r=>server.close(()=>r()));
+  auth.close();
+  rmSync(root,{recursive:true,force:true});
  }
 });

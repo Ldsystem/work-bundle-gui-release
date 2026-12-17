@@ -225,7 +225,7 @@ export async function installMcp(options:McpInstallOptions):Promise<McpInstallRe
   if(options.configRoot!==undefined)await safePath(options.configRoot,'directory');
   const server:McpServerConfig={
    command:nodeExecutable,
-   args:[mcpEntry,...orderedGrants],
+   args:[mcpEntry,'--host',options.host,...orderedGrants],
    ...(options.configRoot!==undefined?{env:{WB_GUI_CONFIG_ROOT:options.configRoot}}:{}),
   };
   let rootConfig:Record<string,unknown>={};

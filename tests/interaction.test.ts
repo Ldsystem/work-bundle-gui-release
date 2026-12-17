@@ -200,3 +200,131 @@ test('channel is permanently revoked on logout, session expiry, idle TTL expiry,
  }
  assert.equal(CHANNEL_TTL_MS,CHANNEL_IDLE_TTL_MS);
 });
+
+test('owner harness propagates only when controlled, updates in place on renew with bound-document notify, and resolves strictly from live bindings',()=>{
+ let now=1000,authA=true,authB=true;
+ const broker=new InteractionBroker('runtime-a',()=>now);
+ const statesA:any[]=[],statesB:any[]=[],statesManual:any[]=[],statesForeign:any[]=[],statesUnbound:any[]=[];
+ try{
+  assert.throws(()=>broker.registerOwner('general' as any),/INTERACTION_UNAVAILABLE/);
+  const owner=broker.registerOwner();
+  const foreign=broker.registerOwner('codex');
+  assert.throws(()=>broker.renew(owner.credential,'general' as any),/INTERACTION_UNAVAILABLE/);
+
+  const docA=broker.registerDocument('socket-a',()=>authA,s=>statesA.push(s),()=>{},{requireSummary:true});
+  const docB=broker.registerDocument('socket-b',()=>authB,s=>statesB.push(s),()=>{});
+  const docManual=broker.registerDocument('socket-manual',()=>true,s=>statesManual.push(s),()=>{});
+  const docForeign=broker.registerDocument('socket-foreign',()=>true,s=>statesForeign.push(s),()=>{});
+  const docUnbound=broker.registerDocument('socket-unbound',()=>true,s=>statesUnbound.push(s),()=>{});
+
+  assert.deepEqual(broker.resolveDocumentHarness('not-hex'),{connected:false});
+  assert.deepEqual(broker.resolveDocumentHarness(docA.documentRef!),{connected:false});
+  assert.deepEqual(broker.resolveChannelHarness('not-hex'),{connected:false});
+  assert.deepEqual(broker.resolveChannelHarness('0'.repeat(32)),{connected:false});
+
+  const ch=broker.createChannel(owner.credential,'wb-a');
+  const bootProof=broker.issueChannelBootProof(ch.channelId)!;
+  assert.deepEqual(broker.resolveChannelHarness(ch.channelId),{connected:true});
+
+  // Attaching before ready/summary keeps status 'available' and omits harness on publicState.
+  const attaching=broker.attachChannel('socket-a',docA.context,ch.channelId,ch.path,{bootProof});
+  assert.equal(attaching.status,'available');
+  assert.equal(attaching.harness,undefined);
+  // Live binding resolves connected with undefined harness when owner omitted harness.
+  assert.deepEqual(broker.resolveDocumentHarness(docA.documentRef!),{connected:true,clientId:'socket-a'});
+
+  broker.ready('socket-a');
+  broker.setSummaryReady('socket-a',true);
+  assert.equal(statesA.at(-1).status,'controlled');
+  assert.equal(statesA.at(-1).harness,undefined);
+
+  // Pending manual approval does not expose harness or resolve as connected.
+  const req=broker.prepare(owner.credential,docManual.reference!,'wb-a');
+  const prep=broker.preparePage('socket-manual',docManual.context,req.requestRef);
+  assert.equal(statesManual.at(-1).status,'awaiting-approval');
+  assert.equal(statesManual.at(-1).harness,undefined);
+  assert.deepEqual(broker.resolveDocumentHarness(docManual.documentRef!),{connected:false});
+  broker.approve('socket-manual',docManual.context,req.requestRef,prep.challenge,true);
+  broker.ready('socket-manual');
+
+  // Foreign-owned document with 'codex'.
+  const fReq=broker.prepare(foreign.credential,docForeign.reference!,'wb-a');
+  const fPrep=broker.preparePage('socket-foreign',docForeign.context,fReq.requestRef);
+  broker.approve('socket-foreign',docForeign.context,fReq.requestRef,fPrep.challenge,true);
+  assert.equal(statesForeign.at(-1).status,'available');
+  assert.equal(statesForeign.at(-1).harness,undefined);
+  broker.ready('socket-foreign');
+  assert.equal(statesForeign.at(-1).status,'controlled');
+  assert.equal(statesForeign.at(-1).harness,'codex');
+
+  // renew() with new harness updates in place without revoking the channel and notifies every live bound doc of this owner only.
+  const countABefore=statesA.length,countManualBefore=statesManual.length,countForeignBefore=statesForeign.length,countUnboundBefore=statesUnbound.length;
+  broker.renew(owner.credential,'antigravity');
+  assert.equal(broker.isChannelLive(ch.channelId),true);
+  assert.equal(statesA.length,countABefore+1);
+  assert.equal(statesA.at(-1).status,'controlled');
+  assert.equal(statesA.at(-1).harness,'antigravity');
+  assert.equal(statesManual.length,countManualBefore+1);
+  assert.equal(statesManual.at(-1).harness,'antigravity');
+  assert.equal(statesForeign.length,countForeignBefore);
+  assert.equal(statesUnbound.length,countUnboundBefore);
+  assert.deepEqual(broker.resolveDocumentHarness(docA.documentRef!),{connected:true,clientId:'socket-a',harness:'antigravity'});
+  assert.deepEqual(broker.resolveDocumentHarness(docManual.documentRef!),{connected:true,clientId:'socket-manual',harness:'antigravity'});
+  assert.deepEqual(broker.resolveChannelHarness(ch.channelId),{connected:true,harness:'antigravity'});
+
+  // Same harness or omitted harness does not clear harness or emit redundant notifications.
+  broker.renew(owner.credential,'antigravity');
+  broker.renew(owner.credential);
+  assert.equal(statesA.length,countABefore+1);
+  assert.equal(broker.resolveChannelHarness(ch.channelId).harness,'antigravity');
+
+  // Changing to another live harness notifies again and preserves channel.
+  broker.renew(owner.credential,'claude');
+  assert.equal(statesA.length,countABefore+2);
+  assert.equal(statesA.at(-1).harness,'claude');
+  assert.equal(broker.channelTarget(owner.credential,ch.channelId,'wb-a').clientId,'socket-a');
+
+  // CHANNEL_OCCUPIED tab resolves disconnected even while channel is live.
+  broker.ready('socket-b');
+  assert.throws(()=>broker.attachChannel('socket-b',docB.context,ch.channelId,ch.path,{bootProof}),/CHANNEL_OCCUPIED/);
+  assert.deepEqual(broker.resolveDocumentHarness(docB.documentRef!),{connected:false});
+
+  // CHANNEL_TAKEN_OVER displaced Tab A loses harness and resolves disconnected; Tab B takes over.
+  const taken=broker.attachChannel('socket-b',docB.context,ch.channelId,ch.path,{bootProof,takeover:true});
+  assert.equal(taken.status,'controlled');
+  assert.equal(taken.harness,'claude');
+  assert.equal(statesA.at(-1).reason,'CHANNEL_TAKEN_OVER');
+  assert.equal(statesA.at(-1).harness,undefined);
+  assert.deepEqual(broker.resolveDocumentHarness(docA.documentRef!),{connected:false});
+  assert.deepEqual(broker.resolveDocumentHarness(docB.documentRef!),{connected:true,clientId:'socket-b',harness:'claude'});
+
+  // Unauthenticated session resolves disconnected even before sweep().
+  authB=false;
+  assert.deepEqual(broker.resolveDocumentHarness(docB.documentRef!),{connected:false});
+  authB=true;
+
+  // Expired owner lease resolves disconnected even before sweep().
+  now+=OWNER_LEASE_MS+1;
+  assert.deepEqual(broker.resolveDocumentHarness(docB.documentRef!),{connected:false});
+  assert.deepEqual(broker.resolveDocumentHarness(docManual.documentRef!),{connected:false});
+  assert.deepEqual(broker.resolveChannelHarness(ch.channelId),{connected:false});
+  now-=OWNER_LEASE_MS+1;
+
+  // Revoked channel resolves disconnected on both document and channel lookups and clears publicState harness.
+  broker.revokeChannel(ch.channelId);
+  assert.equal(statesB.at(-1).reason,'CHANNEL_REVOKED');
+  assert.equal(statesB.at(-1).harness,undefined);
+  assert.deepEqual(broker.resolveDocumentHarness(docB.documentRef!),{connected:false});
+  assert.deepEqual(broker.resolveChannelHarness(ch.channelId),{connected:false});
+
+  // Idle TTL expiry resolves channel disconnected before sweep().
+  const ch2=broker.createChannel(owner.credential,'wb-a');
+  const steps=Math.ceil(CHANNEL_IDLE_TTL_MS/20_000)+1;
+  for(let i=0;i<steps;i++){now+=20_000;broker.renew(owner.credential);}
+  assert.deepEqual(broker.resolveChannelHarness(ch2.channelId),{connected:false});
+
+  // Disconnected socket resolves disconnected.
+  broker.disconnect('socket-manual');
+  assert.deepEqual(broker.resolveDocumentHarness(docManual.documentRef!),{connected:false});
+ }finally{broker.close();}
+});

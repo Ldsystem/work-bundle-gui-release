@@ -2,18 +2,51 @@ import { homedir } from 'node:os';
 import { isAbsolute,join,dirname,basename } from 'node:path';
 import { parse } from 'yaml';
 import { safeRead } from './safe-read.ts';
+import { LIVE_SKILL_HARNESS_IDS,type LiveSkillHarnessId } from '../shared/contracts.ts';
 
-export function parseLaunchGrant(args:readonly string[]):void{
+const LIVE_HOSTS=new Set<string>(LIVE_SKILL_HARNESS_IDS);
+const CLIENT_INFO_PATTERNS:readonly (readonly [LiveSkillHarnessId,RegExp])[]=[
+ ['antigravity',/(?:^|[^a-z0-9])antigravity(?:[^a-z0-9]|$)/],
+ ['codex',/(?:^|[^a-z0-9])codex(?:[^a-z0-9]|$)/],
+ ['claude',/(?:^|[^a-z0-9])claude(?:[^a-z0-9]|$)/],
+ ['cursor',/(?:^|[^a-z0-9])cursor(?:[^a-z0-9]|$)/],
+ ['gemini-cli',/(?:^|[^a-z0-9])gemini[-_\s]*cli(?:[^a-z0-9]|$)/],
+];
+
+export interface LaunchGrant {
+ host?:LiveSkillHarnessId;
+}
+
+/** Pure best-effort case-insensitive match of MCP clientInfo.name against the 5 live host harnesses. */
+export function resolveClientInfoHarness(name?:string):LiveSkillHarnessId|undefined{
+ if(typeof name!=='string')return undefined;
+ const normalized=name.replace(/([a-z0-9])([A-Z])/g,'$1 $2').trim().toLowerCase();
+ if(!normalized)return undefined;
+ for(const [id,pattern] of CLIENT_INFO_PATTERNS){
+  if(pattern.test(normalized))return id;
+ }
+ return undefined;
+}
+
+export function parseLaunchGrant(args:readonly string[]):LaunchGrant{
  let consent=false,present=false,autoPresent=false,start=false;
+ let host:LiveSkillHarnessId|undefined;
  for(let i=0;i<args.length;i++){
   if(args[i]==='--grant-local-read'&&!consent){consent=true;continue}
   if(args[i]==='--grant-local-present'&&!present){present=true;continue}
   if(args[i]==='--grant-local-auto-present'&&!autoPresent){autoPresent=true;continue}
   if(args[i]==='--grant-local-start'&&!start){start=true;continue}
+  if(args[i]==='--host'&&host===undefined){
+   const value=args[++i];
+   if(value===undefined||!LIVE_HOSTS.has(value))throw new Error('INVALID_GRANT');
+   host=value as LiveSkillHarnessId;
+   continue;
+  }
   throw new Error('INVALID_GRANT');
  }
  if(!consent)throw new Error('GRANT_REQUIRED');
  if(autoPresent&&!present)throw new Error('INVALID_GRANT');
+ return host?{host}:{};
 }
 /** Presentation is a separate, additive effect grant; reading never implies it. */
 export function hasPresentationGrant(args:readonly string[]):boolean {parseLaunchGrant(args);return args.includes('--grant-local-present')}
