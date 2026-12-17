@@ -5,6 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import DocumentMetadata, {foldMetadata} from '../src/components/DocumentMetadata.tsx';
 import {refreshControl,readLivePreference} from '../src/refresh.tsx';
 import {clampOffset} from '../src/components/viewerDrag.ts';
+import {LiveIndicator,ScopedPresentationBadge} from '../src/App.tsx';
 
 test('front matter shows the first two top-level rows in document order and folds the rest',()=>{
  const metadata={artifact_type:'outline',boundaries:['a'],completion:{done:true},id:'x'};
@@ -64,4 +65,26 @@ test('long front-matter strings fold individually, including nested values, whil
  assert.match(html,/<dd><span title="Concise value">Concise value<\/span><\/dd>/);
  const boundary=renderToStaticMarkup(createElement(DocumentMetadata,{metadata:{short:'x'.repeat(240),long:'x'.repeat(241)},raw:'boundary'}));
  assert.equal((boundary.match(/class="metadata-long-value"/g)??[]).length,1);
+});
+
+test('LiveIndicator wraps its toggle button inside an inner div under badge-details so padding stays clipped when collapsed',()=>{
+ const html=renderToStaticMarkup(createElement(LiveIndicator,{
+  capturedAt:'2026-12-17T03:00:00Z',
+  failed:false,
+  live:true,
+  inFlight:false,
+  toggle:()=>{},
+  refresh:()=>{},
+ }));
+ assert.match(html,/class="header-badge live-indicator is-live[^"]*"/);
+ assert.match(html,/<button type="button" class="badge-icon live-refresh[^"]*"/);
+ assert.match(html,/<div class="badge-details"><div><button type="button" class="live-toggle"/);
+});
+
+test('ScopedPresentationBadge renders with explicit styling decoupled from collapsible badge-details',()=>{
+ const html=renderToStaticMarkup(createElement(ScopedPresentationBadge,{onSignIn:()=>{}}));
+ assert.match(html,/class="scoped-presentation-badge"/);
+ assert.doesNotMatch(html,/\bheader-badge\b/);
+ assert.doesNotMatch(html,/\bbadge-details\b/);
+ assert.match(html,/Scoped Presentation · Sign in for Full Console/);
 });

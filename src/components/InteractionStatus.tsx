@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {AlertTriangle,ArrowRightLeft,Check,Copy,Link2,LogOut,ShieldCheck,Unplug,X} from 'lucide-react';
+import {AlertTriangle,ArrowRightLeft,Ban,Check,CloudOff,Copy,Link2,Link2Off,LogOut,MonitorPause,Radio,RouteOff,ShieldAlert,ShieldCheck,Unplug,X} from 'lucide-react';
 import type {InteractionState} from '../../shared/interaction.ts';
 
 export interface InteractionStatusProps {
@@ -20,6 +20,48 @@ export interface ChannelNoticeDescriptor {
  message:string;
  canTakeover:boolean;
  canLeave:boolean;
+}
+
+export type ConnectionStateId=
+ |'controlled'
+ |'available'
+ |'awaiting-approval'
+ |'CHANNEL_OCCUPIED'
+ |'CHANNEL_TAKEN_OVER'
+ |'CHANNEL_REVOKED'
+ |'CHANNEL_ROUTE_REQUIRED'
+ |'CHANNEL_UNAVAILABLE'
+ |'disconnected'
+ |'unavailable';
+
+export type ConnectionTone='controlled'|'available'|'warning'|'error'|'disconnected'|'unavailable';
+
+interface ConnectionVisual {
+ icon:typeof Link2;
+ tone:ConnectionTone;
+}
+
+const CONNECTION_VISUALS:Record<ConnectionStateId,ConnectionVisual>={
+ controlled:{icon:Radio,tone:'controlled'},
+ available:{icon:Link2,tone:'available'},
+ 'awaiting-approval':{icon:ShieldAlert,tone:'warning'},
+ CHANNEL_OCCUPIED:{icon:MonitorPause,tone:'warning'},
+ CHANNEL_TAKEN_OVER:{icon:ArrowRightLeft,tone:'warning'},
+ CHANNEL_REVOKED:{icon:Ban,tone:'error'},
+ CHANNEL_ROUTE_REQUIRED:{icon:RouteOff,tone:'error'},
+ CHANNEL_UNAVAILABLE:{icon:CloudOff,tone:'error'},
+ disconnected:{icon:Unplug,tone:'disconnected'},
+ unavailable:{icon:Link2Off,tone:'unavailable'},
+};
+
+export function resolveConnectionState(state:InteractionState,notice:ChannelNoticeDescriptor|null=describeChannelNotice(state)):ConnectionStateId {
+ if(state.status==='controlled')return 'controlled';
+ if(state.status==='awaiting-approval'&&!!state.prompt)return 'awaiting-approval';
+ if(notice)return notice.reason;
+ if(state.status==='awaiting-approval')return 'awaiting-approval';
+ if(state.status==='available')return 'available';
+ if(state.status==='disconnected')return 'disconnected';
+ return 'unavailable';
 }
 
 export function describeChannelNotice(state:InteractionState):ChannelNoticeDescriptor|null {
@@ -125,23 +167,30 @@ export function InteractionStatus({
  useEffect(()=>{setError('');setCopied(false);},[state.reference,prompt?.requestRef,state.channelId,state.reason]);
  const act=async(operation:()=>Promise<void>)=>{setBusy(true);setError('');try{await operation();setOpen(false);}catch{setError('Connection changed. Copy a fresh page reference or retry.');}finally{setBusy(false);}};
  const dismiss=()=>{if(consent&&prompt)void act(()=>approve(prompt.requestRef,false));else setOpen(false);trigger.current?.focus();};
- const label=state.status==='controlled'
+ const connectionState=resolveConnectionState(state,notice);
+ const visual=CONNECTION_VISUALS[connectionState];
+ const Icon=visual.icon;
+ const label=connectionState==='controlled'
   ?(isChannel?(scopeLabel?`Agent Live · ${scopeLabel}`:'Agent Live'):(scopeLabel?`Connected · ${scopeLabel}`:'Connected'))
-  :consent?'Approval needed'
+  :connectionState==='awaiting-approval'?'Approval needed'
   :notice?notice.title
-  :state.status==='available'?(scopedPresentation?'Scoped Presentation':'Connect agent')
-  :'Agent offline';
- const triggerStateClass=state.status==='controlled'
-  ?'is-controlled'
-  :notice?.tone==='error'?'is-error'
-  :(notice?.tone==='warning'||consent)?'is-warning'
-  :'';
+  :connectionState==='available'?(scopedPresentation?'Scoped Presentation':'Connect agent')
+  :connectionState==='disconnected'?'Agent disconnected'
+  :'Agent unavailable';
+ const titleHint=connectionState==='controlled'
+  ?(isChannel?'Manage active presentation channel':'Manage connected agent')
+  :connectionState==='awaiting-approval'?'Review agent connection request'
+  :connectionState==='CHANNEL_OCCUPIED'||connectionState==='CHANNEL_TAKEN_OVER'?'Open options to take over or leave'
+  :connectionState==='CHANNEL_REVOKED'?'Open details to leave this channel'
+  :connectionState==='CHANNEL_ROUTE_REQUIRED'?'Open the issued /p/:channelId link'
+  :connectionState==='CHANNEL_UNAVAILABLE'?'Channel expired or unavailable'
+  :connectionState==='available'?(scopedPresentation?'View scoped agent connection details':'Pair an agent with this tab')
+  :connectionState==='disconnected'?'Open agent connection details'
+  :'Reload to refresh agent connection';
+ const title=`${label} — ${titleHint}`;
 
  return <div className="interaction-status" data-wb-document-ref={state.documentRef} data-wb-page-reference={state.reference} data-wb-channel-id={state.channelId} data-wb-interaction-mode={state.mode} data-wb-interaction-reason={state.reason} data-wb-workspace-id={state.workspaceId}>
-  <button ref={trigger} type="button" className={'header-badge interaction-trigger '+triggerStateClass} aria-label={label} aria-haspopup="dialog" onClick={()=>setOpen(true)}><span className="badge-icon"><Link2 size={15} aria-hidden="true"/></span><span className="badge-details"><span><span className="interaction-label">{label}<i aria-hidden="true"/></span></span></span></button>
-  {state.status==='controlled'&&<button type="button" className="icon-button interaction-disconnect" aria-label="Disconnect agent" title={isChannel?'Disconnect and permanently revoke presentation channel':'Disconnect agent'} disabled={busy} onClick={()=>void act(detach)}><Unplug size={14} aria-hidden="true"/></button>}
-  {notice?.canTakeover&&takeover&&<button type="button" className="interaction-quick-action primary" disabled={busy} onClick={()=>void act(takeover)}>Take over in this tab</button>}
-  {notice&&!notice.canTakeover&&notice.canLeave&&leaveChannel&&<button type="button" className="interaction-quick-action" disabled={busy} onClick={leaveChannel}>Leave channel</button>}
+  <button ref={trigger} type="button" className={'header-badge interaction-trigger is-'+visual.tone} data-connection-state={connectionState} aria-label={label} title={title} aria-haspopup="dialog" onClick={()=>setOpen(true)}><span className="badge-icon"><Icon size={15} aria-hidden="true"/><i className="interaction-status-dot" aria-hidden="true"/></span><span className="badge-details"><span><span className="interaction-label">{label}</span></span></span></button>
   <dialog ref={dialog} className="interaction-dialog" aria-labelledby="interaction-title" onCancel={e=>{e.preventDefault();dismiss();}} onClose={()=>{setOpen(false);trigger.current?.focus();}}>
    <header className="interaction-dialog-head"><span className="interaction-mark"><ShieldCheck size={22} aria-hidden="true"/></span><h2 id="interaction-title">{consent?'Allow this agent to present?':notice?notice.title:state.status==='controlled'&&isChannel?'Agent Live channel':'Agent connection'}</h2><button type="button" className="icon-button" aria-label="Close agent connection" disabled={busy} onClick={dismiss}><X size={18}/></button></header>
    <div className="interaction-dialog-body">

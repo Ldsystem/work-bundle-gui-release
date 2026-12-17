@@ -97,9 +97,9 @@ export function AppNoticeStack({
 }
 
 export function ScopedPresentationBadge({onSignIn}:{onSignIn:()=>void}){
- return <button type="button" className="header-badge scoped-presentation-badge" onClick={onSignIn} title="Sign in for Full Console access (all workspaces, Repository, Credentials, Remote, and Storage)">
-  <span className="badge-icon"><Lock size={14} aria-hidden="true"/></span>
-  <span className="badge-details"><span className="scoped-presentation-label">Scoped Presentation · Sign in for Full Console</span></span>
+ return <button type="button" className="scoped-presentation-badge" onClick={onSignIn} title="Sign in for Full Console access (all workspaces, Repository, Credentials, Remote, and Storage)">
+  <span className="scoped-presentation-icon" aria-hidden="true"><Lock size={14} aria-hidden="true"/></span>
+  <span className="scoped-presentation-label">Scoped Presentation · Sign in for Full Console</span>
  </button>;
 }
 
@@ -158,11 +158,13 @@ export function LiveIndicator({capturedAt,failed,live,inFlight,toggle,refresh}:{
  return <div className={'header-badge live-indicator is-'+stateClass+(live&&!failed?' pulse':'')} role="group" aria-label="Observation loading">
   <button type="button" className={'badge-icon live-refresh'+(control.spinning?' is-spinning':'')} aria-label={control.label} title={control.title} aria-disabled={!control.trigger||undefined} onClick={control.trigger?refresh:undefined}><RefreshCw size={14} aria-hidden="true"/></button>
   <div className="badge-details">
-   <button type="button" className="live-toggle" aria-label="Live loading" aria-pressed={live} title={live?'Live updates active — click to pause (Manual)':'Paused (Manual) — click to resume live updates'} onClick={toggle}>
-    <i className="dot" aria-hidden="true"/>
-    <span>{failed?'Refresh failed':live?'Live':'Paused'}</span>
-    {capturedAt&&<time className="mono live-time" dateTime={capturedAt}><span className="sr-only">, last capture </span>{new Date(capturedAt).toLocaleTimeString(undefined,{hourCycle:'h23'})}</time>}
-   </button>
+   <div>
+    <button type="button" className="live-toggle" aria-label="Live loading" aria-pressed={live} title={live?'Live updates active — click to pause (Manual)':'Paused (Manual) — click to resume live updates'} onClick={toggle}>
+     <i className="dot" aria-hidden="true"/>
+     <span>{failed?'Refresh failed':live?'Live':'Paused'}</span>
+     {capturedAt&&<time className="mono live-time" dateTime={capturedAt}><span className="sr-only">, last capture </span>{new Date(capturedAt).toLocaleTimeString(undefined,{hourCycle:'h23'})}</time>}
+    </button>
+   </div>
   </div>
  </div>;
 }

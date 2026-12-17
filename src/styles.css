@@ -261,10 +261,14 @@ button.copy-button:hover{background:var(--accent-wash);color:var(--accent)}butto
 .app-backdrop::before{content:'';position:absolute;inset:0;background-image:linear-gradient(var(--grid-line) 1px,transparent 1px),linear-gradient(90deg,var(--grid-line) 1px,transparent 1px);background-size:44px 44px;mask-image:radial-gradient(ellipse at 50% 0%,#000 20%,transparent 70%)}
 
 /* ---------- Shell ---------- */
-.header-badge{display:inline-flex;align-items:center;flex-shrink:0;gap:0;padding:0;border-radius:var(--radius-pill);white-space:nowrap}
-.header-badge .badge-icon{display:grid;place-items:center;flex:0 0 28px;width:28px;height:30px;min-height:30px;padding:0}
-.badge-details{display:flex;align-items:center;flex-shrink:0;opacity:1}
-.badge-details>*{min-width:0}
+.header-badge{display:inline-flex;align-items:center;justify-content:flex-start;flex-shrink:0;gap:0;height:32px;min-height:32px;padding:0;border-radius:var(--radius-pill);white-space:nowrap}
+.header-badge .badge-icon{position:relative;display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;min-height:30px;padding:0}
+.badge-details{display:grid;flex-shrink:0;grid-template-columns:0fr;opacity:0;transition:grid-template-columns var(--dur-fast) var(--ease),opacity var(--dur-fast) var(--ease)}
+.badge-details>*{min-width:0;overflow:hidden}
+.header-badge:has(:focus-visible) .badge-details,.header-badge:focus-visible .badge-details{grid-template-columns:1fr;opacity:1}
+@media(hover:hover){.header-badge:hover .badge-details{grid-template-columns:1fr;opacity:1}}
+@media(hover:none){.header-badge:focus-within .badge-details{grid-template-columns:1fr;opacity:1}}
+@media(prefers-reduced-motion:reduce){.header-badge,.badge-details{transition:none}}
 .live-indicator{border:1px solid color-mix(in srgb,var(--tone,var(--border)) 42%,var(--border));background:color-mix(in srgb,var(--tone,var(--fill)) 12%,var(--fill-soft));color:var(--tone-fg);font-size:12px;font-weight:500}
 .live-indicator time{color:var(--muted);font-size:11px}.live-indicator.is-manual{--tone:var(--muted);--tone-fg:var(--muted)}
 div.live-indicator{overflow:hidden}
@@ -275,7 +279,7 @@ div.live-indicator{overflow:hidden}
 .live-indicator>.live-refresh[aria-disabled=true]{cursor:default;background:transparent}
 @media(prefers-reduced-motion:no-preference){.live-refresh.is-spinning svg{animation:spin 1s linear infinite}}
 @keyframes spin{to{transform:rotate(360deg)}}
-.live-indicator .live-toggle{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 11px 0 4px;line-height:1;white-space:nowrap}.live-toggle .dot{width:6px;height:6px}.live-toggle>time{margin-left:2px}
+.live-indicator .live-toggle{display:flex;align-items:center;gap:6px;width:max-content;height:30px;min-height:30px;padding:0 11px 0 4px;line-height:1;white-space:nowrap}.live-toggle .dot{width:6px;height:6px}.live-toggle>time{margin-left:2px}
 .account-group{display:flex;align-items:center;gap:8px}
 .account-group::before{content:'';width:1px;height:20px;margin-right:2px;background:var(--border)}
 .live-indicator.is-live{--tone:var(--green);--tone-fg:var(--green-fg)}.live-indicator.is-failed{--tone:var(--amber);--tone-fg:var(--amber-fg)}.live-indicator.is-connecting{--tone:var(--muted);--tone-fg:var(--muted)}
@@ -1037,17 +1041,24 @@ div.live-indicator{overflow:hidden}
 @media(forced-colors:active){.lane-edge,.lane-node,.divergence-side>i,.divergence-bar::after{forced-color-adjust:none}.badge-outline,.status-letter,.owner-chain li,.divergence-bar{border:1px solid CanvasText}.inventory-table tbody tr.is-selected,.commit-row.is-selected,.row-list li.is-selected{outline:2px solid Highlight;outline-offset:-2px}}
 
 /* Agent ownership uses the shell HUD palette and native modal focus containment. */
-.interaction-status{display:inline-flex;align-items:center;gap:6px}
-.interaction-trigger{min-height:32px;padding:0 2px 0 0;border:1px solid var(--border);background:var(--fill-soft);color:var(--muted);font-size:12px;font-weight:500}
-.interaction-label{display:flex;align-items:center;gap:6px;padding:0 10px 0 2px}
-.interaction-trigger i{width:5px;height:5px;border-radius:50%;background:var(--muted)}
-.interaction-trigger.is-controlled{color:var(--green-fg);border-color:color-mix(in srgb,var(--green) 30%,var(--border))}.interaction-trigger.is-controlled i{background:var(--green)}
-.interaction-trigger.is-warning{color:var(--amber-fg);border-color:color-mix(in srgb,var(--amber) 40%,var(--border))}.interaction-trigger.is-warning i{background:var(--amber)}
-.interaction-trigger.is-error{color:var(--red-fg);border-color:color-mix(in srgb,var(--red) 40%,var(--border))}.interaction-trigger.is-error i{background:var(--red)}
-.interaction-quick-action{min-height:30px;padding:0 10px;border-radius:var(--radius-pill);font-size:11.5px;font-weight:600;white-space:nowrap}
-.scoped-presentation-badge{min-height:32px;padding:0 11px 0 2px;border:1px solid color-mix(in srgb,var(--amber) 45%,var(--border));background:color-mix(in srgb,var(--amber) 14%,var(--fill-soft));color:var(--amber-fg);font-size:12px;font-weight:600}
+.interaction-status{display:inline-flex;align-items:center}
+.interaction-trigger{--tone:var(--muted);--tone-fg:var(--muted);height:32px;min-height:32px;padding:0;border:1px solid color-mix(in srgb,var(--tone) 40%,var(--border));background:color-mix(in srgb,var(--tone) 12%,var(--fill-soft));color:var(--tone-fg);font-size:12px;font-weight:500}
+.interaction-label{display:flex;align-items:center;height:30px;padding:0 10px 0 2px;line-height:1;white-space:nowrap}
+.interaction-status-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--tone);box-shadow:0 0 0 1.5px var(--surface);pointer-events:none}
+.interaction-trigger.is-controlled{--tone:var(--green);--tone-fg:var(--green-fg)}
+.interaction-trigger.is-available{--tone:var(--cyan);--tone-fg:var(--cyan-fg);border-color:color-mix(in srgb,var(--cyan) 30%,var(--border));background:color-mix(in srgb,var(--cyan) 9%,var(--fill-soft))}
+.interaction-trigger.is-warning{--tone:var(--amber);--tone-fg:var(--amber-fg)}
+.interaction-trigger.is-error{--tone:var(--red);--tone-fg:var(--red-fg)}
+.interaction-trigger.is-disconnected{--tone:var(--muted);--tone-fg:var(--muted);border-color:var(--border);background:var(--fill-soft)}
+.interaction-trigger.is-unavailable{--tone:var(--muted);--tone-fg:var(--muted);border-style:dashed;border-color:color-mix(in srgb,var(--muted) 45%,var(--border));background:var(--fill-soft)}
+.interaction-trigger:hover{border-color:color-mix(in srgb,var(--tone) 55%,var(--border));background:color-mix(in srgb,var(--tone) 20%,var(--fill-soft));color:var(--tone-fg)}
+.interaction-trigger.is-disconnected .interaction-status-dot,.interaction-trigger.is-unavailable .interaction-status-dot{background:var(--surface);border:1.5px solid var(--tone)}
+@media(prefers-reduced-motion:no-preference){.interaction-trigger.is-controlled .interaction-status-dot,.interaction-trigger[data-connection-state=awaiting-approval] .interaction-status-dot{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}}
+.scoped-presentation-badge{display:inline-flex;align-items:center;flex-shrink:0;gap:6px;height:32px;min-height:32px;padding:0 11px 0 9px;border:1px solid color-mix(in srgb,var(--amber) 45%,var(--border));border-radius:var(--radius-pill);background:color-mix(in srgb,var(--amber) 14%,var(--fill-soft));color:var(--amber-fg);font-size:12px;font-weight:600;white-space:nowrap}
 .scoped-presentation-badge:hover{background:color-mix(in srgb,var(--amber) 22%,var(--fill-soft));color:var(--amber-fg)}
-.scoped-presentation-label{padding-left:2px}
+.scoped-presentation-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.scoped-presentation-label{line-height:1}
+@media(forced-colors:active){.header-badge,.scoped-presentation-badge{border-color:CanvasText}.interaction-status-dot{forced-color-adjust:none;border:1px solid CanvasText}}
 .channel-status-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 14px;padding:10px 14px;border-radius:var(--radius);border:1px solid var(--border);background:var(--panel)}
 .channel-status-banner.is-warning{border-color:color-mix(in srgb,var(--amber) 45%,var(--border));background:color-mix(in srgb,var(--amber) 10%,var(--panel))}
 .channel-status-banner.is-error{border-color:color-mix(in srgb,var(--red) 45%,var(--border));background:color-mix(in srgb,var(--red) 10%,var(--panel))}
