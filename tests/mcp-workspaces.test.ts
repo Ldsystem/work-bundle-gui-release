@@ -95,15 +95,16 @@ test('MCP exact selection admits bindings beyond the browser cap while listing s
  }finally{await f.close()}
 });
 
-test('credential-only pages reject an old cursor after a valid same-ID rebind with identical projections',async()=>{
+test('rule-only pages reject an old cursor after a valid same-ID rebind with identical projections',async()=>{
  const f=await fixture();try{
   const replacement=await f.workspace('wb-a','Replacement');
-  const index={schema_version:1,workspace_id:'wb-a',generated_at:'2026-10-11T00:00:00Z',entries:['one','two'].map(id=>({id,severity:'low',operation:'read-only',credential_kind:'password_file'}))};
-  for(const root of [f.a,replacement]){await rm(join(root,'.work-bundle/orchestration/spec/active/spec-one.spec.md'));await f.yaml(join(root,'.work-bundle/credential-index.yaml'),index)}
-  const before=await f.facade.snapshot(),page=await f.ok('wb_gui_list_records',{workspaceId:'wb-a',collection:'credentials',limit:1});assert.ok(page.data.nextCursor);
+  await f.yaml(join(f.config,'rules/index.yaml'),{rules:['one','two'].map(id=>({id:`global-${id}`,path:`${id}.md`}))});
+  for(const id of ['one','two'])await writeFile(join(f.config,`rules/${id}.md`),`Rule ${id}`);
+  for(const root of [f.a,replacement])await rm(join(root,'.work-bundle/orchestration/spec/active/spec-one.spec.md'));
+  const before=await f.facade.snapshot(),page=await f.ok('wb_gui_list_records',{workspaceId:'wb-a',collection:'rules',limit:1});assert.ok(page.data.nextCursor);
   await f.registry({'wb-a':{workspace_root:replacement},'wb-b':{workspace_root:f.b}});
   const after=await f.facade.snapshot();const publicData=({revision:_revision,capturedAt:_capturedAt,...data}:typeof before)=>data;assert.deepEqual(publicData(after),publicData(before),'the root change is absent from public projections');
-  await f.denied('wb_gui_list_records',{workspaceId:'wb-a',collection:'credentials',limit:1,cursor:page.data.nextCursor},'CURSOR_UNAVAILABLE');
+  await f.denied('wb_gui_list_records',{workspaceId:'wb-a',collection:'rules',limit:1,cursor:page.data.nextCursor},'CURSOR_UNAVAILABLE');
  }finally{await f.close()}
 });
 

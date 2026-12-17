@@ -278,8 +278,8 @@ export function registerMcpTools(
       .strictObject(
         {
           workspaceId,
-          collection: z.enum(['specifications', 'artifacts', 'notes', 'rules', 'defects', 'credentials'], {
-            error: 'INVALID_ARGUMENTS: collection must be specifications, artifacts, notes, rules, defects, or credentials',
+          collection: z.enum(['specifications', 'artifacts', 'notes', 'rules', 'defects'], {
+            error: 'INVALID_ARGUMENTS: collection must be specifications, artifacts, notes, rules, or defects',
           }),
           family: z
             .enum(families, { error: 'INVALID_ARGUMENTS: family must be a supported artifact family' })
@@ -482,7 +482,7 @@ export function registerMcpTools(
 
   add(
     'wb_gui_present',
-    'Present an admitted workspace view (including overview, agenda, specifications, knowledge, rules, credentials, repository, flows, or remote) in an auto-connecting /p/:channelId channel (default when --grant-local-auto-present is active and pageHandle is omitted, or explicit channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
+    'Present an admitted workspace view (including overview, agenda, specifications, knowledge, rules, skills, repository, flows, or remote) in an auto-connecting /p/:channelId channel (default when --grant-local-auto-present is active and pageHandle is omitted, or explicit channelMode:"auto") or an explicitly approved ordinary-tab pageHandle. Requires local-present (and local-auto-present for channelMode:"auto").',
     presentationInputSchema,
     async (input, context) => {
       let publicationAttempted = false;

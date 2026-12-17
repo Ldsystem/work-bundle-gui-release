@@ -279,7 +279,7 @@ export function createApp(options:ReaderOptions&{statePath?:string;clock?:()=>nu
     if(isScopedPresentation&&workspaceId!==presentSess!.workspaceId){requireFullScope(res);return}
     try{
      const result=await facade.getRecord(workspaceId,match[2],{useScopedCache:true});
-     if(isScopedPresentation&&(result.data.record.collection==='credentials'||result.data.record.collection==='defects')){
+     if(isScopedPresentation&&result.data.record.collection==='defects'){
       requireFullScope(res);
       return;
      }

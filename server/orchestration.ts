@@ -7,7 +7,6 @@ import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { utcTimestamp } from './credentials.ts';
 import { safeRead, frontmatter, ContentStore, safeDirectory } from './safe-read.ts';
 import { countBlockingOpenQuestions, emptyStageCounts, formatBindingSummary, type PlanIndexSummaryHint } from './execution-status.ts';
 import type { ActivityRoot, Artifact, Relationship, Unresolved, Diagnostic, Reference, PlanExecutionStatusSnapshot, StageCounts, TaskAcceptanceStatus, TaskAcceptedResultSummary, TaskExecutionBinding, TaskReviewSummary, TaskRuntimeState, TaskValidationEntry, WorkspaceRecentOutcome } from '../shared/contracts.ts';
@@ -640,6 +639,8 @@ export function buildTimelines(artifacts:Artifact[],relationships:Relationship[]
   return [{id:plan.id,path:plan.path,specificationId:specification.id,title:plan.title,status:plan.status,ordering:'canonical' as const,stageCounts:planCounts,phases}];
  });
 }
+
+export function utcTimestamp(value:unknown):value is string {if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value))return false;const date=new Date(value);return Number.isFinite(date.getTime())&&date.toISOString().slice(0,19)===value.slice(0,19)}
 
 export function taskElapsedEstimate(task:Artifact,artifacts:Artifact[],relationships:Relationship[]):import('../shared/contracts.ts').ElapsedEstimate {
  const basis='Elapsed wall-clock estimate from recorded start to acceptance; not active work time';const candidates=artifacts.filter(a=>a.family==='accepted-task-result'&&a.data.plan_id===task.data.plan_id&&a.data.task_id===task.id&&relationships.some(r=>r.source===a.path&&r.target===task.path&&r.field==='task_id'));const unavailable=(reason:string)=>({state:'unavailable' as const,totalMs:null,endpoints:null,basis,sources:candidates.map(a=>a.path),reason});if(candidates.length!==1)return unavailable('Exact accepted task association absent or ambiguous');const a=candidates[0],start=a.data.started_at,end=a.data.accepted_at;if(a.schemaVersion<3||!utcTimestamp(start)||!utcTimestamp(end)||Date.parse(end)<Date.parse(start))return unavailable('UTC start and acceptance endpoints absent, invalid, or reversed');return {state:'available',totalMs:Date.parse(end)-Date.parse(start),endpoints:{startedAt:start,acceptedAt:end},basis,sources:[a.path]};

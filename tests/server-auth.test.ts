@@ -248,7 +248,7 @@ test('Layer 1 login Max-Age matches sliding 14d TTL and Layer 2 wb_present_sessi
    app.facade.getRecord = async (ws, key) => ({
     state: 'available',
     provenance: { workspaceId: ws },
-    data: { record: { recordKey: key, workspaceId: ws, collection: key.startsWith('c') ? 'credentials' : key.startsWith('d') ? 'defects' : 'artifacts' } },
+    data: { record: { recordKey: key, workspaceId: ws, collection: key.startsWith('d') ? 'defects' : 'artifacts' } },
    } as any);
    app.facade.browserContent = async (_ref, ws, opts) => {
     assert.equal(ws, 'wb-scoped');
@@ -267,6 +267,7 @@ test('Layer 1 login Max-Age matches sliding 14d TTL and Layer 2 wb_present_sessi
     '/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=specifications&detail=true',
     '/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=knowledge',
     '/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=rules',
+    '/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=skills',
     '/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=flows',
     '/api/record/wb-scoped/' + 'a'.repeat(64),
     '/api/content/' + 'b'.repeat(32) + '?workspaceId=wb-scoped',
@@ -284,10 +285,8 @@ test('Layer 1 login Max-Age matches sliding 14d TTL and Layer 2 wb_present_sessi
     ['/api/snapshot?view=dashboard', 'GET'],
     ['/api/snapshot?view=workspace&workspaceId=wb-foreign&operation=overview', 'GET'],
     ['/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=repository', 'GET'],
-    ['/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=credentials', 'GET'],
     ['/api/snapshot?view=workspace&workspaceId=wb-scoped&operation=remote', 'GET'],
     ['/api/record/wb-foreign/' + 'a'.repeat(64), 'GET'],
-    ['/api/record/wb-scoped/' + 'c'.repeat(64), 'GET'], // credentials record denied
     ['/api/record/wb-scoped/' + 'd'.repeat(64), 'GET'], // defects record denied
     ['/api/content/' + 'b'.repeat(32), 'GET'], // omitted workspaceId denied
     ['/api/content/' + 'b'.repeat(32) + '?workspaceId=wb-foreign', 'GET'],
