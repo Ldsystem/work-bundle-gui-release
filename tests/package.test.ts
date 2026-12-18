@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile, mkdtemp, rm, symlink, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,10 +12,15 @@ import {gunzipSync} from 'node:zlib';
 const archive = resolve('artifacts/work-bundle-gui.tar.gz');
 const libraryNames = ['browser-tool-dispatcher', 'live-page-bridge', 'socket-transport'];
 const libraryFiles = libraryNames.map(name => `lib/libraries/${name}.js`);
+const skillReferenceFiles = [
+  'lib/skills/work-bundle-gui/references/manual-pairing.md',
+  'lib/skills/work-bundle-gui/references/tools-and-views.md',
+  'lib/skills/work-bundle-gui/references/setup-and-runtime.md',
+];
 const allowedFiles = [
   'package.json', 'pnpm-lock.yaml', 'README.md', 'docs/live-page-libraries.md',
   'lib/server/index.js', 'lib/server/account.js', 'lib/server/mcp.js', 'lib/server/runtime-cli.js', 'lib/server/storage-helper.py', 'lib/server/windows_storage_helper.py', 'lib/server/windows-private-state.ps1', 'lib/server/windows-child-job.ps1',
-  'lib/scripts/install-skill.js', 'lib/skills/work-bundle-gui/SKILL.md', ...libraryFiles,
+  'lib/scripts/install-skill.js', 'lib/skills/work-bundle-gui/SKILL.md', ...skillReferenceFiles, ...libraryFiles,
   'lib/rules/work-bundle-gui-presentation.md', 'lib/rules/index.yaml',
   'hooks/antigravity/hooks.json', 'hooks/antigravity/remind-presentation.mjs', 'hooks/antigravity/README.md',
 ];
@@ -61,6 +67,12 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
       assert.doesNotMatch(code, /node_modules\/fs-native-extensions\//);
     }
     assert.match(await readFile(join(target, 'lib/skills/work-bundle-gui/SKILL.md'), 'utf8'), /name: work-bundle-gui/);
+    for (const refFile of ['manual-pairing.md', 'tools-and-views.md', 'setup-and-runtime.md']) {
+      assert.equal(
+        await readFile(join(target, 'lib/skills/work-bundle-gui/references', refFile), 'utf8'),
+        await readFile(resolve('skills/work-bundle-gui/references', refFile), 'utf8'),
+      );
+    }
     for (const hookFile of ['hooks.json', 'remind-presentation.mjs', 'README.md']) {
       assert.equal(await readFile(join(target, 'hooks/antigravity', hookFile), 'utf8'), await readFile(resolve('hooks/antigravity', hookFile), 'utf8'));
     }
@@ -73,7 +85,8 @@ test('archive contains compiled runtime, independent libraries, GUI rule, docs a
     assert.equal(metadata.enforcement, 'mandatory');
     assert.equal(metadata.load, 'conditional');
     assert.deepEqual(metadata.requires, []);
-    assert.deepEqual(parse(ruleIndex), {rules: [{...metadata, path: 'work-bundle-gui-presentation.md'}]}, 'index mirrors all rule metadata');
+    const expectedChecksum = createHash('sha256').update(rule.replace(/\r\n/g, '\n').replace(/\r/g, '\n')).digest('hex').slice(0, 12);
+    assert.deepEqual(parse(ruleIndex), {rules: [{...metadata, path: 'work-bundle-gui-presentation.md', checksum: expectedChecksum}]}, 'index mirrors all rule metadata and LF checksum');
 
     // Reuse this checkout's prepared declared dependencies instead of an install replay.
     await symlink(resolve('node_modules'), join(target, 'node_modules'), process.platform==='win32'?'junction':'dir');

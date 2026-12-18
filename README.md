@@ -185,7 +185,7 @@ Ignoring user config still uses existing Codex authorization. Earlier fixed-scop
 
 ## Companion and presentation-rule installation
 
-The archive ships `lib/skills/work-bundle-gui/SKILL.md`. Install only on explicit user request:
+The archive ships `lib/skills/work-bundle-gui/SKILL.md` and its on-demand `lib/skills/work-bundle-gui/references/*.md` files. Install only on explicit user request:
 
 ```sh
 node lib/scripts/install-skill.js --registry /absolute/skills-directory --mode copy
@@ -217,7 +217,7 @@ The rule does not register MCP servers, grant startup/read/presentation access, 
 
 An optional, read-only Antigravity `Stop` hook adapter ships under `hooks/antigravity/` (`hooks.json`, `remind-presentation.mjs`, `README.md`) strictly outside `work-bundle-main`. It always exits `0`, performs zero network or filesystem mutations, inspects a bounded tail of `transcriptPath` after the latest `USER_INPUT`, and emits one `continuationActive`-guarded reminder when an orchestration milestone finishes without a subsequent `wb_gui` presentation call. See [hooks/antigravity/README.md](hooks/antigravity/README.md) for opt-in setup and disable instructions.
 
-The archive allowlist contains compiled `lib/server/{index,account,mcp,runtime-cli}.js`, the metadata-only `lib/server/{storage-helper,windows_storage_helper}.py` and native metadata-only `lib/server/{windows-private-state,windows-child-job}.ps1`, `lib/scripts/install-skill.js`, `lib/dist`, `lib/skills/work-bundle-gui/SKILL.md`, `lib/rules/{index.yaml,work-bundle-gui-presentation.md}`, `hooks/antigravity/{hooks.json,remind-presentation.mjs,README.md}`, `lib/libraries/{browser-tool-dispatcher,live-page-bridge,socket-transport}.js`, [reusable library documentation](docs/live-page-libraries.md), package/lock and this README. It excludes development sources, `.local`, credentials, runtime evidence, node_modules and Git metadata. The libraries are directly importable ESM; packaging does not publish an npm package or implement an embedded agent harness.
+The archive allowlist contains compiled `lib/server/{index,account,mcp,runtime-cli}.js`, the metadata-only `lib/server/{storage-helper,windows_storage_helper}.py` and native metadata-only `lib/server/{windows-private-state,windows-child-job}.ps1`, `lib/scripts/install-skill.js`, `lib/dist`, `lib/skills/work-bundle-gui/{SKILL.md,references/*.md}`, `lib/rules/{index.yaml,work-bundle-gui-presentation.md}`, `hooks/antigravity/{hooks.json,remind-presentation.mjs,README.md}`, `lib/libraries/{browser-tool-dispatcher,live-page-bridge,socket-transport}.js`, [reusable library documentation](docs/live-page-libraries.md), package/lock and this README. It excludes development sources, `.local`, credentials, runtime evidence, node_modules and Git metadata. The libraries are directly importable ESM; packaging does not publish an npm package or implement an embedded agent harness.
 
 Focused source checks: `pnpm run test:frontend`, `pnpm run test:mcp`, `pnpm run test:package`, and `pnpm run typecheck`. Source development uses `pnpm run account:source` and `pnpm run dev --grant-local-start`. The optional Vite development page uses `pnpm run dev:web` at4310; explicitly request `WB_GUI_PORT=4311` when using its configured API proxy. Browser/MCP observations remain optional consumers of existing toolkit workflows; compilation and tests alone are not product acceptance.
 

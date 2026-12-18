@@ -13,12 +13,32 @@ async function rejectLinks(path:string){
  const ancestors:string[]=[];for(let current=resolve(path);;current=dirname(current)){ancestors.push(current);if(dirname(current)===current)break;}
  for(const current of ancestors.reverse()){try{if((await lstat(current)).isSymbolicLink())throw new Error('SKILL_PATH_UNAVAILABLE')}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')break;throw e}}
 }
+async function readSkillFile(path:string):Promise<string>{
+ const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+ try{const stat=await fd.stat();if(!stat.isFile()||stat.size>65536)throw new Error('SKILL_SOURCE_UNAVAILABLE');return await fd.readFile('utf8')}finally{await fd.close()}
+}
+async function readSkillReferences(skillSource:string):Promise<Map<string,string>>{
+ const references=new Map<string,string>(),refDir=join(skillSource,'references');
+ let refStat;
+ try{refStat=await lstat(refDir)}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return references;throw e}
+ if(refStat.isSymbolicLink()||!refStat.isDirectory())throw new Error('SKILL_SOURCE_UNAVAILABLE');
+ for(const entry of await readdir(refDir,{withFileTypes:true})){
+  if(!entry.name.endsWith('.md')||entry.isSymbolicLink()||!entry.isFile())throw new Error('SKILL_SOURCE_UNAVAILABLE');
+  references.set(entry.name,await readSkillFile(join(refDir,entry.name)));
+ }
+ return references;
+}
+async function atomicReplaceSkillFile(dir:string,name:string,content:string):Promise<void>{
+ const temporary=join(dir,`.${name}-${randomUUID()}.tmp`);
+ try{await writeFile(temporary,content,{flag:'wx',mode:0o644});await rename(temporary,join(dir,name))}finally{await rm(temporary,{force:true})}
+}
 export async function installSkill(registry:string,mode:'copy'|'link'='copy',skillSource=source,replace=false):Promise<string>{
  if(!isAbsolute(registry)||!['copy','link'].includes(mode)||(replace&&mode!=='copy'))throw new Error('INVALID_SKILL_INSTALL');
  await rejectLinks(skillSource);await rejectLinks(registry);
  const dir=await lstat(skillSource);if(!dir.isDirectory())throw new Error('SKILL_SOURCE_UNAVAILABLE');
- const path=join(skillSource,'SKILL.md'),fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);let text:string;try{const stat=await fd.stat();if(!stat.isFile()||stat.size>65536)throw new Error('SKILL_SOURCE_UNAVAILABLE');text=await fd.readFile('utf8')}finally{await fd.close()}
+ const text=await readSkillFile(join(skillSource,'SKILL.md'));
  const match=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);const header=match?parse(match[1]):null;if(header?.name!=='work-bundle-gui'||typeof header.description!=='string'||!header.description.trim())throw new Error('SKILL_SOURCE_UNAVAILABLE');
+ const references=await readSkillReferences(skillSource);
  const target=join(registry,'work-bundle-gui');
  let targetExists=false;
  try{
@@ -31,9 +51,35 @@ export async function installSkill(registry:string,mode:'copy'|'link'='copy',ski
  if(mode==='link')await symlink(await realpath(skillSource),target,'dir');
  else if(targetExists){
   await safePath(target,'directory',true);
-  const temporary=join(target,`.SKILL-${randomUUID()}.tmp`);
-  try{await writeFile(temporary,text,{flag:'wx',mode:0o644});await rename(temporary,join(target,'SKILL.md'))}finally{await rm(temporary,{force:true})}
- }else{await mkdir(target);await writeFile(join(target,'SKILL.md'),text,{flag:'wx'})}
+  await atomicReplaceSkillFile(target,'SKILL.md',text);
+  const targetRefDir=join(target,'references');
+  let targetRefExists=false;
+  try{
+   const refExisting=await lstat(targetRefDir);
+   if(refExisting.isSymbolicLink()||!refExisting.isDirectory())throw new Error('SKILL_PATH_UNAVAILABLE');
+   await safePath(targetRefDir,'directory',true);
+   targetRefExists=true;
+  }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
+  if(references.size>0){
+   if(!targetRefExists)await mkdir(targetRefDir);
+   else{
+    for(const existingName of await readdir(targetRefDir)){
+     if(existingName.endsWith('.md')&&!references.has(existingName))await rm(join(targetRefDir,existingName));
+    }
+   }
+   for(const [name,content] of references)await atomicReplaceSkillFile(targetRefDir,name,content);
+  }else if(targetRefExists){
+   await rm(targetRefDir,{recursive:true});
+  }
+ }else{
+  await mkdir(target);
+  await writeFile(join(target,'SKILL.md'),text,{flag:'wx',mode:0o644});
+  if(references.size>0){
+   const targetRefDir=join(target,'references');
+   await mkdir(targetRefDir);
+   for(const [name,content] of references)await writeFile(join(targetRefDir,name),content,{flag:'wx',mode:0o644});
+  }
+ }
  return target;
 }
 
