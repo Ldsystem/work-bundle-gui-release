@@ -9,3 +9,4 @@ rules:
     enforcement: mandatory
     load: conditional
     requires: []
+    checksum: "2befbde8321b"

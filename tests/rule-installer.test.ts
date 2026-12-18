@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,realpath,rm,lstat,readdir,symlink,chmod,link} from 'node:fs/promises';
@@ -74,7 +75,8 @@ test('shipped presentation rule stays within 450 words, mirrors index.yaml, and 
  assert.equal(metadata.load,'conditional');
  assert.deepEqual(metadata.requires,[]);
  assert.ok(Array.isArray(metadata.applies_when)&&metadata.applies_when.some((entry:string)=>/milestone/i.test(entry)),'applies_when includes milestone trigger');
- assert.deepEqual(parse(rawIndex),{rules:[{...metadata,path:`${id}.md`}]},'rules/index.yaml mirrors front matter');
+ const expectedChecksum=createHash('sha256').update(rawRule.replace(/\r\n/g,'\n').replace(/\r/g,'\n'),'utf8').digest('hex').slice(0,12);
+ assert.deepEqual(parse(rawIndex),{rules:[{...metadata,path:`${id}.md`,checksum:expectedChecksum}]},'rules/index.yaml mirrors front matter and checksum');
  await native('validate-rules',shippedRoot);
  const result=await install(config,shippedRoot);
  assert.equal(result.ok,true,JSON.stringify(result));
